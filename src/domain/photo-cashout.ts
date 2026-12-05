@@ -29,7 +29,7 @@ export type DetectedStack = {
   flags: StackFlag[];
 };
 export type AssignmentMode = 'stack' | 'color';
-export type PhotoLineSource = 'detected' | 'manual';
+export type PhotoLineSource = 'detected' | 'verified' | 'edited' | 'manual';
 export type PhotoCashoutLine = {
   id: string;
   stackId: string | null;
@@ -37,6 +37,11 @@ export type PhotoCashoutLine = {
   colorFamily: ColorFamily;
   count: number;
   denomination: string;
+  confidence: StackConfidence;
+  flags: StackFlag[];
+  needsVerification: boolean;
+  countConfirmed: boolean;
+  denominationConfirmed: boolean;
   source: PhotoLineSource;
 };
 export type PhotoCashoutBinding = {
@@ -178,15 +183,46 @@ export function initialPhotoCashout(binding: PhotoCashoutBinding, currency: stri
 }
 
 export function linesFromDetections(detections: readonly DetectedStack[], currency: string): PhotoCashoutLine[] {
-  return detections.map((stack, index) => ({
-    id: `detected-${index + 1}`,
-    stackId: stack.id,
-    label: stack.label || `Stack ${index + 1}`,
-    colorFamily: stack.colorFamily,
-    count: Math.max(1, normalizeCount(stack.rawCount)),
-    denomination: defaultDenomination(stack.colorFamily, currency),
-    source: 'detected',
-  }));
+  return detections.map((stack, index) => {
+    const uncertain = stack.confidence !== 'high' || stack.flags.length > 0;
+    return {
+      id: `detected-${index + 1}`,
+      stackId: stack.id,
+      label: stack.label || `Stack ${index + 1}`,
+      colorFamily: stack.colorFamily,
+      count: Math.max(1, normalizeCount(stack.rawCount)),
+      denomination: defaultDenomination(stack.colorFamily, currency),
+      confidence: stack.confidence,
+      flags: [...stack.flags],
+      needsVerification: uncertain,
+      countConfirmed: !uncertain,
+      denominationConfirmed: !uncertain,
+      source: 'detected' as PhotoLineSource,
+    };
+  });
+}
+
+export function lineNeedsAction(line: PhotoCashoutLine): boolean {
+  return line.needsVerification && (!line.countConfirmed || !line.denominationConfirmed);
+}
+
+export function needsVerificationCount(lines: readonly PhotoCashoutLine[]): number {
+  return lines.filter(lineNeedsAction).length;
+}
+
+export function confirmableLines(lines: readonly PhotoCashoutLine[]): PhotoCashoutLine[] {
+  return lines.filter(line => !lineNeedsAction(line));
+}
+
+export function confirmableTotalText(lines: readonly PhotoCashoutLine[]): string {
+  return cashoutTotalText(confirmableLines(lines));
+}
+
+export function lineProvenance(line: PhotoCashoutLine): 'Photo guess' | 'Photo count' | 'Verified' | 'Edited' | 'Added by hand' {
+  if (line.source === 'manual') return 'Added by hand';
+  if (line.source === 'verified') return 'Verified';
+  if (line.source === 'edited') return 'Edited';
+  return line.needsVerification ? 'Photo guess' : 'Photo count';
 }
 
 export function detectedState(state: PhotoCashoutState, detections: readonly DetectedStack[], currency: string, photo: { width: number; height: number }): PhotoCashoutState {
@@ -206,7 +242,13 @@ function applyLine(lines: readonly PhotoCashoutLine[], id: string, change: (line
 }
 
 function applyColor(state: PhotoCashoutState, color: ColorFamily, denomination: string): PhotoCashoutLine[] {
-  return state.lines.map(line => (line.colorFamily === color ? { ...line, denomination: normalizeDenomination(denomination) } : line));
+  const normalized = normalizeDenomination(denomination);
+  return state.lines.map(line => (line.colorFamily === color ? {
+    ...line,
+    denomination: normalized,
+    denominationConfirmed: BigInt(normalized) > 0n,
+    source: line.source === 'manual' ? 'manual' as PhotoLineSource : line.source === 'verified' ? 'verified' as PhotoLineSource : 'edited' as PhotoLineSource,
+  } : line));
 }
 
 export type PhotoCashoutAction =
@@ -214,6 +256,7 @@ export type PhotoCashoutAction =
   | { type: 'unsupported'; message: string }
   | { type: 'mode'; mode: AssignmentMode }
   | { type: 'count'; id: string; count: number }
+  | { type: 'confirmCount'; id: string }
   | { type: 'denomination'; id: string; denomination: string }
   | { type: 'colorDenomination'; color: ColorFamily; denomination: string }
   | { type: 'assign'; denomination: string }
@@ -248,11 +291,16 @@ export function photoCashoutReducer(state: PhotoCashoutState, action: PhotoCasho
     case 'mode':
       return { ...state, mode: action.mode, error: null };
     case 'count': {
-      const lines = applyLine(state.lines, action.id, line => ({ ...line, count: normalizeCount(action.count) }));
+      const lines = applyLine(state.lines, action.id, line => ({ ...line, count: normalizeCount(action.count), countConfirmed: true, source: line.source === 'manual' ? 'manual' : 'edited' }));
       return { ...state, lines, error: hugeTotal(lines) ? 'The cash-out total is too large' : null };
     }
+    case 'confirmCount': {
+      const lines = applyLine(state.lines, action.id, line => ({ ...line, countConfirmed: true, source: line.source === 'manual' ? 'manual' : 'verified' }));
+      return { ...state, lines, error: null };
+    }
     case 'denomination': {
-      const lines = applyLine(state.lines, action.id, line => ({ ...line, denomination: normalizeDenomination(action.denomination) }));
+      const normalized = normalizeDenomination(action.denomination);
+      const lines = applyLine(state.lines, action.id, line => ({ ...line, denomination: normalized, denominationConfirmed: BigInt(normalized) > 0n, source: line.source === 'manual' ? 'manual' : line.source === 'verified' ? 'verified' : 'edited' }));
       return { ...state, lines, error: hugeTotal(lines) ? 'The cash-out total is too large' : null };
     }
     case 'colorDenomination': {
@@ -263,7 +311,7 @@ export function photoCashoutReducer(state: PhotoCashoutState, action: PhotoCasho
       if (!state.lines.length) return state;
       const denomination = normalizeDenomination(action.denomination);
       const target = state.lines[0]!;
-      const lines = state.mode === 'color' ? applyColor(state, target.colorFamily, denomination) : applyLine(state.lines, target.id, line => ({ ...line, denomination }));
+      const lines = state.mode === 'color' ? applyColor(state, target.colorFamily, denomination) : applyLine(state.lines, target.id, line => ({ ...line, denomination, denominationConfirmed: BigInt(denomination) > 0n, source: line.source === 'manual' ? 'manual' : line.source === 'verified' ? 'verified' : 'edited' }));
       return { ...state, lines, error: hugeTotal(lines) ? 'The cash-out total is too large' : null };
     }
     case 'label':
@@ -277,6 +325,11 @@ export function photoCashoutReducer(state: PhotoCashoutState, action: PhotoCasho
         colorFamily: 'unknown',
         count: 1,
         denomination: '0',
+        confidence: 'low',
+        flags: [],
+        needsVerification: true,
+        countConfirmed: false,
+        denominationConfirmed: false,
         source: 'manual',
       };
       return { ...state, manualSeq: seq, lines: [...state.lines, line], error: null };
@@ -293,6 +346,8 @@ export function photoCashoutReducer(state: PhotoCashoutState, action: PhotoCasho
     case 'review': {
       const lines = normalizeLines(state.lines);
       if (!lines.length) return { ...state, error: 'Add at least one stack before reviewing' };
+      const pending = needsVerificationCount(lines);
+      if (pending) return { ...state, lines, error: `${pending === 1 ? 'A flagged stack needs' : `${pending} flagged stacks need`} a confirmed count and value, or removal, before review` };
       if (hugeTotal(lines)) return { ...state, lines, error: 'The cash-out total is too large' };
       return { ...state, phase: 'confirm', lines, error: null };
     }
@@ -315,6 +370,7 @@ export function planCashout(state: PhotoCashoutState, session: SessionState): Ca
   const problem = checkBinding(state.binding, session);
   if (problem) return { ok: false, error: bindingMessage(problem, session) };
   if (!state.lines.length) return { ok: false, error: 'Add at least one stack before confirming' };
+  if (needsVerificationCount(state.lines)) return { ok: false, error: 'Confirm the count and value of every flagged stack, or remove it' };
   if (state.lines.some(line => BigInt(line.denomination) <= 0n)) return { ok: false, error: 'Choose a denomination for every stack' };
   let total: bigint;
   try {

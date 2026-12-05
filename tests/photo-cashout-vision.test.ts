@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { inflateSync } from 'node:zlib';
 import { afterAll, describe, expect, it } from 'vitest';
-import { analyzeChipPixels, type AnalyzeOptions } from '../src/client/photo-cashout/vision';
+import { analyzeChipPixels, suppressDuplicates, type AnalyzeOptions } from '../src/client/photo-cashout/vision';
 import type { ColorFamily, DetectedStack } from '../src/domain/photo-cashout';
 
 const PHOTO_DIR = process.env.POKER_PHOTO_DIR ?? '/Users/michaelchen/.cache/supervise/turns/poker-photo-t_413f7708/photos/dev';
@@ -174,6 +174,29 @@ function syntheticSmoothBlob(width = 300, height = 300) {
   return { rgba, width, height };
 }
 
+function syntheticSliver(chips = 24, width = 260, chipHeight = 10) {
+  const height = 60 + chips * chipHeight + 30;
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < width * height; i++) { rgba[i * 4] = 24; rgba[i * 4 + 1] = 32; rgba[i * 4 + 2] = 28; rgba[i * 4 + 3] = 255; }
+  const left = 120, right = 134, top = 50;
+  for (let chip = 0; chip < chips; chip++) {
+    const y0 = top + chip * chipHeight;
+    for (let y = y0; y < y0 + chipHeight - 2; y++) for (let x = left; x <= right; x++) {
+      const offset = (y * width + x) * 4;
+      rgba[offset] = 196; rgba[offset + 1] = 46; rgba[offset + 2] = 58;
+    }
+    for (let x = left; x <= right; x++) {
+      const offset = ((y0 + chipHeight - 2) * width + x) * 4;
+      rgba[offset] = 70; rgba[offset + 1] = 20; rgba[offset + 2] = 26;
+    }
+  }
+  return { rgba, width, height };
+}
+
+function candidate(area: number, rawCount: number, bbox: DetectedStack['bbox']) {
+  return { area, rawCount, stack: { bbox } };
+}
+
 describe('vision on real chip photographs', () => {
   it.runIf(photos)('counts the clear foreground stacks in a side view without editing', () => {
     const { image, stacks } = analyzePhoto('side_view.jpg');
@@ -185,6 +208,7 @@ describe('vision on real chip photographs', () => {
     expect(green?.rawCount).toBe(4);
     expect(red?.rawCount).toBe(15);
     expect(white?.rawCount).toBe(20);
+    expect(green?.confidence).toBe('high');
     for (const stack of stacks) {
       expect(stack.confidence).not.toBe('low');
       expect(stack.bbox.width).toBeGreaterThan(10);
@@ -273,5 +297,20 @@ describe('vision on synthetic stacks', () => {
     expect(stacks.some(stack => stack.confidence === 'high')).toBe(false);
     const overBlob = stacks.filter(stack => stack.bbox.x < 220 && stack.bbox.x + stack.bbox.width > 80);
     for (const stack of overBlob) expect(stack.flags).toContain('no_layers');
+  });
+
+  it('suppresses nested and overlapping duplicate boxes regardless of raw count', () => {
+    const large = candidate(8000, 20, { x: 10, y: 10, width: 80, height: 100 });
+    const nested = candidate(2000, 52, { x: 20, y: 20, width: 40, height: 70 });
+    const overlapping = candidate(7200, 7, { x: 30, y: 20, width: 80, height: 90 });
+    const separate = candidate(5000, 18, { x: 140, y: 10, width: 80, height: 100 });
+    expect(suppressDuplicates([nested, large, overlapping, separate])).toEqual([large, separate]);
+  });
+
+  it('rejects needle-like slivers and extreme vertical aspects without a high-confidence guess', () => {
+    const image = syntheticSliver();
+    const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+    expect(stacks.some(stack => stack.confidence === 'high')).toBe(false);
+    for (const stack of stacks) expect(stack.bbox.height / stack.bbox.width).toBeLessThanOrEqual(6);
   });
 });

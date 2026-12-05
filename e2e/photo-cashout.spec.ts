@@ -41,6 +41,46 @@ async function attachStackPhoto(page: Page) {
   });
 }
 
+async function attachUncertainStackPhoto(page: Page) {
+  const input = page.getByTestId('photo-input-upload');
+  await expect(input).toBeEnabled();
+  await input.evaluate(async element => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 360;
+    canvas.height = 300;
+    const context = canvas.getContext('2d')!;
+    context.fillStyle = '#171b1a';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    const drawStack = (x: number, chips: number, body: string, dot: string) => {
+      const width = 84;
+      const chipHeight = 12;
+      const top = 250 - chips * chipHeight;
+      for (let chip = 0; chip < chips; chip++) {
+        const y = top + chip * chipHeight;
+        context.fillStyle = body;
+        context.fillRect(x, y, width, chipHeight - 2);
+        context.fillStyle = 'rgba(0,0,0,.45)';
+        context.fillRect(x, y + chipHeight - 2, width, 2);
+        context.fillStyle = dot;
+        for (let dx = 10; dx < width - 8; dx += 16) context.fillRect(x + dx, y + 4, 4, 4);
+      }
+      context.fillStyle = body;
+      context.beginPath();
+      context.ellipse(x + width / 2, top, width / 2, 5, 0, 0, Math.PI * 2);
+      context.fill();
+    };
+    drawStack(-42, 4, '#1e8449', '#f6f3e8');
+    drawStack(90, 10, '#c0392b', '#f6f3e8');
+    drawStack(276, 6, '#1e8449', '#f6f3e8');
+    const blob: Blob = await new Promise(resolve => canvas.toBlob(value => resolve(value!), 'image/png'));
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([blob], 'uncertain-chips.png', { type: 'image/png' }));
+    const fileInput = element as HTMLInputElement;
+    fileInput.files = transfer.files;
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
 async function startTable(page: Page, name: string) {
   await createAccount(page);
   const session = await newSession(page, name);
@@ -240,6 +280,52 @@ test.describe('Photo cash out', () => {
     const cashOuts = state.entries.filter(entry => entry.kind === 'cash_out');
     expect(cashOuts).toHaveLength(1);
     expect(cashOuts[0]!.amount_minor).toBe('8500');
+  });
+
+  test('blocks unverified flagged stacks, keeps uncertainty across modes, and confirms only verified values', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo verification');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachUncertainStackPhoto(page);
+    await expect(page.locator('.chip-line')).toHaveCount(3);
+    await expect(page.getByTestId('photo-unverified-count')).toContainText('2 flagged stacks');
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+    await expect(page.getByTestId('photo-line-verification-1')).toBeVisible();
+    await expect(page.getByTestId('photo-line-verification-3')).toBeVisible();
+    await expect(page.getByTestId('photo-line-source-2')).toHaveText('Photo count');
+    await page.getByTestId('photo-mode-color').click();
+    await expect(page.getByTestId('photo-unverified-count')).toContainText('2 flagged stacks');
+    await expect(page.getByTestId('photo-line-verification-1')).toBeVisible();
+    await page.getByTestId('photo-mode-stack').click();
+    await page.getByTestId('photo-line-remove-1').click();
+    await expect(page.locator('.chip-line')).toHaveCount(2);
+    await expect(page.getByTestId('photo-unverified-count')).toContainText('1 flagged stack');
+    await page.getByTestId('photo-line-confirm-count-2').click();
+    await expect(page.getByTestId('photo-line-confirm-count-2')).toHaveText('Count verified');
+    await page.getByTestId('photo-line-2').getByRole('button', { name: '$25.00', exact: true }).click();
+    await expect(page.getByTestId('photo-line-value-state-2')).toHaveText('Value verified');
+    await expect(page.getByTestId('photo-unverified-count')).toHaveCount(0);
+    const redCount = Number(await page.getByTestId('photo-line-count-1').inputValue());
+    const greenCount = Number(await page.getByTestId('photo-line-count-2').inputValue());
+    const expected = redCount * 5 + greenCount * 25;
+    await expect(page.getByTestId('photo-total')).toContainText(`$${expected.toFixed(2)}`);
+    await page.getByTestId('photo-review').click();
+    await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
+    await expect(page.locator('[data-testid^="confirm-source-"]').filter({ hasText: 'Photo count' })).toHaveCount(1);
+    await expect(page.locator('[data-testid^="confirm-source-"]').filter({ hasText: 'Verified' })).toHaveCount(1);
+    await expect(page.getByTestId('photo-confirm-step')).toContainText('flagged stack checked');
+    await page.getByTestId('photo-back').click();
+    await expect(page.getByTestId('photo-line-confirm-count-2')).toHaveText('Count verified');
+    await expect(page.getByTestId('photo-line-value-state-2')).toHaveText('Value verified');
+    await page.getByTestId('photo-review').click();
+    await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
+    await page.getByTestId('photo-confirm').click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByTestId('saved-confirmation')).toContainText(`$${expected.toFixed(2)}`);
+    const state = await current(page);
+    const cashOuts = state.entries.filter(entry => entry.kind === 'cash_out');
+    expect(cashOuts).toHaveLength(1);
+    expect(cashOuts[0]!.amount_minor).toBe(String(expected * 100));
   });
 
   test('refuses a non-image file without creating a cash out', async ({ page }) => {

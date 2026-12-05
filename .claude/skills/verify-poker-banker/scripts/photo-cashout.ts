@@ -60,6 +60,9 @@ export default async function (context: RecipeContext) {
   if (existsSync(hardPhoto)) {
     await page.getByTestId('photo-input-upload').setInputFiles(hardPhoto);
     await expect(page.getByTestId('photo-uncertain')).toBeVisible();
+    await expect(page.getByTestId('photo-unverified-count')).toBeVisible();
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+    await expect(page.getByTestId('photo-line-verification-1')).toBeVisible();
     await step('photo-hard-uncertain-flagged');
     await page.getByRole('button', { name: 'Close sheet', exact: true }).click();
     await openMoney(page, alice.id, 'Cash out');

@@ -4,8 +4,12 @@ import {
   bindingMessage,
   cashoutTotalText,
   checkBinding,
+  confirmableTotalText,
   initialPhotoCashout,
+  lineNeedsAction,
+  lineProvenance,
   lineTotal,
+  needsVerificationCount,
   photoCashoutReducer,
   planCashout,
   quickDenominations,
@@ -90,7 +94,7 @@ function StackOverlay({ stacks, width, height, active, onFocus }: { stacks: Dete
   </svg>;
 }
 
-function LineRow({ line, index, currency, colorMode, denomText, onChangeDenomination, onCount, onRemove, onQuick, quick, onFocusRef }: {
+function LineRow({ line, index, currency, colorMode, denomText, onChangeDenomination, onCount, onConfirmCount, onRemove, onQuick, quick, onFocusRef }: {
   line: PhotoCashoutLine;
   index: number;
   currency: string;
@@ -98,19 +102,28 @@ function LineRow({ line, index, currency, colorMode, denomText, onChangeDenomina
   denomText: string;
   onChangeDenomination: (value: string) => void;
   onCount: (count: number) => void;
+  onConfirmCount: () => void;
   onRemove: () => void;
   onQuick: (value: string) => void;
   quick: string[];
   onFocusRef: (element: HTMLInputElement | null) => void;
 }) {
   const total = lineTotal(line);
-  return <li className="chip-line" data-testid={`photo-line-${index + 1}`}>
+  const provenance = lineProvenance(line);
+  return <li className={`chip-line${lineNeedsAction(line) ? ' needs-verification' : ''}`} data-testid={`photo-line-${index + 1}`}>
     <div className="chip-line-head">
       <span className={`stack-swatch color-${line.colorFamily}`} aria-hidden="true" />
       <strong id={`photo-line-label-${index + 1}`}>{line.label}</strong>
-      <span className="hint">{COLOR_LABELS[line.colorFamily]}{line.source === 'manual' ? ' · added' : ''}{colorMode ? ' · by color' : ''}</span>
+      <span className="hint">{COLOR_LABELS[line.colorFamily]} · <span className="line-source" data-testid={`photo-line-source-${index + 1}`}>{provenance}</span>{colorMode ? ' · by color' : ''}</span>
       <button type="button" className="text-button chip-remove" aria-label={`Remove ${line.label}`} data-testid={`photo-line-remove-${index + 1}`} onClick={onRemove}>Remove</button>
     </div>
+    {line.needsVerification && <div className="line-verification" data-testid={`photo-line-verification-${index + 1}`}>
+      <p className="line-flags">{line.flags.length ? [...new Set(line.flags)].map(flag => FLAG_LABELS[flag] ?? flag).join(' · ') : line.source === 'manual' ? 'added by hand' : 'needs a check'}</p>
+      <div className="verify-actions">
+        <button type="button" className={`text-button verify-count${line.countConfirmed ? ' is-verified' : ''}`} aria-pressed={line.countConfirmed} data-testid={`photo-line-confirm-count-${index + 1}`} onClick={onConfirmCount} disabled={line.countConfirmed}>{line.countConfirmed ? 'Count verified' : `Confirm count ${line.count}`}</button>
+        <span className={`verification-state${line.denominationConfirmed ? ' is-verified' : ''}`} data-testid={`photo-line-value-state-${index + 1}`}>{line.denominationConfirmed ? 'Value verified' : 'Value not verified'}</span>
+      </div>
+    </div>}
     <div className="chip-line-controls">
       <div className="count-stepper" role="group" aria-label={`${line.label} chip count`}>
         <button type="button" aria-label={`Remove one chip from ${line.label}`} disabled={line.count <= 0} onClick={() => onCount(line.count - 1)}>−</button>
@@ -237,6 +250,8 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   }
 
   const totalText = money(cashoutTotalText(photo.lines), currency);
+  const confirmedTotalText = money(confirmableTotalText(photo.lines), currency);
+  const unverifiedCount = needsVerificationCount(photo.lines);
   const error = photo.error || localError;
   const captureLabel = reading ? 'Reading photo…' : 'Take photo';
   const captureInput = <input data-testid="photo-input-camera" className="sr-only" type="file" accept="image/*" capture="environment" aria-label="Take photo of the chip stacks" disabled={!draft.ready || reading} onChange={event => { void choose(event); }} />;
@@ -276,15 +291,17 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
           </div>
           <p className="hint">{photo.mode === 'stack' ? 'Each stack keeps its own chip value.' : 'Changing one stack sets the same value for every stack of its color.'}</p>
           <ul className="chip-lines" aria-label="Detected chip stacks">
-            {photo.lines.map((line, index) => <LineRow key={line.id} line={line} index={index} currency={currency} colorMode={photo.mode === 'color'} denomText={textFor(line)} quick={placeholders} onChangeDenomination={value => setText(line, value)} onQuick={value => applyQuick(line, value)} onCount={count => dispatch({ type: 'count', id: line.id, count })} onRemove={() => dispatch({ type: 'remove', id: line.id })} onFocusRef={element => { if (element) lineRefs.current[line.id] = element; else delete lineRefs.current[line.id]; }} />)}
+            {photo.lines.map((line, index) => <LineRow key={line.id} line={line} index={index} currency={currency} colorMode={photo.mode === 'color'} denomText={textFor(line)} quick={placeholders} onChangeDenomination={value => setText(line, value)} onQuick={value => applyQuick(line, value)} onCount={count => dispatch({ type: 'count', id: line.id, count })} onConfirmCount={() => dispatch({ type: 'confirmCount', id: line.id })} onRemove={() => dispatch({ type: 'remove', id: line.id })} onFocusRef={element => { if (element) lineRefs.current[line.id] = element; else delete lineRefs.current[line.id]; }} />)}
           </ul>
           <button type="button" className="wide" data-testid="photo-add-missed" onClick={() => dispatch({ type: 'add' })}>Add missed stack</button>
-          {photo.detections.some(stack => stack.confidence !== 'high') && <div className="uncertain-note" role="status" data-testid="photo-uncertain"><strong>Check the flagged stacks</strong><span>{photo.detections.filter(stack => stack.confidence !== 'high').map(stack => `${stack.label}: ${[...new Set(stack.flags)].map(flag => FLAG_LABELS[flag] ?? flag).join(', ') || 'needs a check'}`).join(' · ')}</span></div>}
+          {photo.lines.some(line => line.needsVerification) && <div className="uncertain-note" role="status" data-testid="photo-uncertain"><strong>Check the flagged stacks</strong><span>{photo.lines.filter(line => line.needsVerification).map(line => `${line.label}: ${[...new Set(line.flags)].map(flag => FLAG_LABELS[flag] ?? flag).join(', ') || (line.source === 'manual' ? 'added by hand' : 'needs a check')}`).join(' · ')}</span></div>}
           {error && <ErrorText text={error} />}
         </div>
         <footer className="photo-actions-footer">
-          <p className="photo-running-total" data-testid="photo-total">Total <strong>{totalText}</strong></p>
-          <button className="primary wide" data-testid="photo-review" disabled={!draft.ready}>Review cash-out</button>
+          <p className="photo-running-total" data-testid="photo-total">Confirmed total <strong>{confirmedTotalText}</strong></p>
+          {unverifiedCount > 0 && <p className="photo-unverified" role="status" data-testid="photo-unverified-count">{unverifiedCount === 1 ? '1 flagged stack is' : `${unverifiedCount} flagged stacks are`} not in the confirmed total. Confirm count and value, or remove.</p>}
+          {unverifiedCount > 0 && confirmedTotalText !== totalText && <p className="hint" data-testid="photo-estimate">Photo estimate {totalText}</p>}
+          <button className="primary wide" data-testid="photo-review" disabled={!draft.ready || unverifiedCount > 0}>Review cash-out</button>
         </footer>
       </form>
     </Sheet>;
@@ -295,16 +312,17 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
       <p className="money-player" data-testid="photo-player">{player.display_name}</p>
       <p className="hint">Confirm the exact chips returned to {player.display_name}. Nothing has been saved yet.</p>
       <ul className="confirm-lines">
-        {photo.lines.map(line => <li key={line.id}><span>{line.label}</span><span data-testid={`confirm-line-${line.id}`}>{line.count} × {money(line.denomination, currency)}</span><strong>= {money(String(lineTotal(line)), currency)}</strong></li>)}
+        {photo.lines.map(line => <li key={line.id}><span>{line.label} <em className="confirm-source" data-testid={`confirm-source-${line.id}`}>{lineProvenance(line)}{line.needsVerification && line.countConfirmed && line.denominationConfirmed ? ' · flagged stack checked' : ''}</em></span><span data-testid={`confirm-line-${line.id}`}>{line.count} × {money(line.denomination, currency)}</span><strong>= {money(String(lineTotal(line)), currency)}</strong></li>)}
       </ul>
-      <p className="confirm-total" data-testid="photo-total">Cash-out total <strong>{totalText}</strong></p>
+      <p className="confirm-total" data-testid="photo-total">Cash-out total <strong>{confirmedTotalText}</strong></p>
+      {unverifiedCount > 0 && <div className="uncertain-note" role="alert" data-testid="photo-confirm-unverified"><strong>{unverifiedCount === 1 ? '1 flagged stack is' : `${unverifiedCount} flagged stacks are`} still unverified</strong><span>Go back and confirm each count and value, or remove the stack, before confirming.</span></div>}
       <fieldset className="payment-methods payment-choice" aria-label="Payment method"><legend>Paid to player</legend><div><button type="button" aria-pressed={!photo.paidNow} onClick={() => dispatch({ type: 'payment', paidNow: false })}>Unpaid</button>{(['cash', 'venmo', 'zelle'] as const).map(method => <button key={method} type="button" aria-pressed={photo.paidNow && photo.method === method} onClick={() => dispatch({ type: 'payment', paidNow: true, method })}>{methodLabel(method)}</button>)}</div></fieldset>
       <label className="photo-note">Note<input data-testid="photo-note" value={photo.note} maxLength={500} onChange={event => dispatch({ type: 'note', note: event.target.value })} /></label>
       <label className="photo-note">Entry time<input type="datetime-local" step="1" data-testid="photo-time" value={photo.occurredAt} onChange={event => dispatch({ type: 'occurredAt', occurredAt: event.target.value })} /></label>
       {error && <ErrorText text={error} />}
       <div className="photo-confirm-actions">
         <button type="button" className="wide" data-testid="photo-back" disabled={saving} onClick={() => dispatch({ type: 'back' })}>Back to stacks</button>
-        <button type="button" className="primary wide" data-testid="photo-confirm" disabled={saving || !draft.ready} onClick={() => { void submit(); }}>{saving ? 'Confirming…' : 'Confirm cash-out'}</button>
+        <button type="button" className="primary wide" data-testid="photo-confirm" disabled={saving || !draft.ready || unverifiedCount > 0} onClick={() => { void submit(); }}>{saving ? 'Confirming…' : 'Confirm cash-out'}</button>
       </div>
     </div>
   </Sheet>;

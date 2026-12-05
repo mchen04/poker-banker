@@ -14,6 +14,24 @@ function hex(rgb: [number, number, number]): string {
   return `#${rgb.map(value => Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, '0')).join('')}`;
 }
 
+function boxOverlap(a: StackBox, b: StackBox) {
+  const width = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x));
+  const height = Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
+  const intersection = width * height;
+  const union = a.width * a.height + b.width * b.height - intersection;
+  const smaller = Math.min(a.width * a.height, b.width * b.height);
+  return { iou: union > 0 ? intersection / union : 0, containment: smaller > 0 ? intersection / smaller : 0 };
+}
+
+export function suppressDuplicates<T extends { area: number; stack: { bbox: StackBox } }>(items: readonly T[]): T[] {
+  return items.filter((item, index) => !items.some((other, otherIndex) => {
+    if (otherIndex === index) return false;
+    if (other.area < item.area || (other.area === item.area && otherIndex > index)) return false;
+    const overlap = boxOverlap(item.stack.bbox, other.stack.bbox);
+    return overlap.iou >= 0.3 || overlap.containment >= 0.65;
+  }));
+}
+
 function hueOf(r: number, g: number, b: number, max: number, delta: number): number {
   if (delta === 0) return 0;
   let hue: number;
@@ -403,9 +421,10 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     expanded.push({ x0: start, x1: piece.x1, family: piece.family, forceLow: true });
   }
   const found: { stack: DetectedStack; area: number; aspect: number; mixed: boolean }[] = [];
+  const minimumWidth = Math.max(7, Math.round(workWidth * 0.02));
   for (const run of expanded) {
     const stackWidth = run.x1 - run.x0 + 1;
-    if (stackWidth < 7) continue;
+    if (stackWidth < minimumWidth) continue;
     const innerLeft = run.x0 + Math.round(stackWidth * 0.08);
     const innerRight = run.x1 - Math.round(stackWidth * 0.08);
     const coverage = new Float32Array(workHeight);
@@ -439,6 +458,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (run.forceLow && stackHeight > workHeight * 0.72) continue;
     const aspect = stackHeight / stackWidth;
     if (aspect < 0.45) continue;
+    if (aspect > 6) continue;
 
     const bandLeft = run.x0 + Math.round(stackWidth * 0.24);
     const bandRight = run.x1 - Math.round(stackWidth * 0.24);
@@ -542,7 +562,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (aspect < 0.8 && strength < 0.32) flags.push('top_down');
 
     let confidence: StackConfidence = 'high';
-    if (mixed || flags.includes('low_contrast') || disagreement > 1 || flags.includes('tilted')) confidence = 'medium';
+    if (mixed || flags.includes('low_contrast') || disagreement > 2 || (disagreement > 1 && fromPeaks < 3) || flags.includes('tilted')) confidence = 'medium';
     if (mixed && (disagreement > 2 || flags.includes('low_contrast') || flags.includes('tilted'))) confidence = 'low';
     if (flags.includes('top_down') || (flags.includes('reflection') && mixed)) confidence = 'low';
     if (flags.includes('reflection') || flags.includes('edge_cut') || flags.includes('unseparated') || sparseFill) confidence = confidence === 'high' ? 'medium' : confidence;
@@ -550,6 +570,11 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (darkStripes) confidence = 'low';
     if (strength < 0.16) confidence = 'low';
     if (run.forceLow) { confidence = 'low'; flags.push('top_down', 'mixed_colors', 'occluded'); }
+
+    const edgeFragment = run.forceLow && flags.includes('edge_cut') && stackWidth < workWidth * 0.1;
+    if (edgeFragment) continue;
+    const weakSupport = !repeatedSeams && (sparseFill || (run.forceLow && (stackWidth < workWidth * 0.08 || interior.fillShare < 0.7)) || (flags.includes('edge_cut') && !run.forceLow) || (strength < 0.2 && interior.fillShare < 0.65));
+    if (weakSupport) continue;
 
     const inv = 1 / scaled.scale;
     const bbox: StackBox = { x: Math.round(run.x0 * inv), y: Math.round(top * inv), width: Math.round(stackWidth * inv), height: Math.round(stackHeight * inv) };
@@ -571,7 +596,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     });
   }
 
-  const kept = found.filter((item, index) => !found.some((other, otherIndex) => otherIndex !== index && other.area >= item.area && Math.abs(other.stack.bbox.x - item.stack.bbox.x) < item.stack.bbox.width * 0.4 && Math.abs(other.stack.bbox.y - item.stack.bbox.y) < item.stack.bbox.height * 0.3 && Math.abs(other.stack.rawCount - item.stack.rawCount) <= 1));
+  const kept = suppressDuplicates(found);
   kept.sort((a, b) => a.stack.bbox.x - b.stack.bbox.x);
   return kept.map((item, index) => ({ ...item.stack, id: `stack-${index + 1}`, label: `Stack ${index + 1}` }));
 }
