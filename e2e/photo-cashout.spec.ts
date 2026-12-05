@@ -472,4 +472,53 @@ test.describe('Photo cash out', () => {
     await expect(page.getByTestId('money-amount')).toBeVisible();
     expect((await current(page)).entries).toEqual([]);
   });
+
+  test('rejects malformed chip counts, resets completeness when rows change, and saves the exact corrected total', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo count validation');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await page.getByTestId('photo-line-remove-2').click();
+    await expect(page.locator('.chip-line')).toHaveCount(1);
+    await page.getByTestId('photo-line-denomination-1').fill('1.25');
+    await expect(page.getByTestId('photo-line-count-1')).toHaveAttribute('aria-invalid', 'false');
+
+    for (const value of ['1.5', '-5', '1e2', '', '0', '1000']) {
+      await page.getByTestId('photo-line-count-1').fill(value);
+      await expect(page.getByTestId('photo-line-count-1')).toHaveValue(value);
+      await expect(page.getByTestId('photo-line-count-1')).toHaveAttribute('aria-invalid', 'true');
+      await expect(page.getByTestId('photo-line-count-error-1')).toBeVisible();
+      await expect(page.getByTestId('photo-line-total-1')).toHaveText('$0.00');
+      await expect(page.getByTestId('photo-total')).toContainText('$0.00');
+      await expect(page.getByTestId('photo-count-error')).toBeVisible();
+      await expect(page.getByTestId('photo-review')).toBeDisabled();
+    }
+
+    await page.getByTestId('photo-line-count-1').fill('7');
+    await expect(page.getByTestId('photo-line-count-1')).toHaveAttribute('aria-invalid', 'false');
+    await expect(page.getByTestId('photo-line-count-error-1')).toHaveCount(0);
+    await expect(page.getByTestId('photo-line-total-1')).toHaveText('$8.75');
+    await expect(page.getByTestId('photo-total')).toContainText('$8.75');
+    await page.getByTestId('photo-completeness').check();
+    await expect(page.getByTestId('photo-review')).toBeEnabled();
+
+    await page.getByTestId('photo-add-missed').click();
+    await expect(page.getByTestId('photo-completeness')).not.toBeChecked();
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+    await page.getByTestId('photo-line-remove-2').click();
+    await expect(page.getByTestId('photo-completeness')).not.toBeChecked();
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+    await page.getByTestId('photo-completeness').check();
+    await expect(page.getByTestId('photo-review')).toBeEnabled();
+
+    await page.getByTestId('photo-review').click();
+    await expect(page.getByTestId('photo-confirm-step')).toContainText('7 × $1.25');
+    await expect(page.getByTestId('photo-total')).toContainText('$8.75');
+    await page.getByTestId('photo-confirm').click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByTestId('saved-confirmation')).toContainText('$8.75');
+    const cashOuts = (await current(page)).entries.filter(entry => entry.kind === 'cash_out');
+    expect(cashOuts).toHaveLength(1);
+    expect(cashOuts[0]!.amount_minor).toBe('875');
+  });
 });

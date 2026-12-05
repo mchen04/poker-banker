@@ -36,6 +36,8 @@ export type PhotoCashoutLine = {
   label: string;
   colorFamily: ColorFamily;
   count: number;
+  countText: string;
+  countError: string | null;
   denomination: string;
   denominationText: string;
   denominationError: string | null;
@@ -95,6 +97,24 @@ export function normalizeCount(value: number): number {
   return Math.max(0, Math.min(MAX_STACK_COUNT, Math.trunc(value)));
 }
 
+export type CountCheck = { count: number | null; error: string | null };
+export function parseCountInput(text: string): CountCheck {
+  const trimmed = text.trim();
+  if (!/^\d+$/.test(trimmed)) return { count: null, error: `Enter a whole number of chips from 1 to ${MAX_STACK_COUNT}.` };
+  const count = BigInt(trimmed);
+  if (count < 1n) return { count: null, error: 'Enter at least one chip.' };
+  if (count > BigInt(MAX_STACK_COUNT)) return { count: null, error: `Enter ${MAX_STACK_COUNT} chips or fewer.` };
+  return { count: Number(count), error: null };
+}
+
+export function lineCountInvalid(line: PhotoCashoutLine): boolean {
+  return Boolean(line.countError) || line.count < 1 || line.count > MAX_STACK_COUNT || !Number.isInteger(line.count);
+}
+
+export function invalidCountCount(lines: readonly PhotoCashoutLine[]): number {
+  return lines.filter(lineCountInvalid).length;
+}
+
 export function normalizeDenomination(value: string): string {
   if (!/^\d+$/.test(value)) return '0';
   const minor = BigInt(value);
@@ -130,6 +150,7 @@ export function invalidValueCount(lines: readonly PhotoCashoutLine[]): number {
 }
 
 export function lineTotal(line: PhotoCashoutLine): bigint {
+  if (lineCountInvalid(line) || lineValueInvalid(line)) return 0n;
   return BigInt(line.count) * BigInt(line.denomination);
 }
 
@@ -176,7 +197,7 @@ export function normalizeLines(lines: readonly PhotoCashoutLine[]): PhotoCashout
   for (const line of lines) {
     if (seen.has(line.id)) continue;
     seen.add(line.id);
-    result.push({ ...line, count: normalizeCount(line.count), denomination: normalizeDenomination(line.denomination) });
+    result.push({ ...line });
   }
   return result;
 }
@@ -204,12 +225,15 @@ export function initialPhotoCashout(binding: PhotoCashoutBinding, currency: stri
 export function linesFromDetections(detections: readonly DetectedStack[], currency: string): PhotoCashoutLine[] {
   return detections.map((stack, index) => {
     const uncertain = stack.confidence !== 'high' || stack.flags.length > 0;
+    const count = Math.max(1, normalizeCount(stack.rawCount));
     return {
       id: `detected-${index + 1}`,
       stackId: stack.id,
       label: stack.label || `Stack ${index + 1}`,
       colorFamily: stack.colorFamily,
-      count: Math.max(1, normalizeCount(stack.rawCount)),
+      count,
+      countText: String(count),
+      countError: null,
       denomination: '0',
       denominationText: '',
       denominationError: parseDenominationInput('', currency).error,
@@ -232,7 +256,7 @@ export function needsVerificationCount(lines: readonly PhotoCashoutLine[]): numb
 }
 
 export function confirmableLines(lines: readonly PhotoCashoutLine[]): PhotoCashoutLine[] {
-  return lines.filter(line => !lineNeedsAction(line) && !lineValueInvalid(line));
+  return lines.filter(line => !lineNeedsAction(line) && !lineValueInvalid(line) && !lineCountInvalid(line));
 }
 
 export function confirmableTotalText(lines: readonly PhotoCashoutLine[]): string {
@@ -276,6 +300,18 @@ function applyDenominationText(line: PhotoCashoutLine, text: string, currency: s
   };
 }
 
+function applyCountText(line: PhotoCashoutLine, text: string): PhotoCashoutLine {
+  const check = parseCountInput(text);
+  return {
+    ...line,
+    count: check.count ?? 0,
+    countText: text,
+    countError: check.error,
+    countConfirmed: check.count !== null,
+    source: line.source === 'manual' ? 'manual' : 'edited',
+  };
+}
+
 function applyColor(state: PhotoCashoutState, color: ColorFamily, text: string): PhotoCashoutLine[] {
   return state.lines.map(line => (line.colorFamily === color ? {
     ...applyDenominationText(line, text, state.currency),
@@ -289,6 +325,8 @@ function manualLine(seq: number): PhotoCashoutLine {
     label: `Missed stack ${seq}`,
     colorFamily: 'unknown',
     count: 1,
+    countText: '1',
+    countError: null,
     denomination: '0',
     denominationText: '',
     denominationError: 'Enter the value of one chip.',
@@ -307,7 +345,7 @@ export type PhotoCashoutAction =
   | { type: 'noDetections'; message: string; photo: { width: number; height: number } | null }
   | { type: 'hand' }
   | { type: 'mode'; mode: AssignmentMode }
-  | { type: 'count'; id: string; count: number }
+  | { type: 'count'; id: string; count: string }
   | { type: 'confirmCount'; id: string }
   | { type: 'denomination'; id: string; denomination: string }
   | { type: 'colorDenomination'; color: ColorFamily; denomination: string }
@@ -350,10 +388,12 @@ export function photoCashoutReducer(state: PhotoCashoutState, action: PhotoCasho
     case 'mode':
       return { ...state, mode: action.mode, error: null };
     case 'count': {
-      const lines = applyLine(state.lines, action.id, line => ({ ...line, count: normalizeCount(action.count), countConfirmed: true, source: line.source === 'manual' ? 'manual' : 'edited' }));
+      const lines = applyLine(state.lines, action.id, line => applyCountText(line, action.count));
       return { ...state, lines, error: hugeTotal(lines) ? 'The cash-out total is too large' : null };
     }
     case 'confirmCount': {
+      const target = state.lines.find(line => line.id === action.id);
+      if (!target || lineCountInvalid(target)) return { ...state, error: `Enter a whole number of chips from 1 to ${MAX_STACK_COUNT} before confirming the count` };
       const lines = applyLine(state.lines, action.id, line => ({ ...line, countConfirmed: true, source: line.source === 'manual' ? 'manual' : 'verified' }));
       return { ...state, lines, error: null };
     }
@@ -378,10 +418,10 @@ export function photoCashoutReducer(state: PhotoCashoutState, action: PhotoCasho
     case 'add': {
       const seq = state.manualSeq + 1;
       const line = manualLine(seq);
-      return { ...state, manualSeq: seq, lines: [...state.lines, line], error: null };
+      return { ...state, manualSeq: seq, lines: [...state.lines, line], completenessConfirmed: false, error: null };
     }
     case 'remove': {
-      return { ...state, lines: state.lines.filter(line => line.id !== action.id), error: null };
+      return { ...state, lines: state.lines.filter(line => line.id !== action.id), completenessConfirmed: false, error: null };
     }
     case 'payment':
       return { ...state, paidNow: action.paidNow, method: action.method ?? state.method, error: null };
@@ -392,6 +432,8 @@ export function photoCashoutReducer(state: PhotoCashoutState, action: PhotoCasho
     case 'review': {
       const lines = normalizeLines(state.lines);
       if (!lines.length) return { ...state, error: 'Add at least one stack before reviewing' };
+      const invalidCount = invalidCountCount(lines);
+      if (invalidCount) return { ...state, lines, error: `${invalidCount === 1 ? 'A stack needs' : `${invalidCount} stacks need`} a whole number of chips from 1 to ${MAX_STACK_COUNT}. Fix the count or remove the stack before review` };
       const invalid = invalidValueCount(lines);
       if (invalid) return { ...state, lines, error: `${invalid === 1 ? 'A stack needs' : `${invalid} stacks need`} a chip value above zero. Enter a value or remove the stack before review` };
       const pending = needsVerificationCount(lines);
@@ -402,8 +444,14 @@ export function photoCashoutReducer(state: PhotoCashoutState, action: PhotoCasho
     }
     case 'back':
       return { ...state, phase: 'review', error: null };
-    case 'freeze':
+    case 'freeze': {
+      const invalidCount = invalidCountCount(state.lines);
+      if (invalidCount) return { ...state, error: `Enter a whole number of chips from 1 to ${MAX_STACK_COUNT} for every stack, or remove the stack` };
+      if (invalidValueCount(state.lines)) return { ...state, error: 'Enter a chip value above zero for every stack, or remove the stack' };
+      if (needsVerificationCount(state.lines)) return { ...state, error: 'Confirm the count and value of every flagged stack, or remove it' };
+      if (!state.completenessConfirmed) return { ...state, error: 'Confirm that every chip stack is accounted for before confirming' };
       return { ...state, frozen: true, phase: 'confirm', error: null };
+    }
     case 'thaw':
       return { ...state, frozen: false };
     case 'fail':
@@ -419,6 +467,7 @@ export function planCashout(state: PhotoCashoutState, session: SessionState): Ca
   const problem = checkBinding(state.binding, session);
   if (problem) return { ok: false, error: bindingMessage(problem, session) };
   if (!state.lines.length) return { ok: false, error: 'Add at least one stack before confirming' };
+  if (invalidCountCount(state.lines)) return { ok: false, error: `Enter a whole number of chips from 1 to ${MAX_STACK_COUNT} for every stack, or remove the stack` };
   if (invalidValueCount(state.lines)) return { ok: false, error: 'Enter a chip value above zero for every stack, or remove the stack' };
   if (needsVerificationCount(state.lines)) return { ok: false, error: 'Confirm the count and value of every flagged stack, or remove it' };
   if (!state.completenessConfirmed) return { ok: false, error: 'Confirm that every chip stack is accounted for before confirming' };

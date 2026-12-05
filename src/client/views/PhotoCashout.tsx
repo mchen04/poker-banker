@@ -5,7 +5,10 @@ import {
   checkBinding,
   confirmableTotalText,
   initialPhotoCashout,
+  MAX_STACK_COUNT,
+  invalidCountCount,
   invalidValueCount,
+  lineCountInvalid,
   lineNeedsAction,
   lineValueInvalid,
   lineProvenance,
@@ -101,7 +104,7 @@ function LineRow({ line, index, currency, colorMode, onChangeDenomination, onCou
   currency: string;
   colorMode: boolean;
   onChangeDenomination: (value: string) => void;
-  onCount: (count: number) => void;
+  onCount: (count: string) => void;
   onConfirmCount: () => void;
   onRemove: () => void;
   onQuick: (value: string) => void;
@@ -110,7 +113,8 @@ function LineRow({ line, index, currency, colorMode, onChangeDenomination, onCou
 }) {
   const total = lineTotal(line);
   const provenance = lineProvenance(line);
-  return <li className={`chip-line${lineNeedsAction(line) || lineValueInvalid(line) ? ' needs-verification' : ''}`} data-testid={`photo-line-${index + 1}`}>
+  const countInvalid = lineCountInvalid(line);
+  return <li className={`chip-line${lineNeedsAction(line) || lineValueInvalid(line) || countInvalid ? ' needs-verification' : ''}`} data-testid={`photo-line-${index + 1}`}>
     <div className="chip-line-head">
       <span className={`stack-swatch color-${line.colorFamily}`} aria-hidden="true" />
       <strong id={`photo-line-label-${index + 1}`}>{line.label}</strong>
@@ -120,19 +124,20 @@ function LineRow({ line, index, currency, colorMode, onChangeDenomination, onCou
     {line.needsVerification && <div className="line-verification" data-testid={`photo-line-verification-${index + 1}`}>
       <p className="line-flags">{line.flags.length ? [...new Set(line.flags)].map(flag => FLAG_LABELS[flag] ?? flag).join(' · ') : line.source === 'manual' ? 'added by hand' : 'needs a check'}</p>
       <div className="verify-actions">
-        <button type="button" className={`text-button verify-count${line.countConfirmed ? ' is-verified' : ''}`} aria-pressed={line.countConfirmed} data-testid={`photo-line-confirm-count-${index + 1}`} onClick={onConfirmCount} disabled={line.countConfirmed}>{line.countConfirmed ? 'Count verified' : `Confirm count ${line.count}`}</button>
+        <button type="button" className={`text-button verify-count${line.countConfirmed ? ' is-verified' : ''}`} aria-pressed={line.countConfirmed} data-testid={`photo-line-confirm-count-${index + 1}`} onClick={onConfirmCount} disabled={line.countConfirmed || countInvalid}>{line.countConfirmed ? 'Count verified' : countInvalid ? 'Check chip count' : `Confirm count ${line.count}`}</button>
         <span className={`verification-state${line.denominationConfirmed ? ' is-verified' : ''}`} data-testid={`photo-line-value-state-${index + 1}`}>{line.denominationConfirmed ? 'Value verified' : 'Value not verified'}</span>
       </div>
     </div>}
     <div className="chip-line-controls">
       <div className="count-stepper" role="group" aria-label={`${line.label} chip count`}>
-        <button type="button" aria-label={`Remove one chip from ${line.label}`} disabled={line.count <= 0} onClick={() => onCount(line.count - 1)}>−</button>
-        <input ref={onFocusRef} id={`photo-line-input-${index + 1}`} data-testid={`photo-line-count-${index + 1}`} aria-label={`${line.label} chip count`} inputMode="numeric" autoComplete="off" value={String(line.count)} onChange={event => onCount(Number.parseInt(event.target.value.replace(/\D/g, ''), 10) || 0)} />
-        <button type="button" aria-label={`Add one chip to ${line.label}`} onClick={() => onCount(line.count + 1)}>+</button>
+        <button type="button" aria-label={`Remove one chip from ${line.label}`} disabled={countInvalid || line.count <= 1} onClick={() => onCount(String(line.count - 1))}>−</button>
+        <input ref={onFocusRef} id={`photo-line-input-${index + 1}`} data-testid={`photo-line-count-${index + 1}`} aria-label={`${line.label} chip count`} aria-invalid={countInvalid} inputMode="numeric" autoComplete="off" value={line.countText} onChange={event => onCount(event.target.value)} />
+        <button type="button" aria-label={`Add one chip to ${line.label}`} disabled={countInvalid || line.count >= MAX_STACK_COUNT} onClick={() => onCount(String(line.count + 1))}>+</button>
       </div>
       <label className="denomination-field"><span>Each</span><input data-testid={`photo-line-denomination-${index + 1}`} aria-label={`${line.label} denomination in ${currency}`} aria-invalid={lineValueInvalid(line)} inputMode="decimal" autoComplete="off" value={line.denominationText} onChange={event => onChangeDenomination(event.target.value)} /></label>
       <output className="line-total" data-testid={`photo-line-total-${index + 1}`} aria-label={`${line.label} total ${money(String(total), currency)}`}>{money(String(total), currency)}</output>
     </div>
+    {line.countError && <p className="line-value-error" role="status" data-testid={`photo-line-count-error-${index + 1}`}>{line.countError}</p>}
     {line.denominationError && <p className="line-value-error" role="status" data-testid={`photo-line-value-error-${index + 1}`}>{line.denominationError}</p>}
     <div className="quick-chips" aria-label={`${line.label} quick denominations`}>{quick.map(value => <button key={value} type="button" className={line.denomination === value ? 'is-active' : undefined} onClick={() => onQuick(value)}>{money(value, currency)}</button>)}</div>
   </li>;
@@ -236,8 +241,9 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   const totalText = money(cashoutTotalText(photo.lines), currency);
   const confirmedTotalText = money(confirmableTotalText(photo.lines), currency);
   const unverifiedCount = needsVerificationCount(photo.lines);
+  const countIssues = invalidCountCount(photo.lines);
   const invalidCount = invalidValueCount(photo.lines);
-  const readyToReview = draft.ready && unverifiedCount === 0 && invalidCount === 0 && photo.completenessConfirmed;
+  const readyToReview = draft.ready && unverifiedCount === 0 && countIssues === 0 && invalidCount === 0 && photo.completenessConfirmed;
   const error = photo.error || localError;
   const captureLabel = reading ? 'Reading photo…' : 'Take photo';
   const captureInput = <input data-testid="photo-input-camera" className="sr-only" type="file" accept="image/*" capture="environment" aria-label="Take photo of the chip stacks" disabled={!draft.ready || reading} onChange={event => { void choose(event); }} />;
@@ -291,6 +297,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
         </div>
         <footer className="photo-actions-footer">
           <p className="photo-running-total" data-testid="photo-total">{readyToReview ? 'Confirmed total' : 'Checked total'} <strong>{confirmedTotalText}</strong></p>
+          {countIssues > 0 && <p className="photo-unverified" role="status" data-testid="photo-count-error">{countIssues === 1 ? '1 stack needs' : `${countIssues} stacks need`} a whole number of chips from 1 to {MAX_STACK_COUNT}. Fix the count or remove the stack.</p>}
           {invalidCount > 0 && <p className="photo-unverified" role="status" data-testid="photo-invalid-count">{invalidCount === 1 ? '1 stack needs' : `${invalidCount} stacks need`} a chip value above zero. Enter a value or remove the stack.</p>}
           {unverifiedCount > 0 && <p className="photo-unverified" role="status" data-testid="photo-unverified-count">{unverifiedCount === 1 ? '1 flagged stack is' : `${unverifiedCount} flagged stacks are`} not in the confirmed total. Confirm count and value, or remove.</p>}
           {unverifiedCount > 0 && confirmedTotalText !== totalText && <p className="hint" data-testid="photo-estimate">Photo estimate {totalText}</p>}
@@ -316,7 +323,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
       {error && <ErrorText text={error} />}
       <div className="photo-confirm-actions">
         <button type="button" className="wide" data-testid="photo-back" disabled={saving} onClick={() => dispatch({ type: 'back' })}>Back to stacks</button>
-        <button type="button" className="primary wide" data-testid="photo-confirm" disabled={saving || !draft.ready || unverifiedCount > 0 || invalidCount > 0 || !photo.completenessConfirmed} onClick={() => { void submit(); }}>{saving ? 'Confirming…' : 'Confirm cash-out'}</button>
+        <button type="button" className="primary wide" data-testid="photo-confirm" disabled={saving || !draft.ready || unverifiedCount > 0 || countIssues > 0 || invalidCount > 0 || !photo.completenessConfirmed} onClick={() => { void submit(); }}>{saving ? 'Confirming…' : 'Confirm cash-out'}</button>
       </div>
     </div>
   </Sheet>;
