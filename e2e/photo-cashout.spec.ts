@@ -81,6 +81,25 @@ async function attachUncertainStackPhoto(page: Page) {
   });
 }
 
+async function attachEmptyPhoto(page: Page) {
+  const input = page.getByTestId('photo-input-upload');
+  await expect(input).toBeEnabled();
+  await input.evaluate(async element => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 360;
+    canvas.height = 300;
+    const context = canvas.getContext('2d')!;
+    context.fillStyle = '#171b1a';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    const blob: Blob = await new Promise(resolve => canvas.toBlob(value => resolve(value!), 'image/png'));
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([blob], 'empty-table.png', { type: 'image/png' }));
+    const fileInput = element as HTMLInputElement;
+    fileInput.files = transfer.files;
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
 async function startTable(page: Page, name: string) {
   await createAccount(page);
   const session = await newSession(page, name);
@@ -149,6 +168,7 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-mode-color').click();
     await expect(page.getByTestId('photo-mode-color')).toHaveAttribute('aria-checked', 'true');
     await page.getByTestId('photo-mode-stack').click();
+    await page.getByTestId('photo-completeness').check();
     await page.getByTestId('photo-review').click();
     await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
     await expect(page.getByTestId('photo-player')).toHaveText('Photo Player');
@@ -266,6 +286,7 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-line-count-2').fill('3');
     await page.getByTestId('photo-line-denomination-2').fill('25');
     await expect(page.getByTestId('photo-total')).toContainText('$85.00');
+    await page.getByTestId('photo-completeness').check();
     await page.getByTestId('photo-review').click();
     await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
     await expect(page.getByTestId('photo-confirm-step')).toContainText('Missed stack 2');
@@ -300,6 +321,7 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-line-remove-1').click();
     await expect(page.locator('.chip-line')).toHaveCount(2);
     await expect(page.getByTestId('photo-unverified-count')).toContainText('1 flagged stack');
+    await page.getByTestId('photo-line-1').getByRole('button', { name: '$5.00', exact: true }).click();
     await page.getByTestId('photo-line-confirm-count-2').click();
     await expect(page.getByTestId('photo-line-confirm-count-2')).toHaveText('Count verified');
     await page.getByTestId('photo-line-2').getByRole('button', { name: '$25.00', exact: true }).click();
@@ -309,6 +331,7 @@ test.describe('Photo cash out', () => {
     const greenCount = Number(await page.getByTestId('photo-line-count-2').inputValue());
     const expected = redCount * 5 + greenCount * 25;
     await expect(page.getByTestId('photo-total')).toContainText(`$${expected.toFixed(2)}`);
+    await page.getByTestId('photo-completeness').check();
     await page.getByTestId('photo-review').click();
     await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
     await expect(page.locator('[data-testid^="confirm-source-"]').filter({ hasText: 'Photo count' })).toHaveCount(1);
@@ -317,6 +340,7 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-back').click();
     await expect(page.getByTestId('photo-line-confirm-count-2')).toHaveText('Count verified');
     await expect(page.getByTestId('photo-line-value-state-2')).toHaveText('Value verified');
+    await expect(page.getByTestId('photo-completeness')).toBeChecked();
     await page.getByTestId('photo-review').click();
     await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
     await page.getByTestId('photo-confirm').click();
@@ -344,5 +368,108 @@ test.describe('Photo cash out', () => {
     await page.getByRole('dialog').getByRole('button', { name: /^(Close sheet|Cancel)$/ }).click();
     const state = await current(page);
     expect(state.entries).toEqual([]);
+  });
+
+  test('rejects a cleared or invalid denomination, keeps it invalid across modes and requires the completeness check', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo stale value');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await expect(page.getByTestId('photo-line-1')).toBeVisible();
+    await expect(page.getByTestId('photo-line-denomination-1')).toHaveValue('');
+    await expect(page.getByTestId('photo-line-denomination-2')).toHaveValue('');
+    await expect(page.getByTestId('photo-invalid-count')).toContainText('2 stacks need');
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+    const redCount = Number(await page.getByTestId('photo-line-count-1').inputValue());
+    const greenCount = Number(await page.getByTestId('photo-line-count-2').inputValue());
+    const redCents = redCount * 1.25;
+    const greenCents = greenCount * 5;
+
+    await page.getByTestId('photo-line-denomination-1').fill('1.25');
+    await expect(page.getByTestId('photo-line-total-1')).toHaveText(`$${redCents.toFixed(2)}`);
+    await page.getByTestId('photo-line-denomination-2').fill('5');
+    await expect(page.getByTestId('photo-total')).toContainText(`$${(redCents + greenCents).toFixed(2)}`);
+
+    await page.getByTestId('photo-line-denomination-1').fill('');
+    await expect(page.getByTestId('photo-line-value-error-1')).toContainText('Enter the value of one chip');
+    await expect(page.getByTestId('photo-line-total-1')).toHaveText('$0.00');
+    await expect(page.getByTestId('photo-total')).toContainText(`$${greenCents.toFixed(2)}`);
+    await expect(page.getByTestId('photo-invalid-count')).toContainText('1 stack needs');
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+
+    await page.getByTestId('photo-line-denomination-1').fill('1.257');
+    await expect(page.getByTestId('photo-line-value-error-1')).toContainText('no more than 2 decimal places');
+    await expect(page.getByTestId('photo-total')).toContainText(`$${greenCents.toFixed(2)}`);
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+    await page.getByTestId('photo-mode-color').click();
+    await page.getByTestId('photo-mode-stack').click();
+    await expect(page.getByTestId('photo-line-denomination-1')).toHaveValue('1.257');
+    await expect(page.getByTestId('photo-line-value-error-1')).toContainText('no more than 2 decimal places');
+    await expect(page.getByTestId('photo-total')).toContainText(`$${greenCents.toFixed(2)}`);
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+
+    await page.getByTestId('photo-line-denomination-1').fill('5');
+    const completeCents = (redCount + greenCount) * 5;
+    await expect(page.getByTestId('photo-total')).toContainText(`$${completeCents.toFixed(2)}`);
+    await expect(page.getByTestId('photo-invalid-count')).toHaveCount(0);
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+    await page.getByTestId('photo-completeness').check();
+    await expect(page.getByTestId('photo-review')).toBeEnabled();
+    await page.getByTestId('photo-review').click();
+    await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
+    await expect(page.getByTestId('photo-total')).toContainText(`$${completeCents.toFixed(2)}`);
+    await page.getByTestId('photo-back').click();
+    await expect(page.getByTestId('photo-completeness')).toBeChecked();
+    await expect(page.getByTestId('photo-review')).toBeEnabled();
+
+    await attachStackPhoto(page);
+    await expect(page.getByTestId('photo-line-denomination-1')).toHaveValue('');
+    await expect(page.getByTestId('photo-completeness')).not.toBeChecked();
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+    await page.getByRole('dialog').getByRole('button', { name: /^(Close sheet|Cancel)$/ }).click();
+    expect((await current(page)).entries).toEqual([]);
+  });
+
+  test('adds stacks by hand after a photo with no detections', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo hand entry');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachEmptyPhoto(page);
+    await expect(page.getByRole('alert')).toContainText(/no chip stacks/i);
+    await expect(page.getByTestId('photo-add-by-hand')).toBeVisible();
+    await expect(page.locator('.photo-preview')).toBeVisible();
+    await page.getByTestId('photo-add-by-hand').click();
+    await expect(page.locator('.photo-frame')).toBeVisible();
+    await expect(page.getByTestId('photo-line-1')).toContainText('Missed stack 1');
+    await expect(page.getByTestId('photo-line-count-1')).toHaveValue('1');
+    await expect(page.getByTestId('photo-line-denomination-1')).toHaveValue('');
+    await expect(page.getByTestId('photo-line-value-error-1')).toContainText('Enter the value of one chip');
+    await page.getByTestId('photo-line-count-1').fill('2');
+    await page.getByTestId('photo-line-1').getByRole('button', { name: '$5.00', exact: true }).click();
+    await expect(page.getByTestId('photo-total')).toContainText('$10.00');
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+    await page.getByTestId('photo-completeness').check();
+    await page.getByTestId('photo-review').click();
+    await expect(page.getByTestId('photo-confirm-step')).toContainText('2 × $5.00');
+    await expect(page.getByTestId('photo-total')).toContainText('$10.00');
+    await page.getByTestId('photo-confirm').click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByTestId('saved-confirmation')).toContainText('$10.00');
+    const state = await current(page);
+    const cashOuts = state.entries.filter(entry => entry.kind === 'cash_out');
+    expect(cashOuts).toHaveLength(1);
+    expect(cashOuts[0]!.amount_minor).toBe('1000');
+  });
+
+  test('keeps retake, add missed stack and manual cash-out at the review decision point', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo decision paths');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await expect(page.getByTestId('photo-add-missed')).toBeVisible();
+    await expect(page.getByText('Retake or choose another photo')).toBeVisible();
+    await page.getByTestId('photo-manual-back').click();
+    await expect(page.getByTestId('money-amount')).toBeVisible();
+    expect((await current(page)).entries).toEqual([]);
   });
 });

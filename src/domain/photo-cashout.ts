@@ -1,4 +1,4 @@
-import { MAX_MINOR, currencyExponent } from './money.js';
+import { MAX_MINOR, currencyExponent, parseMoney } from './money.js';
 import type { PaymentMethod, SessionState } from './session.js';
 
 export type ColorFamily = 'white' | 'red' | 'green' | 'blue' | 'black' | 'yellow' | 'mixed' | 'unknown';
@@ -37,6 +37,8 @@ export type PhotoCashoutLine = {
   colorFamily: ColorFamily;
   count: number;
   denomination: string;
+  denominationText: string;
+  denominationError: string | null;
   confidence: StackConfidence;
   flags: StackFlag[];
   needsVerification: boolean;
@@ -64,28 +66,15 @@ export type PhotoCashoutState = {
   occurredAt: string;
   frozen: boolean;
   manualSeq: number;
+  currency: string;
+  completenessConfirmed: boolean;
   error: string | null;
 };
 export const MAX_STACK_COUNT = 999;
 export const QUICK_DENOMINATIONS = [1, 5, 25, 100] as const;
 
-const COLOR_DENOMINATIONS: Record<ColorFamily, [number, number]> = {
-  white: [1, 1],
-  red: [5, 5],
-  green: [25, 25],
-  blue: [50, 50],
-  black: [100, 100],
-  yellow: [1000, 1000],
-  mixed: [1, 1],
-  unknown: [1, 1],
-};
-
 export function scaleDenomination(unit: number, currency: string): string {
   return String(BigInt(unit) * 10n ** BigInt(currencyExponent(currency)));
-}
-
-export function defaultDenomination(color: ColorFamily, currency: string): string {
-  return scaleDenomination(COLOR_DENOMINATIONS[color][0], currency);
 }
 
 export function quickDenominations(currency: string, bigBlindMinor: string | null): string[] {
@@ -110,6 +99,34 @@ export function normalizeDenomination(value: string): string {
   if (!/^\d+$/.test(value)) return '0';
   const minor = BigInt(value);
   return minor > MAX_MINOR ? String(MAX_MINOR) : String(minor);
+}
+
+export type DenominationCheck = { minor: bigint | null; error: string | null };
+export function parseDenominationInput(text: string, currency: string): DenominationCheck {
+  if (!text.trim()) return { minor: null, error: 'Enter the value of one chip.' };
+  let minor: bigint;
+  try {
+    minor = parseMoney(text, currency);
+  } catch (problem) {
+    return { minor: null, error: problem instanceof Error ? problem.message : `Enter a valid ${currency} chip value.` };
+  }
+  if (minor <= 0n) return { minor: null, error: 'Enter a chip value above zero.' };
+  if (minor > MAX_MINOR) return { minor: null, error: `Enter a chip value of ${MAX_MINOR} minor units or less.` };
+  return { minor, error: null };
+}
+
+export function lineValueInvalid(line: PhotoCashoutLine): boolean {
+  let minor = 0n;
+  try {
+    minor = BigInt(line.denomination);
+  } catch {
+    minor = 0n;
+  }
+  return Boolean(line.denominationError) || minor <= 0n;
+}
+
+export function invalidValueCount(lines: readonly PhotoCashoutLine[]): number {
+  return lines.filter(lineValueInvalid).length;
 }
 
 export function lineTotal(line: PhotoCashoutLine): bigint {
@@ -178,6 +195,8 @@ export function initialPhotoCashout(binding: PhotoCashoutBinding, currency: stri
     occurredAt: '',
     frozen: false,
     manualSeq: 0,
+    currency,
+    completenessConfirmed: false,
     error: null,
   };
 }
@@ -191,12 +210,14 @@ export function linesFromDetections(detections: readonly DetectedStack[], curren
       label: stack.label || `Stack ${index + 1}`,
       colorFamily: stack.colorFamily,
       count: Math.max(1, normalizeCount(stack.rawCount)),
-      denomination: defaultDenomination(stack.colorFamily, currency),
+      denomination: '0',
+      denominationText: '',
+      denominationError: parseDenominationInput('', currency).error,
       confidence: stack.confidence,
       flags: [...stack.flags],
       needsVerification: uncertain,
       countConfirmed: !uncertain,
-      denominationConfirmed: !uncertain,
+      denominationConfirmed: false,
       source: 'detected' as PhotoLineSource,
     };
   });
@@ -211,7 +232,7 @@ export function needsVerificationCount(lines: readonly PhotoCashoutLine[]): numb
 }
 
 export function confirmableLines(lines: readonly PhotoCashoutLine[]): PhotoCashoutLine[] {
-  return lines.filter(line => !lineNeedsAction(line));
+  return lines.filter(line => !lineNeedsAction(line) && !lineValueInvalid(line));
 }
 
 export function confirmableTotalText(lines: readonly PhotoCashoutLine[]): string {
@@ -233,6 +254,8 @@ export function detectedState(state: PhotoCashoutState, detections: readonly Det
     lines: linesFromDetections(detections, currency),
     photo,
     manualSeq: 0,
+    currency,
+    completenessConfirmed: false,
     error: null,
   };
 }
@@ -241,25 +264,55 @@ function applyLine(lines: readonly PhotoCashoutLine[], id: string, change: (line
   return lines.map(line => (line.id === id ? change(line) : line));
 }
 
-function applyColor(state: PhotoCashoutState, color: ColorFamily, denomination: string): PhotoCashoutLine[] {
-  const normalized = normalizeDenomination(denomination);
-  return state.lines.map(line => (line.colorFamily === color ? {
+function applyDenominationText(line: PhotoCashoutLine, text: string, currency: string): PhotoCashoutLine {
+  const check = parseDenominationInput(text, currency);
+  return {
     ...line,
-    denomination: normalized,
-    denominationConfirmed: BigInt(normalized) > 0n,
-    source: line.source === 'manual' ? 'manual' as PhotoLineSource : line.source === 'verified' ? 'verified' as PhotoLineSource : 'edited' as PhotoLineSource,
+    denomination: check.minor === null ? '0' : String(check.minor),
+    denominationText: text,
+    denominationError: check.error,
+    denominationConfirmed: check.minor !== null,
+    source: line.source,
+  };
+}
+
+function applyColor(state: PhotoCashoutState, color: ColorFamily, text: string): PhotoCashoutLine[] {
+  return state.lines.map(line => (line.colorFamily === color ? {
+    ...applyDenominationText(line, text, state.currency),
   } : line));
+}
+
+function manualLine(seq: number): PhotoCashoutLine {
+  return {
+    id: `manual-${seq}`,
+    stackId: null,
+    label: `Missed stack ${seq}`,
+    colorFamily: 'unknown',
+    count: 1,
+    denomination: '0',
+    denominationText: '',
+    denominationError: 'Enter the value of one chip.',
+    confidence: 'low',
+    flags: [],
+    needsVerification: true,
+    countConfirmed: false,
+    denominationConfirmed: false,
+    source: 'manual',
+  };
 }
 
 export type PhotoCashoutAction =
   | { type: 'detections'; detections: DetectedStack[]; currency: string; photo: { width: number; height: number } }
   | { type: 'unsupported'; message: string }
+  | { type: 'noDetections'; message: string; photo: { width: number; height: number } | null }
+  | { type: 'hand' }
   | { type: 'mode'; mode: AssignmentMode }
   | { type: 'count'; id: string; count: number }
   | { type: 'confirmCount'; id: string }
   | { type: 'denomination'; id: string; denomination: string }
   | { type: 'colorDenomination'; color: ColorFamily; denomination: string }
   | { type: 'assign'; denomination: string }
+  | { type: 'completeness'; confirmed: boolean }
   | { type: 'label'; id: string; label: string }
   | { type: 'add' }
   | { type: 'remove'; id: string }
@@ -286,8 +339,14 @@ export function photoCashoutReducer(state: PhotoCashoutState, action: PhotoCasho
   switch (action.type) {
     case 'detections':
       return detectedState(state, action.detections, action.currency, action.photo);
+    case 'noDetections':
+      return { ...state, phase: 'capture', detections: [], lines: [], photo: action.photo, manualSeq: 0, completenessConfirmed: false, error: action.message };
+    case 'hand': {
+      const line = manualLine(1);
+      return { ...state, phase: 'review', detections: [], lines: [line], manualSeq: 1, completenessConfirmed: false, error: null };
+    }
     case 'unsupported':
-      return { ...state, phase: 'capture', detections: [], lines: [], photo: null, error: action.message };
+      return { ...state, phase: 'capture', detections: [], lines: [], photo: null, manualSeq: 0, completenessConfirmed: false, error: action.message };
     case 'mode':
       return { ...state, mode: action.mode, error: null };
     case 'count': {
@@ -299,39 +358,26 @@ export function photoCashoutReducer(state: PhotoCashoutState, action: PhotoCasho
       return { ...state, lines, error: null };
     }
     case 'denomination': {
-      const normalized = normalizeDenomination(action.denomination);
-      const lines = applyLine(state.lines, action.id, line => ({ ...line, denomination: normalized, denominationConfirmed: BigInt(normalized) > 0n, source: line.source === 'manual' ? 'manual' : line.source === 'verified' ? 'verified' : 'edited' }));
-      return { ...state, lines, error: hugeTotal(lines) ? 'The cash-out total is too large' : null };
+      const lines = applyLine(state.lines, action.id, line => applyDenominationText(line, action.denomination, state.currency));
+      return { ...state, lines, error: null };
     }
     case 'colorDenomination': {
       const lines = applyColor(state, action.color, action.denomination);
-      return { ...state, lines, error: hugeTotal(lines) ? 'The cash-out total is too large' : null };
+      return { ...state, lines, error: null };
     }
     case 'assign': {
       if (!state.lines.length) return state;
-      const denomination = normalizeDenomination(action.denomination);
       const target = state.lines[0]!;
-      const lines = state.mode === 'color' ? applyColor(state, target.colorFamily, denomination) : applyLine(state.lines, target.id, line => ({ ...line, denomination, denominationConfirmed: BigInt(denomination) > 0n, source: line.source === 'manual' ? 'manual' : line.source === 'verified' ? 'verified' : 'edited' }));
-      return { ...state, lines, error: hugeTotal(lines) ? 'The cash-out total is too large' : null };
+      const lines = state.mode === 'color' ? applyColor(state, target.colorFamily, action.denomination) : applyLine(state.lines, target.id, line => applyDenominationText(line, action.denomination, state.currency));
+      return { ...state, lines, error: null };
     }
+    case 'completeness':
+      return { ...state, completenessConfirmed: action.confirmed, error: null };
     case 'label':
       return { ...state, lines: applyLine(state.lines, action.id, line => ({ ...line, label: action.label.slice(0, 40) || line.label })) };
     case 'add': {
       const seq = state.manualSeq + 1;
-      const line: PhotoCashoutLine = {
-        id: `manual-${seq}`,
-        stackId: null,
-        label: `Missed stack ${seq}`,
-        colorFamily: 'unknown',
-        count: 1,
-        denomination: '0',
-        confidence: 'low',
-        flags: [],
-        needsVerification: true,
-        countConfirmed: false,
-        denominationConfirmed: false,
-        source: 'manual',
-      };
+      const line = manualLine(seq);
       return { ...state, manualSeq: seq, lines: [...state.lines, line], error: null };
     }
     case 'remove': {
@@ -346,8 +392,11 @@ export function photoCashoutReducer(state: PhotoCashoutState, action: PhotoCasho
     case 'review': {
       const lines = normalizeLines(state.lines);
       if (!lines.length) return { ...state, error: 'Add at least one stack before reviewing' };
+      const invalid = invalidValueCount(lines);
+      if (invalid) return { ...state, lines, error: `${invalid === 1 ? 'A stack needs' : `${invalid} stacks need`} a chip value above zero. Enter a value or remove the stack before review` };
       const pending = needsVerificationCount(lines);
       if (pending) return { ...state, lines, error: `${pending === 1 ? 'A flagged stack needs' : `${pending} flagged stacks need`} a confirmed count and value, or removal, before review` };
+      if (!state.completenessConfirmed) return { ...state, lines, error: 'Confirm that every chip stack is accounted for, including hidden ones, before review' };
       if (hugeTotal(lines)) return { ...state, lines, error: 'The cash-out total is too large' };
       return { ...state, phase: 'confirm', lines, error: null };
     }
@@ -370,8 +419,9 @@ export function planCashout(state: PhotoCashoutState, session: SessionState): Ca
   const problem = checkBinding(state.binding, session);
   if (problem) return { ok: false, error: bindingMessage(problem, session) };
   if (!state.lines.length) return { ok: false, error: 'Add at least one stack before confirming' };
+  if (invalidValueCount(state.lines)) return { ok: false, error: 'Enter a chip value above zero for every stack, or remove the stack' };
   if (needsVerificationCount(state.lines)) return { ok: false, error: 'Confirm the count and value of every flagged stack, or remove it' };
-  if (state.lines.some(line => BigInt(line.denomination) <= 0n)) return { ok: false, error: 'Choose a denomination for every stack' };
+  if (!state.completenessConfirmed) return { ok: false, error: 'Confirm that every chip stack is accounted for before confirming' };
   let total: bigint;
   try {
     total = cashoutTotal(state.lines);

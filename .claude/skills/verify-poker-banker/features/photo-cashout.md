@@ -5,8 +5,10 @@ The banker can count chip stacks from a photo inside a selected player's Cash ou
 ## Sub-features
 
 - `photo-cashout-entry` opens from a selected player's Cash out sheet while preserving the manual Amount and Save entry path.
-- `photo-cashout-capture-upload` offers both camera capture (`capture="environment"`) and existing photo upload, with clean handling for unsupported files and no-chip images.
-- `photo-cashout-annotate-edit` renders stable numbered SVG stack boxes over the photo, flags uncertain or occluded stacks, supports `By stack` and `By color` denomination assignment, lets the banker edit counts/values, and supports adding missed stacks.
+- `photo-cashout-capture-upload` offers both camera capture (`capture="environment"`) and existing photo upload, with clean handling for unsupported files and no-chip images, including an `Add stacks by hand` path that keeps the photo preview.
+- `photo-cashout-annotate-edit` renders stable numbered SVG stack boxes over the photo, flags uncertain or occluded stacks, starts detected stacks with an explicit unset denomination, supports `By stack` and `By color` denomination assignment and quick chips, lets the banker edit counts/values, and supports adding missed stacks.
+- `photo-cashout-value-validation` treats empty, invalid, too-precise, zero, negative and out-of-range denominations as unset, excludes stale values from line and cash-out totals, and blocks review and save until every stack has a valid value in both assignment modes and after Back.
+- `photo-cashout-completeness` requires an explicit banker confirmation that every physical stack is accounted for, resets the check when a new photo is loaded, and keeps retake, add missed stack and manual cash-out actions at the review decision point.
 - `photo-cashout-cancel-readonly` guarantees cancelling or closing at any step writes nothing to the ledger or outbox.
 - `photo-cashout-confirm-idempotent` names the selected player and shows every `count × denomination = line total` plus exact session-currency sum before explicit confirm, binding the player/session/op_id so rapid double-tap or retry records one cash-out only.
 - `photo-cashout-correction` preserves post-confirm auditable adjustments through the existing void-and-replacement Correction sheet.

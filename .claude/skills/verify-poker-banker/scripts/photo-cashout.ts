@@ -36,6 +36,7 @@ export default async function (context: RecipeContext) {
   if (existsSync(noChipPhoto)) {
     await page.getByTestId('photo-input-upload').setInputFiles(noChipPhoto);
     await expect(page.getByRole('alert')).toContainText(/no chip stacks/i);
+    await expect(page.getByTestId('photo-add-by-hand')).toBeVisible();
     await step('photo-no-chips-fallback');
   }
 
@@ -73,6 +74,14 @@ export default async function (context: RecipeContext) {
   await expect(page.getByTestId('photo-line-count-1')).toHaveValue('4');
   await expect(page.getByTestId('photo-line-count-2')).toHaveValue('15');
   await expect(page.getByTestId('photo-line-count-3')).toHaveValue('20');
+  await expect(page.getByTestId('photo-line-denomination-1')).toHaveValue('');
+  await page.getByTestId('photo-line-denomination-1').fill('5');
+  await page.getByTestId('photo-line-denomination-2').fill('5');
+  await page.getByTestId('photo-line-denomination-3').fill('5');
+  await expect(page.getByTestId('photo-total')).toContainText('$195.00');
+  await expect(page.getByTestId('photo-review')).toBeDisabled();
+  await page.getByTestId('photo-completeness').check();
+  await expect(page.getByTestId('photo-review')).toBeEnabled();
   await page.getByTestId('photo-review').click();
   await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
   await expect(page.getByTestId('photo-player')).toHaveText(alice.display_name);
