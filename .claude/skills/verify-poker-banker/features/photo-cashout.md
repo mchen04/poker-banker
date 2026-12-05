@@ -1,0 +1,40 @@
+# Photo cash-out
+
+The banker can count chip stacks from a photo inside a selected player's Cash out sheet without leaving the device or disturbing manual cash-out.
+
+## Sub-features
+
+- `photo-cashout-entry` opens from a selected player's Cash out sheet while preserving the manual Amount and Save entry path.
+- `photo-cashout-capture-upload` offers both camera capture (`capture="environment"`) and existing photo upload, with clean handling for unsupported files and no-chip images.
+- `photo-cashout-annotate-edit` renders stable numbered SVG stack boxes over the photo, flags uncertain or occluded stacks, supports `By stack` and `By color` denomination assignment, lets the banker edit counts/values, and supports adding missed stacks.
+- `photo-cashout-cancel-readonly` guarantees cancelling or closing at any step writes nothing to the ledger or outbox.
+- `photo-cashout-confirm-idempotent` names the selected player and shows every `count × denomination = line total` plus exact session-currency sum before explicit confirm, binding the player/session/op_id so rapid double-tap or retry records one cash-out only.
+- `photo-cashout-correction` preserves post-confirm auditable adjustments through the existing void-and-replacement Correction sheet.
+
+## How to get to it (user POV)
+
+- Open a playing player's Cash out sheet from the row `Cash out` button or from the player sheet.
+- Choose `Count chips from photo` (or stay in the manual sheet and type an amount directly).
+- Take a photo or attach an existing photo. Review numbered stack boxes and any uncertainty banners.
+- Switch between `By stack` and `By color`, adjust counts or denominations, or add a missed stack.
+- Choose `Review cash-out`, verify the selected player name, line totals, exact currency total and payment choice, then choose `Confirm cash-out`.
+
+## Driving it with Playwright
+
+Preconditions:
+
+- Doctor succeeds for this run. The banker is owned by this run and online.
+- A real chip-stack image path is supplied via `PB_PHOTO_CLEAR` (and optionally `PB_PHOTO_HARD`, `PB_PHOTO_NOCHIPS`, `PB_PHOTO_INVALID`) or falls back to the dev fixtures if present.
+
+Run the built-in recipe across all three owned contexts:
+
+```sh
+.claude/skills/verify-poker-banker/scripts/verify.sh recipe .claude/skills/verify-poker-banker/scripts/photo-cashout.ts --run RUN_ID --context iphone-webkit
+.claude/skills/verify-poker-banker/scripts/verify.sh recipe .claude/skills/verify-poker-banker/scripts/photo-cashout.ts --run RUN_ID --context iphone-standalone
+.claude/skills/verify-poker-banker/scripts/verify.sh recipe .claude/skills/verify-poker-banker/scripts/photo-cashout.ts --run RUN_ID --context desktop-webkit
+```
+
+## Gotchas
+
+- Browser emulation (`iphone-webkit`, `iphone-standalone`, `desktop-webkit`) exercises file-input upload and capture attributes, not physical iOS camera hardware.
+- Home Screen installation requires a real iOS device or an owned iOS Simulator; label emulated, simulator, and physical evidence separately.

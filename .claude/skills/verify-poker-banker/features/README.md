@@ -18,6 +18,7 @@ Read [SKILL.md](../SKILL.md), launch from the repository root and require Doctor
 | [Accounts and recovery](accounts-and-recovery.md) | Signup acknowledgement, signin/signout, one-use recovery, revocation and isolation. |
 | [Sessions and drafts](sessions-and-drafts.md) | Creation/settings, suggestions, picker/history/pagination, player reuse and scoped drafts. |
 | [Ledger and corrections](ledger-and-corrections.md) | Row/footer buy-ins, re-entry, expenses, full Activity, correction/delete. |
+| [Photo cash-out](photo-cashout.md) | Capture/upload, annotated stacks, by-stack/by-color edits, read-only cancel, idempotent confirm and correction. |
 | [Payments and methods](payments-and-methods.md) | Paid/unpaid, late settlements, directions, methods and correction. |
 | [Timer](timer.md) | Auto/manual start, reload/another context, correction and close-stop. |
 | [Close/reopen/cumulative](close-reopen-and-cumulative.md) | Blockers, exact discrepancy consent and closed-session counting. |

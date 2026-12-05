@@ -1,0 +1,94 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { expect } from '@playwright/test';
+import { addPlayer, money, newSession, openMoney, workspaceReady } from '../../../../e2e/helpers';
+import type { RecipeContext } from './control';
+
+const DEFAULT_DEV_DIR = '/Users/michaelchen/.cache/supervise/turns/poker-photo-t_413f7708/photos/dev';
+
+export default async function (context: RecipeContext) {
+  const { page, step, checkState } = context;
+  const clearPhoto = process.env.PB_PHOTO_CLEAR ?? `${DEFAULT_DEV_DIR}/side_view.jpg`;
+  const hardPhoto = process.env.PB_PHOTO_HARD ?? `${DEFAULT_DEV_DIR}/v1ll14n_2235120304.jpg`;
+  const noChipPhoto = process.env.PB_PHOTO_NOCHIPS ?? `${DEFAULT_DEV_DIR}/no_chips_table.png`;
+  if (!existsSync(clearPhoto)) throw new Error(`Missing clear photo fixture: ${clearPhoto}`);
+
+  await page.goto('/');
+  await workspaceReady(page);
+  const tag = `${context.runId.slice(-6)}-${randomUUID().slice(0, 5)}`;
+  await newSession(page, `Photo verify ${tag}`);
+  const alice = await addPlayer(page, `Alice ${tag}`);
+  const bob = await addPlayer(page, `Bob ${tag}`);
+  await money(page, alice.id, '100', { kind: 'Buy-in', paid: true });
+  await money(page, bob.id, '100', { kind: 'Buy-in', paid: true });
+  await step('setup-two-players');
+
+  await openMoney(page, alice.id, 'Cash out');
+  await expect(page.getByTestId('photo-cashout-open')).toBeVisible();
+  await step('cashout-menu-entry');
+
+  await page.getByTestId('photo-cashout-open').click();
+  await expect(page.getByTestId('photo-player')).toHaveText(alice.display_name);
+  await expect(page.getByTestId('photo-input-camera')).toHaveAttribute('capture', 'environment');
+  await expect(page.getByTestId('photo-input-upload')).toBeAttached();
+  await step('photo-capture-entry');
+
+  if (existsSync(noChipPhoto)) {
+    await page.getByTestId('photo-input-upload').setInputFiles(noChipPhoto);
+    await expect(page.getByRole('alert')).toContainText(/no chip stacks/i);
+    await step('photo-no-chips-fallback');
+  }
+
+  await page.getByTestId('photo-input-upload').setInputFiles(clearPhoto);
+  await expect(page.getByTestId('stack-badge-1')).toBeVisible();
+  await expect(page.getByTestId('photo-line-1')).toBeVisible();
+  await step('photo-annotated-clear');
+
+  await page.getByTestId('photo-mode-color').click();
+  await expect(page.getByTestId('photo-mode-color')).toHaveAttribute('aria-checked', 'true');
+  await page.getByTestId('photo-line-count-1').fill('5');
+  await page.getByTestId('photo-add-missed').click();
+  await step('photo-edited-and-missed-added');
+
+  await page.getByRole('button', { name: 'Close sheet', exact: true }).click();
+  const afterCancel = await checkState();
+  expect(afterCancel.entries.filter(entry => entry.kind === 'cash_out')).toHaveLength(0);
+  await step('photo-cancel-readonly-verified');
+
+  await openMoney(page, alice.id, 'Cash out');
+  await page.getByTestId('photo-cashout-open').click();
+  if (existsSync(hardPhoto)) {
+    await page.getByTestId('photo-input-upload').setInputFiles(hardPhoto);
+    await expect(page.getByTestId('photo-uncertain')).toBeVisible();
+    await step('photo-hard-uncertain-flagged');
+    await page.getByRole('button', { name: 'Close sheet', exact: true }).click();
+    await openMoney(page, alice.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+  }
+
+  await page.getByTestId('photo-input-upload').setInputFiles(clearPhoto);
+  await expect(page.getByTestId('photo-line-count-1')).toHaveValue('4');
+  await expect(page.getByTestId('photo-line-count-2')).toHaveValue('15');
+  await expect(page.getByTestId('photo-line-count-3')).toHaveValue('20');
+  await page.getByTestId('photo-review').click();
+  await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
+  await expect(page.getByTestId('photo-player')).toHaveText(alice.display_name);
+  await step('photo-confirm-review');
+
+  await page.getByTestId('photo-confirm').click();
+  await expect(page.getByTestId('saved-confirmation')).toBeVisible();
+  const afterConfirm = await checkState();
+  const aliceCashouts = afterConfirm.entries.filter(entry => entry.player_id === alice.id && entry.kind === 'cash_out' && !entry.voids_entry_id);
+  const bobCashouts = afterConfirm.entries.filter(entry => entry.player_id === bob.id && entry.kind === 'cash_out');
+  expect(aliceCashouts).toHaveLength(1);
+  expect(aliceCashouts[0]!.amount_minor).toBe('19500');
+  expect(bobCashouts).toHaveLength(0);
+  await step('photo-confirmed-single-entry');
+
+  await money(page, bob.id, '80', { kind: 'Cash out', paid: true });
+  const afterManual = await checkState();
+  const bobManual = afterManual.entries.filter(entry => entry.player_id === bob.id && entry.kind === 'cash_out' && !entry.voids_entry_id);
+  expect(bobManual).toHaveLength(1);
+  expect(bobManual[0]!.amount_minor).toBe('8000');
+  await step('manual-cashout-preserved');
+}
