@@ -30,6 +30,8 @@ const FLAG_LABELS: Record<string, string> = {
   edge_cut: 'cut off by the frame',
   top_down: 'top-down view',
   unseparated: 'touching another stack',
+  dark_stripes: 'dark body with light stripes',
+  sparse_fill: 'fills only part of its outline',
 };
 
 function readFile(file: File): Promise<{ data: ImageData; width: number; height: number; url: string }> {
@@ -70,12 +72,13 @@ function loadElement(url: string, draw: (width: number, height: number, image: H
   image.src = url;
 }
 
-function StackOverlay({ stacks, width, height, onFocus }: { stacks: DetectedStack[]; width: number; height: number; onFocus: (index: number) => void }) {
+function StackOverlay({ stacks, width, height, active, onFocus }: { stacks: DetectedStack[]; width: number; height: number; active: Set<string>; onFocus: (stackId: string) => void }) {
   return <svg className="stack-overlay" viewBox={`0 0 ${width} ${height}`} role="group" aria-label={`${stacks.length} detected chip stacks`}>
     {stacks.map((stack, index) => {
       const uncertain = stack.confidence !== 'high';
-      const label = `${stack.label}, ${COLOR_LABELS[stack.colorFamily].toLowerCase()}, ${stack.rawCount} chips${uncertain ? ', needs review' : ''}`;
-      return <g key={stack.id} className={`stack-mark ${uncertain ? 'is-uncertain' : ''}`} role="button" tabIndex={0} aria-label={label} data-testid={`stack-badge-${index + 1}`} onClick={() => onFocus(index)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onFocus(index); } }}>
+      const available = active.has(stack.id);
+      const label = `${stack.label}, ${COLOR_LABELS[stack.colorFamily].toLowerCase()}, ${stack.rawCount} chips${uncertain ? ', needs review' : ''}${available ? '' : ', removed from this cash-out'}`;
+      return <g key={stack.id} className={`stack-mark ${uncertain ? 'is-uncertain' : ''}`} role="button" tabIndex={available ? 0 : -1} aria-disabled={!available} aria-label={label} data-testid={`stack-badge-${index + 1}`} onClick={available ? () => onFocus(stack.id) : undefined} onKeyDown={available ? event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onFocus(stack.id); } } : undefined}>
         <rect className="stack-box" x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />
         <g transform={`translate(${stack.bbox.x + 6} ${stack.bbox.y + 6})`}>
           <rect className="stack-badge-bg" width={uncertain ? 64 : 34} height={24} rx={6} />
@@ -132,7 +135,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   const [saving, setSaving] = useState(false);
   const [denomText, setDenomText] = useState<Record<string, string>>({});
   const submitting = useRef(false);
-  const lineRefs = useRef<(HTMLInputElement | null)[]>([]);
+  const lineRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const key = draftKey(banker!.id, state!.session.id, 'photo_cash_out', playerId);
   const draft = useDraft<PhotoDraft>(key, { op_id: starting.binding.opId, amount: '0' });
   const placeholders = quickDenominations(currency, state!.session.big_blind_minor);
@@ -196,8 +199,12 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
     if (photo.mode === 'color') dispatch({ type: 'colorDenomination', color: line.colorFamily, denomination: value });
     else dispatch({ type: 'denomination', id: line.id, denomination: value });
   }
-  function focusLine(index: number) {
-    const input = lineRefs.current[index];
+  const activeStackIds = useMemo(() => new Set(photo.lines.map(line => line.stackId).filter((id): id is string => Boolean(id))), [photo.lines]);
+
+  function focusLine(stackId: string) {
+    const line = photo.lines.find(item => item.stackId === stackId);
+    if (!line) return;
+    const input = lineRefs.current[line.id];
     input?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     input?.focus({ preventScroll: true });
   }
@@ -260,7 +267,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
           <p className="money-player" data-testid="photo-player">{player.display_name}</p>
           <div className="photo-stage">
             <img className="photo-frame" src={imageUrl} alt="Chip stacks with numbered detections" />
-            <StackOverlay stacks={photo.detections} width={photo.photo?.width ?? 1} height={photo.photo?.height ?? 1} onFocus={focusLine} />
+            <StackOverlay stacks={photo.detections} width={photo.photo?.width ?? 1} height={photo.photo?.height ?? 1} active={activeStackIds} onFocus={focusLine} />
           </div>
           <div className="photo-mode" role="radiogroup" aria-label="Denomination assignment">
             <button type="button" role="radio" aria-checked={photo.mode === 'stack'} data-testid="photo-mode-stack" onClick={() => { setDenomText({}); dispatch({ type: 'mode', mode: 'stack' }); }}>By stack</button>
@@ -268,7 +275,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
           </div>
           <p className="hint">{photo.mode === 'stack' ? 'Each stack keeps its own chip value.' : 'Changing one stack sets the same value for every stack of its color.'}</p>
           <ul className="chip-lines" aria-label="Detected chip stacks">
-            {photo.lines.map((line, index) => <LineRow key={line.id} line={line} index={index} currency={currency} colorMode={photo.mode === 'color'} denomText={textFor(line)} quick={placeholders} onChangeDenomination={value => setText(line, value)} onQuick={value => applyQuick(line, value)} onCount={count => dispatch({ type: 'count', id: line.id, count })} onRemove={() => dispatch({ type: 'remove', id: line.id })} onFocusRef={element => { lineRefs.current[index] = element; }} />)}
+            {photo.lines.map((line, index) => <LineRow key={line.id} line={line} index={index} currency={currency} colorMode={photo.mode === 'color'} denomText={textFor(line)} quick={placeholders} onChangeDenomination={value => setText(line, value)} onQuick={value => applyQuick(line, value)} onCount={count => dispatch({ type: 'count', id: line.id, count })} onRemove={() => dispatch({ type: 'remove', id: line.id })} onFocusRef={element => { if (element) lineRefs.current[line.id] = element; else delete lineRefs.current[line.id]; }} />)}
           </ul>
           <button type="button" className="wide" data-testid="photo-add-missed" onClick={() => dispatch({ type: 'add' })}>Add missed stack</button>
           {photo.detections.some(stack => stack.confidence !== 'high') && <div className="uncertain-note" role="status" data-testid="photo-uncertain"><strong>Check the flagged stacks</strong><span>{photo.detections.filter(stack => stack.confidence !== 'high').map(stack => `${stack.label}: ${[...new Set(stack.flags)].map(flag => FLAG_LABELS[flag] ?? flag).join(', ') || 'needs a check'}`).join(' · ')}</span></div>}

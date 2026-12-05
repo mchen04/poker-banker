@@ -12,7 +12,9 @@ export type StackFlag =
   | 'pitch_mismatch'
   | 'edge_cut'
   | 'top_down'
-  | 'unseparated';
+  | 'unseparated'
+  | 'dark_stripes'
+  | 'sparse_fill';
 export type StackBox = { x: number; y: number; width: number; height: number };
 export type DetectedStack = {
   id: string;
@@ -55,6 +57,7 @@ export type PhotoCashoutState = {
   note: string;
   occurredAt: string;
   frozen: boolean;
+  manualSeq: number;
   error: string | null;
 };
 export const MAX_STACK_COUNT = 999;
@@ -168,6 +171,7 @@ export function initialPhotoCashout(binding: PhotoCashoutBinding, currency: stri
     note: '',
     occurredAt: '',
     frozen: false,
+    manualSeq: 0,
     error: null,
   };
 }
@@ -191,6 +195,7 @@ export function detectedState(state: PhotoCashoutState, detections: readonly Det
     detections: [...detections],
     lines: linesFromDetections(detections, currency),
     photo,
+    manualSeq: 0,
     error: null,
   };
 }
@@ -263,17 +268,17 @@ export function photoCashoutReducer(state: PhotoCashoutState, action: PhotoCasho
     case 'label':
       return { ...state, lines: applyLine(state.lines, action.id, line => ({ ...line, label: action.label.slice(0, 40) || line.label })) };
     case 'add': {
-      const index = state.lines.length + 1;
+      const seq = state.manualSeq + 1;
       const line: PhotoCashoutLine = {
-        id: `manual-${index}`,
+        id: `manual-${seq}`,
         stackId: null,
-        label: `Missed stack ${index}`,
+        label: `Missed stack ${seq}`,
         colorFamily: 'unknown',
         count: 1,
         denomination: '0',
         source: 'manual',
       };
-      return { ...state, lines: [...state.lines, line], error: null };
+      return { ...state, manualSeq: seq, lines: [...state.lines, line], error: null };
     }
     case 'remove': {
       return { ...state, lines: state.lines.filter(line => line.id !== action.id), error: null };

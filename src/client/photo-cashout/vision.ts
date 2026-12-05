@@ -3,7 +3,7 @@ import type { ColorFamily, DetectedStack, StackBox, StackConfidence, StackFlag }
 export type AnalyzeOptions = { maxDimension?: number };
 type Family = ColorFamily;
 type Pixel = { r: number; g: number; b: number; lum: number; sat: number; v: number; hue: number };
-type Clues = { bgLum: number };
+type Clues = { bgLum: number; bg: [number, number, number] };
 type Mask = { values: Uint8Array; families: Uint8Array };
 
 const FAMILIES: Family[] = ['white', 'red', 'green', 'blue', 'black', 'yellow', 'mixed', 'unknown'];
@@ -87,7 +87,7 @@ function background(rgba: Uint8ClampedArray, width: number, height: number): Clu
   }
   const median = (values: number[]) => values.length ? values.sort((a, b) => a - b)[Math.floor(values.length / 2)]! : 0;
   const r = median(rs), g = median(gs), b = median(bs);
-  return { bgLum: 0.2126 * r + 0.7152 * g + 0.0722 * b };
+  return { bgLum: 0.2126 * r + 0.7152 * g + 0.0722 * b, bg: [r, g, b] };
 }
 
 function gradientFloor(lum: Float32Array, width: number, height: number) {
@@ -171,6 +171,46 @@ function colorSignature(rgba: Uint8ClampedArray, mask: Mask, width: number, x0: 
   const rgb: [number, number, number] = [r / n, g / n, b / n];
   const max = Math.max(...rgb), min = Math.min(...rgb);
   return { rgb, lum: 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2], sat: max > 0 ? (max - min) / max : 0 };
+}
+
+function interiorStats(rgba: Uint8ClampedArray, mask: Mask, width: number, bg: [number, number, number], x0: number, x1: number, y0: number, y1: number) {
+  const columns = x1 - x0 + 1, rows = y1 - y0 + 1;
+  const darkColumns = new Uint32Array(Math.max(1, columns));
+  let total = 0, masked = 0, foreground = 0, dark = 0, bright = 0, chroma = 0, black = 0, white = 0;
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const i = y * width + x;
+      const offset = i * 4;
+      const r = rgba[offset]!, g = rgba[offset + 1]!, b = rgba[offset + 2]!;
+      const max = Math.max(r, g, b), min = Math.min(r, g, b);
+      const sat = max > 0 ? (max - min) / max : 0;
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      total++;
+      if (mask.values[i]) masked++;
+      const distance = Math.abs(r - bg[0]) + Math.abs(g - bg[1]) + Math.abs(b - bg[2]);
+      if (distance < 40 && sat < 0.24) continue;
+      foreground++;
+      const family = classify(r, g, b);
+      if (family === 'black') black++;
+      else if (family === 'white') white++;
+      else if (family !== 'unknown') chroma++;
+      if (lum < 85) { dark++; darkColumns[x - x0]!++; }
+      if (sat < 0.25 && lum > 145) bright++;
+    }
+  }
+  let coveredColumns = 0;
+  for (let column = 0; column < columns; column++) if (darkColumns[column]! >= rows * 0.25) coveredColumns++;
+  const share = (value: number) => (foreground ? value / foreground : 0);
+  return {
+    maskedShare: total ? masked / total : 0,
+    fillShare: total ? foreground / total : 0,
+    darkShare: share(dark),
+    darkColumnShare: columns ? coveredColumns / columns : 0,
+    brightShare: share(bright),
+    chromaShare: share(chroma),
+    blackShare: share(black),
+    whiteShare: share(white),
+  };
 }
 
 function familyOfSignature(signature: { rgb: [number, number, number]; lum: number; sat: number }): Family {
@@ -449,11 +489,17 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     const votes = familyVotes(mask, workWidth, innerLeft, innerRight, top, bottom);
     const signature = colorSignature(pixels, mask, workWidth, innerLeft, innerRight, top, bottom);
     const signatureFamily = familyOfSignature(signature);
+    const interior = interiorStats(pixels, mask, workWidth, clues.bg, innerLeft, innerRight, top, bottom);
+    const darkStripes = interior.chromaShare < 0.4 && interior.darkColumnShare >= 0.4 && interior.brightShare >= 0.08;
+    const sparseFill = interior.fillShare < 0.5 || interior.maskedShare < 0.3;
+    const family = darkStripes && (signatureFamily === 'white' || signatureFamily === 'unknown') ? 'mixed' as Family : signatureFamily;
     const strongFamilies = votes.sorted.filter(([family, count]) => CHROMA.includes(family) && votes.total > 0 && count / votes.total >= 0.22);
-    const mixed = signatureFamily === 'mixed' || strongFamilies.length >= 2;
-    const colors = { family: mixed ? 'mixed' as Family : signatureFamily, share: votes.total ? (votes.sorted[0]?.[1] ?? 0) / votes.total : 0 };
+    const mixed = family === 'mixed' || strongFamilies.length >= 2;
+    const colors = { family: mixed ? 'mixed' as Family : family, share: votes.total ? (votes.sorted[0]?.[1] ?? 0) / votes.total : 0 };
     const flags: StackFlag[] = [];
     if (mixed) flags.push('mixed_colors');
+    if (darkStripes) flags.push('dark_stripes');
+    if (sparseFill) flags.push('sparse_fill');
     if (strength < 0.22 || maxLum - minLum < 24) flags.push('low_contrast');
     if (disagreement > 2) flags.push('pitch_mismatch');
     if (run.x0 <= 1 || run.x1 >= workWidth - 2 || top <= 1 || bottom >= workHeight - 2) flags.push('edge_cut');
@@ -490,13 +536,15 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
       const overlapX = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x));
       return overlapX > b.width * 0.25;
     });
-    if (overlapping && mixed) flags.push('unseparated');
+    if (overlapping) flags.push('unseparated');
     if (aspect < 0.8 && strength < 0.32) flags.push('top_down');
 
     let confidence: StackConfidence = 'high';
     if (mixed || flags.includes('low_contrast') || disagreement > 1 || flags.includes('tilted')) confidence = 'medium';
     if (mixed && (disagreement > 2 || flags.includes('low_contrast') || flags.includes('tilted'))) confidence = 'low';
     if (flags.includes('top_down') || (flags.includes('reflection') && mixed)) confidence = 'low';
+    if (flags.includes('reflection') || flags.includes('edge_cut') || flags.includes('unseparated') || sparseFill) confidence = confidence === 'high' ? 'medium' : confidence;
+    if (darkStripes) confidence = 'low';
     if (strength < 0.16) confidence = 'low';
     if (run.forceLow) { confidence = 'low'; flags.push('top_down', 'mixed_colors', 'occluded'); }
 

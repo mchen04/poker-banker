@@ -118,6 +118,41 @@ function syntheticStack(color: 'red' | 'white', chips: number, width = 260, chip
   return { rgba, width, height, chips, top, chipHeight };
 }
 
+function syntheticDarkStack(chips: number, width = 260, chipHeight = 12) {
+  const height = 60 + chips * chipHeight + 30;
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < width * height; i++) {
+    rgba[i * 4] = 58; rgba[i * 4 + 1] = 60; rgba[i * 4 + 2] = 62; rgba[i * 4 + 3] = 255;
+  }
+  const left = 70, right = 190, top = 50;
+  const body: [number, number, number] = [20, 21, 24];
+  const seam: [number, number, number] = [8, 8, 10];
+  const mark: [number, number, number] = [232, 232, 228];
+  for (let chip = 0; chip < chips; chip++) {
+    const y0 = top + chip * chipHeight;
+    for (let y = y0; y < y0 + chipHeight - 2; y++) {
+      for (let x = left; x <= right; x++) {
+        const offset = (y * width + x) * 4;
+        rgba[offset] = body[0]; rgba[offset + 1] = body[1]; rgba[offset + 2] = body[2];
+      }
+    }
+    for (let y = y0 + chipHeight - 2; y < y0 + chipHeight; y++) {
+      for (let x = left; x <= right; x++) {
+        const offset = (y * width + x) * 4;
+        rgba[offset] = seam[0]; rgba[offset + 1] = seam[1]; rgba[offset + 2] = seam[2];
+      }
+    }
+    const start = 138 + ((chip * 7) % 28);
+    for (let y = y0 + 1; y < y0 + chipHeight - 3; y++) {
+      for (let x = start; x < start + 18; x++) {
+        const offset = (y * width + x) * 4;
+        rgba[offset] = mark[0]; rgba[offset + 1] = mark[1]; rgba[offset + 2] = mark[2];
+      }
+    }
+  }
+  return { rgba, width, height, chips, top, chipHeight };
+}
+
 describe('vision on real chip photographs', () => {
   it.runIf(photos)('counts the clear foreground stacks in a side view without editing', () => {
     const { image, stacks } = analyzePhoto('side_view.jpg');
@@ -196,5 +231,18 @@ describe('vision on synthetic stacks', () => {
     const second = analyzeChipPixels(image.rgba, image.width, image.height);
     expect(second).toEqual(first);
     expect(image.rgba.byteLength).toBe(image.width * image.height * 4);
+  });
+
+  it('warns instead of reporting a high-confidence white stack for a dark body with light edge marks', () => {
+    const image = syntheticDarkStack(14);
+    const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+    expect(stacks.length).toBeGreaterThan(0);
+    const overStack = stacks.filter(stack => stack.bbox.x < 200 && stack.bbox.x + stack.bbox.width > 130);
+    expect(overStack.length).toBeGreaterThan(0);
+    expect(stacks.some(stack => stack.colorFamily === 'white' && stack.confidence === 'high')).toBe(false);
+    for (const stack of overStack) {
+      expect(stack.confidence).not.toBe('high');
+      expect(stack.flags).toContain('dark_stripes');
+    }
   });
 });

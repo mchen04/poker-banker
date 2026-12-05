@@ -143,7 +143,27 @@ describe('photo cash-out state machine', () => {
     expect(added.lines).toHaveLength(4);
     expect(added.lines[3]).toMatchObject({ source: 'manual', stackId: null, count: 1, denomination: '0' });
     const removed = photoCashoutReducer(added, { type: 'remove', id: 'detected-1' });
-    expect(removed.lines.map(line => line.id)).toEqual(['detected-2', 'detected-3', 'manual-4']);
+    expect(removed.lines.map(line => line.id)).toEqual(['detected-2', 'detected-3', 'manual-1']);
+  });
+
+  it('keeps manual ids monotonic and preserves every surviving row through review', () => {
+    let state = photoCashoutReducer(review(), { type: 'add' });
+    state = photoCashoutReducer(state, { type: 'add' });
+    expect(state.lines.map(line => line.id)).toEqual(['detected-1', 'detected-2', 'detected-3', 'manual-1', 'manual-2']);
+    state = photoCashoutReducer(state, { type: 'remove', id: 'manual-1' });
+    state = photoCashoutReducer(state, { type: 'add' });
+    expect(state.lines.map(line => line.id)).toEqual(['detected-1', 'detected-2', 'detected-3', 'manual-2', 'manual-3']);
+    expect(state.lines.find(line => line.id === 'manual-2')).toMatchObject({ label: 'Missed stack 2', source: 'manual' });
+    expect(state.lines.find(line => line.id === 'manual-3')).toMatchObject({ label: 'Missed stack 3', source: 'manual' });
+    state = photoCashoutReducer(state, { type: 'count', id: 'manual-2', count: 2 });
+    state = photoCashoutReducer(state, { type: 'denomination', id: 'manual-2', denomination: '500' });
+    state = photoCashoutReducer(state, { type: 'count', id: 'manual-3', count: 3 });
+    state = photoCashoutReducer(state, { type: 'denomination', id: 'manual-3', denomination: '2500' });
+    const confirm = photoCashoutReducer(state, { type: 'review' });
+    expect(confirm.phase).toBe('confirm');
+    expect(confirm.lines.map(line => line.id)).toEqual(['detected-1', 'detected-2', 'detected-3', 'manual-2', 'manual-3']);
+    expect(new Set(confirm.lines.map(line => line.id)).size).toBe(confirm.lines.length);
+    expect(cashoutTotal(confirm.lines)).toBe(30000n);
   });
 
   it('freezes the flow once confirmed and refuses further edits', () => {

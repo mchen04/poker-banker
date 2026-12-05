@@ -179,6 +179,69 @@ test.describe('Photo cash out', () => {
     await expect(page.getByTestId('photo-line-denomination-4')).toHaveValue('5.00');
   });
 
+  test('keeps badge and row identity after the first stack is removed', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo badge identity');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await expect(page.getByTestId('stack-badge-2')).toBeVisible();
+    await expect(page.locator('.chip-line')).toHaveCount(2);
+    await page.getByTestId('photo-line-remove-1').click();
+    await expect(page.locator('.chip-line')).toHaveCount(1);
+    const stackTwoCount = page.getByTestId('photo-line-count-1');
+    await expect(stackTwoCount).toHaveAttribute('aria-label', 'Stack 2 chip count');
+    await expect(page.getByTestId('stack-badge-1')).toHaveAttribute('aria-disabled', 'true');
+    await expect(page.getByTestId('stack-badge-1')).toHaveAttribute('tabindex', '-1');
+    await page.getByTestId('stack-badge-2').click();
+    await expect(stackTwoCount).toBeFocused();
+    await stackTwoCount.evaluate(element => (element as HTMLInputElement).blur());
+    await page.getByTestId('stack-badge-2').focus();
+    await page.keyboard.press('Enter');
+    await expect(stackTwoCount).toBeFocused();
+    await stackTwoCount.evaluate(element => (element as HTMLInputElement).blur());
+    await page.getByTestId('stack-badge-2').focus();
+    await page.keyboard.press(' ');
+    await expect(stackTwoCount).toBeFocused();
+  });
+
+  test('keeps distinct manual stacks and the exact total after removing an earlier missed stack', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo manual identity');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await expect(page.getByTestId('stack-badge-1')).toBeVisible();
+    while (await page.locator('.chip-line').count() > 0) {
+      await page.locator('.chip-line').first().getByRole('button', { name: /^Remove Stack/ }).click();
+    }
+    await page.getByTestId('photo-add-missed').click();
+    await page.getByTestId('photo-add-missed').click();
+    await expect(page.getByTestId('photo-line-1')).toContainText('Missed stack 1');
+    await expect(page.getByTestId('photo-line-2')).toContainText('Missed stack 2');
+    await page.getByTestId('photo-line-remove-1').click();
+    await page.getByTestId('photo-add-missed').click();
+    await expect(page.getByTestId('photo-line-1')).toContainText('Missed stack 2');
+    await expect(page.getByTestId('photo-line-2')).toContainText('Missed stack 3');
+    await page.getByTestId('photo-line-count-1').fill('2');
+    await page.getByTestId('photo-line-denomination-1').fill('5');
+    await page.getByTestId('photo-line-count-2').fill('3');
+    await page.getByTestId('photo-line-denomination-2').fill('25');
+    await expect(page.getByTestId('photo-total')).toContainText('$85.00');
+    await page.getByTestId('photo-review').click();
+    await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
+    await expect(page.getByTestId('photo-confirm-step')).toContainText('Missed stack 2');
+    await expect(page.getByTestId('photo-confirm-step')).toContainText('Missed stack 3');
+    await expect(page.getByTestId('photo-confirm-step')).toContainText('2 × $5.00');
+    await expect(page.getByTestId('photo-confirm-step')).toContainText('3 × $25.00');
+    await expect(page.getByTestId('photo-total')).toContainText('$85.00');
+    await page.getByTestId('photo-confirm').click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByTestId('saved-confirmation')).toContainText('$85.00');
+    const state = await current(page);
+    const cashOuts = state.entries.filter(entry => entry.kind === 'cash_out');
+    expect(cashOuts).toHaveLength(1);
+    expect(cashOuts[0]!.amount_minor).toBe('8500');
+  });
+
   test('refuses a non-image file without creating a cash out', async ({ page }) => {
     const { player } = await startTable(page, 'Photo unsupported');
     await openMoney(page, player.id, 'Cash out');
