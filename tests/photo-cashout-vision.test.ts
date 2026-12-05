@@ -1,0 +1,202 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { inflateSync } from 'node:zlib';
+import { afterAll, describe, expect, it } from 'vitest';
+import { analyzeChipPixels, type AnalyzeOptions } from '../src/client/photo-cashout/vision';
+import type { ColorFamily, DetectedStack } from '../src/domain/photo-cashout';
+
+const PHOTO_DIR = process.env.POKER_PHOTO_DIR ?? '/Users/michaelchen/.cache/supervise/turns/poker-photo-t_413f7708/photos/dev';
+const photos = existsSync(PHOTO_DIR);
+const work = photos ? mkdtempSync(join(tmpdir(), 'pb-photo-')) : '';
+afterAll(() => { if (work) rmSync(work, { recursive: true, force: true }); });
+
+function decodePng(bytes: Buffer) {
+  if (bytes.length < 8 || bytes.readUInt32BE(0) !== 0x89504e47) throw new Error('Unsupported file: not a PNG image');
+  let offset = 8, width = 0, height = 0, depth = 0, colorType = 0;
+  const idat: Buffer[] = [];
+  while (offset + 8 <= bytes.length) {
+    const length = bytes.readUInt32BE(offset);
+    const type = bytes.toString('ascii', offset + 4, offset + 8);
+    const data = bytes.subarray(offset + 8, offset + 8 + length);
+    if (type === 'IHDR') { width = data.readUInt32BE(0); height = data.readUInt32BE(4); depth = data[8]!; colorType = data[9]!; }
+    else if (type === 'IDAT') idat.push(Buffer.from(data));
+    else if (type === 'IEND') break;
+    offset += 12 + length;
+  }
+  if (depth !== 8) throw new Error(`Unsupported PNG bit depth ${depth}`);
+  const channels = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 0 ? 1 : 0;
+  if (!channels) throw new Error(`Unsupported PNG color type ${colorType}`);
+  const raw = inflateSync(Buffer.concat(idat));
+  const stride = width * channels;
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  const line = new Uint8Array(stride);
+  const previous = new Uint8Array(stride);
+  let cursor = 0;
+  for (let y = 0; y < height; y++) {
+    const filter = raw[cursor++]!;
+    for (let x = 0; x < stride; x++) {
+      const value = raw[cursor++]!;
+      const left = x >= channels ? line[x - channels]! : 0;
+      const up = previous[x]!;
+      const upLeft = x >= channels ? previous[x - channels]! : 0;
+      let predictor = 0;
+      if (filter === 1) predictor = left;
+      else if (filter === 2) predictor = up;
+      else if (filter === 3) predictor = (left + up) >> 1;
+      else if (filter === 4) {
+        const pa = Math.abs(up - upLeft), pb = Math.abs(left - upLeft), pc = Math.abs(left + up - 2 * upLeft);
+        predictor = pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft;
+      }
+      line[x] = (value + predictor) & 255;
+    }
+    for (let x = 0; x < width; x++) {
+      const source = x * channels;
+      const target = (y * width + x) * 4;
+      if (channels === 4) { rgba[target] = line[source]!; rgba[target + 1] = line[source + 1]!; rgba[target + 2] = line[source + 2]!; rgba[target + 3] = line[source + 3]!; }
+      else if (channels === 3) { rgba[target] = line[source]!; rgba[target + 1] = line[source + 1]!; rgba[target + 2] = line[source + 2]!; rgba[target + 3] = 255; }
+      else { rgba[target] = line[source]!; rgba[target + 1] = line[source]!; rgba[target + 2] = line[source]!; rgba[target + 3] = 255; }
+    }
+    previous.set(line);
+  }
+  return { rgba, width, height };
+}
+
+function loadPhoto(name: string) {
+  const source = join(PHOTO_DIR, name);
+  if (name.endsWith('.png')) return decodePng(readFileSync(source));
+  const target = join(work, `${name.replace(/\W/g, '_')}.png`);
+  const result = spawnSync('sips', ['-s', 'format', 'png', source, '--out', target], { encoding: 'utf8' });
+  if (result.status !== 0) throw new Error(`Could not decode ${name}: ${result.stderr || result.stdout}`);
+  return decodePng(readFileSync(target));
+}
+
+function analyzePhoto(name: string, options?: AnalyzeOptions) {
+  const image = loadPhoto(name);
+  return { image, stacks: analyzeChipPixels(image.rgba, image.width, image.height, options) };
+}
+
+function findStack(stacks: DetectedStack[], color: ColorFamily) {
+  return stacks.find(stack => stack.colorFamily === color);
+}
+
+function syntheticStack(color: 'red' | 'white', chips: number, width = 260, chipHeight = 12) {
+  const height = 60 + chips * chipHeight + 30;
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < width * height; i++) {
+    rgba[i * 4] = 24; rgba[i * 4 + 1] = 32; rgba[i * 4 + 2] = 28; rgba[i * 4 + 3] = 255;
+  }
+  const left = 70, right = 190, top = 50;
+  const body: [number, number, number] = color === 'red' ? [196, 46, 58] : [228, 226, 220];
+  const dot: [number, number, number] = color === 'red' ? [246, 244, 236] : [66, 74, 110];
+  for (let chip = 0; chip < chips; chip++) {
+    const y0 = top + chip * chipHeight;
+    for (let y = y0; y < y0 + chipHeight - 2; y++) {
+      for (let x = left; x <= right; x++) {
+        const offset = (y * width + x) * 4;
+        const edge = x < left + 3 || x > right - 3;
+        rgba[offset] = edge ? body[0] * 0.7 : body[0];
+        rgba[offset + 1] = edge ? body[1] * 0.7 : body[1];
+        rgba[offset + 2] = edge ? body[2] * 0.7 : body[2];
+      }
+    }
+    const dotY = y0 + Math.round(chipHeight / 2);
+    for (let x = left + 8; x <= right - 8; x += 14) {
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = 0; dx <= 2; dx++) {
+          const offset = ((dotY + dy) * width + x + dx) * 4;
+          rgba[offset] = dot[0]; rgba[offset + 1] = dot[1]; rgba[offset + 2] = dot[2];
+        }
+      }
+    }
+    for (let x = left; x <= right; x++) {
+      const offset = ((y0 + chipHeight - 2) * width + x) * 4;
+      rgba[offset] = 70; rgba[offset + 1] = 20; rgba[offset + 2] = 26;
+    }
+  }
+  return { rgba, width, height, chips, top, chipHeight };
+}
+
+describe('vision on real chip photographs', () => {
+  it.runIf(photos)('counts the clear foreground stacks in a side view without editing', () => {
+    const { image, stacks } = analyzePhoto('side_view.jpg');
+    expect(image.width).toBeGreaterThan(0);
+    expect(stacks).toHaveLength(3);
+    const green = findStack(stacks, 'green');
+    const red = findStack(stacks, 'red');
+    const white = findStack(stacks, 'white');
+    expect(green?.rawCount).toBe(4);
+    expect(red?.rawCount).toBe(15);
+    expect(white?.rawCount).toBeGreaterThanOrEqual(19);
+    expect(white?.rawCount).toBeLessThanOrEqual(20);
+    expect(Math.abs((white?.rawCount ?? 0) - 20)).toBeLessThanOrEqual(1);
+    for (const stack of stacks) {
+      expect(stack.confidence).not.toBe('low');
+      expect(stack.bbox.width).toBeGreaterThan(10);
+      expect(stack.bbox.height).toBeGreaterThan(10);
+      expect(stack.bbox.x).toBeGreaterThanOrEqual(0);
+      expect(stack.bbox.y).toBeGreaterThanOrEqual(0);
+      expect(stack.bbox.x + stack.bbox.width).toBeLessThanOrEqual(image.width + 1);
+      expect(stack.bbox.y + stack.bbox.height).toBeLessThanOrEqual(image.height + 1);
+    }
+  });
+
+  it.runIf(photos)('flags the tilted mixed-color scene as uncertain instead of confident counts', () => {
+    const { stacks } = analyzePhoto('v1ll14n_2235120304.jpg');
+    expect(stacks.length).toBeGreaterThan(0);
+    for (const stack of stacks) {
+      expect(stack.confidence).toBe('low');
+      expect(stack.flags.some(flag => flag === 'mixed_colors' || flag === 'top_down' || flag === 'occluded' || flag === 'tilted' || flag === 'pitch_mismatch')).toBe(true);
+    }
+  });
+
+  it.runIf(photos)('detects no stacks on a bare table', () => {
+    const { stacks } = analyzePhoto('no_chips_table.png');
+    expect(stacks).toEqual([]);
+  });
+
+  it.runIf(photos)('rejects a text file instead of inventing stacks', () => {
+    const source = join(PHOTO_DIR, 'not_an_image.txt');
+    expect(existsSync(source)).toBe(true);
+    const bytes = readFileSync(source);
+    expect(() => decodePng(bytes)).toThrow(/not a PNG image/);
+    expect(() => analyzeChipPixels(new Uint8ClampedArray(bytes.buffer, bytes.byteOffset, bytes.byteLength), 12, 5)).toThrow();
+  });
+});
+
+describe('vision on synthetic stacks', () => {
+  it('counts a red stack with visible dot rows', () => {
+    const image = syntheticStack('red', 9);
+    const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+    expect(stacks).toHaveLength(1);
+    expect(stacks[0]!.colorFamily).toBe('red');
+    expect(Math.abs(stacks[0]!.rawCount - image.chips)).toBeLessThanOrEqual(1);
+    expect(stacks[0]!.confidence).not.toBe('low');
+  });
+
+  it('counts a white stack with dark inlays', () => {
+    const image = syntheticStack('white', 7);
+    const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+    expect(stacks).toHaveLength(1);
+    expect(stacks[0]!.colorFamily).toBe('white');
+    expect(Math.abs(stacks[0]!.rawCount - image.chips)).toBeLessThanOrEqual(1);
+  });
+
+  it('returns no stacks for a flat image and fails cleanly for corrupt data', () => {
+    const width = 120, height = 90;
+    const felt = new Uint8ClampedArray(width * height * 4);
+    for (let i = 0; i < width * height; i++) { felt[i * 4] = 28; felt[i * 4 + 1] = 88; felt[i * 4 + 2] = 56; felt[i * 4 + 3] = 255; }
+    expect(analyzeChipPixels(felt, width, height)).toEqual([]);
+    expect(() => analyzeChipPixels(new Uint8ClampedArray(40), 10, 10)).toThrow('Image data is incomplete');
+    expect(() => analyzeChipPixels(new Uint8ClampedArray(400), 0, 10)).toThrow('Unsupported image dimensions');
+  });
+
+  it('keeps detections stable when the same buffer is analyzed twice', () => {
+    const image = syntheticStack('red', 6);
+    const first = analyzeChipPixels(image.rgba, image.width, image.height);
+    const second = analyzeChipPixels(image.rgba, image.width, image.height);
+    expect(second).toEqual(first);
+    expect(image.rgba.byteLength).toBe(image.width * image.height * 4);
+  });
+});

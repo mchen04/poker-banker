@@ -1,0 +1,524 @@
+import type { ColorFamily, DetectedStack, StackBox, StackConfidence, StackFlag } from '../../domain/photo-cashout.js';
+
+export type AnalyzeOptions = { maxDimension?: number };
+type Family = ColorFamily;
+type Pixel = { r: number; g: number; b: number; lum: number; sat: number; v: number; hue: number };
+type Clues = { bgLum: number };
+type Mask = { values: Uint8Array; families: Uint8Array };
+
+const FAMILIES: Family[] = ['white', 'red', 'green', 'blue', 'black', 'yellow', 'mixed', 'unknown'];
+const MAX_DIMENSION = 960;
+const CHROMA: Family[] = ['red', 'green', 'blue', 'yellow'];
+
+function hex(rgb: [number, number, number]): string {
+  return `#${rgb.map(value => Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, '0')).join('')}`;
+}
+
+function hueOf(r: number, g: number, b: number, max: number, delta: number): number {
+  if (delta === 0) return 0;
+  let hue: number;
+  if (max === r) hue = ((g - b) / delta) % 6;
+  else if (max === g) hue = (b - r) / delta + 2;
+  else hue = (r - g) / delta + 4;
+  hue *= 60;
+  return hue < 0 ? hue + 360 : hue;
+}
+
+function classify(r: number, g: number, b: number): Family {
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const delta = max - min;
+  const v = max / 255;
+  const sat = max > 0 ? delta / max : 0;
+  const hue = hueOf(r, g, b, max, delta);
+  if (v < 0.14) return 'black';
+  if (sat < 0.17) return v > 0.48 ? 'white' : 'unknown';
+  if (hue < 20 || hue >= 342) return sat > 0.32 ? 'red' : 'white';
+  if (hue >= 78 && hue < 168) return 'green';
+  if (hue >= 200 && hue < 272) return 'blue';
+  if (hue >= 24 && hue < 72) return sat > 0.78 && v > 0.45 ? 'yellow' : 'mixed';
+  return 'mixed';
+}
+
+function pixel(rgba: Uint8ClampedArray, offset: number): Pixel {
+  const r = rgba[offset]!, g = rgba[offset + 1]!, b = rgba[offset + 2]!;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  return { r, g, b, lum: 0.2126 * r + 0.7152 * g + 0.0722 * b, sat: max > 0 ? (max - min) / max : 0, v: max / 255, hue: hueOf(r, g, b, max, max - min) };
+}
+
+function downscale(rgba: Uint8ClampedArray, width: number, height: number, limit: number) {
+  const scale = Math.min(1, limit / Math.max(width, height));
+  if (scale >= 1) return { rgba, width, height, scale: 1 };
+  const outWidth = Math.max(1, Math.round(width * scale));
+  const outHeight = Math.max(1, Math.round(height * scale));
+  const out = new Uint8ClampedArray(outWidth * outHeight * 4);
+  const xRatio = width / outWidth;
+  const yRatio = height / outHeight;
+  for (let y = 0; y < outHeight; y++) {
+    const y0 = Math.floor(y * yRatio);
+    const y1 = Math.max(y0 + 1, Math.min(height, Math.ceil((y + 1) * yRatio)));
+    for (let x = 0; x < outWidth; x++) {
+      const x0 = Math.floor(x * xRatio);
+      const x1 = Math.max(x0 + 1, Math.min(width, Math.ceil((x + 1) * xRatio)));
+      let r = 0, g = 0, b = 0, a = 0, n = 0;
+      for (let sy = y0; sy < y1; sy++) {
+        for (let sx = x0; sx < x1; sx++) {
+          const offset = (sy * width + sx) * 4;
+          r += rgba[offset]!; g += rgba[offset + 1]!; b += rgba[offset + 2]!; a += rgba[offset + 3]!;
+          n++;
+        }
+      }
+      const offset = (y * outWidth + x) * 4;
+      out[offset] = r / n; out[offset + 1] = g / n; out[offset + 2] = b / n; out[offset + 3] = a / n;
+    }
+  }
+  return { rgba: out, width: outWidth, height: outHeight, scale };
+}
+
+function background(rgba: Uint8ClampedArray, width: number, height: number): Clues {
+  const rs: number[] = [], gs: number[] = [], bs: number[] = [];
+  const band = Math.max(1, Math.round(Math.min(width, height) * 0.02));
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (x >= band && x < width - band && y >= band && y < height - band) continue;
+      const offset = (y * width + x) * 4;
+      rs.push(rgba[offset]!); gs.push(rgba[offset + 1]!); bs.push(rgba[offset + 2]!);
+    }
+  }
+  const median = (values: number[]) => values.length ? values.sort((a, b) => a - b)[Math.floor(values.length / 2)]! : 0;
+  const r = median(rs), g = median(gs), b = median(bs);
+  return { bgLum: 0.2126 * r + 0.7152 * g + 0.0722 * b };
+}
+
+function gradientFloor(lum: Float32Array, width: number, height: number) {
+  const histogram = new Uint32Array(256);
+  let total = 0;
+  for (let y = 2; y < height - 2; y += 2) {
+    for (let x = 2; x < width - 2; x += 2) {
+      const i = y * width + x;
+      const value = Math.max(Math.abs(lum[i + width]! - lum[i - width]!), Math.abs(lum[i + 1]! - lum[i - 1]!));
+      histogram[Math.min(255, Math.round(value))]!++;
+      total++;
+    }
+  }
+  let running = 0;
+  for (let value = 0; value < 256; value++) {
+    running += histogram[value]!;
+    if (running >= total * 0.75) return Math.max(9, value * 1.2);
+  }
+  return 12;
+}
+
+function buildMask(rgba: Uint8ClampedArray, lum: Float32Array, width: number, height: number, clues: Clues): Mask {
+  const index = new Map<Family, number>(FAMILIES.map((family, f) => [family, f]));
+  const values = new Uint8Array(width * height);
+  const families = new Uint8Array(width * height);
+  const floor = gradientFloor(lum, width, height);
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      const i = y * width + x;
+      const sample = pixel(rgba, i * 4);
+      const family = classify(sample.r, sample.g, sample.b);
+      families[i] = index.get(family)!;
+      const edge = Math.max(Math.abs(lum[i + width]! - lum[i - width]!), Math.abs(lum[i + 1]! - lum[i - 1]!));
+      const chroma = (family === 'red' && sample.sat > 0.42) || (family === 'green' && sample.sat > 0.30) || (family === 'blue' && sample.sat > 0.34);
+      const neutralSurface = sample.sat < 0.20 && ((sample.lum > clues.bgLum + 45 && sample.lum > 115) || (sample.lum < clues.bgLum - 55 && clues.bgLum > 90));
+      const strongEdge = edge >= Math.max(floor, 9);
+      if (chroma || neutralSurface || strongEdge) values[i] = 1;
+    }
+  }
+  return { values, families };
+}
+
+function smoothProfile(values: Float32Array, radius: number) {
+  if (radius < 1) return values;
+  const out = new Float32Array(values.length);
+  for (let i = 0; i < values.length; i++) {
+    let total = 0, count = 0;
+    for (let k = Math.max(0, i - radius); k <= Math.min(values.length - 1, i + radius); k++) { total += values[k]!; count++; }
+    out[i] = total / count;
+  }
+  return out;
+}
+
+function familyVotes(mask: Mask, width: number, x0: number, x1: number, y0: number, y1: number) {
+  const counts = new Map<Family, number>();
+  let total = 0;
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const i = y * width + x;
+      if (!mask.values[i]) continue;
+      const family = FAMILIES[mask.families[i]!] ?? 'unknown';
+      counts.set(family, (counts.get(family) ?? 0) + 1);
+      total++;
+    }
+  }
+  const sorted = [...counts.entries()].sort((left, right) => right[1] - left[1]);
+  return { counts, total, sorted };
+}
+
+function colorSignature(rgba: Uint8ClampedArray, mask: Mask, width: number, x0: number, x1: number, y0: number, y1: number) {
+  let r = 0, g = 0, b = 0, n = 0;
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const i = y * width + x;
+      if (!mask.values[i]) continue;
+      const offset = i * 4;
+      r += rgba[offset]!; g += rgba[offset + 1]!; b += rgba[offset + 2]!; n++;
+    }
+  }
+  if (!n) return { rgb: [0, 0, 0] as [number, number, number], lum: 0, sat: 0 };
+  const rgb: [number, number, number] = [r / n, g / n, b / n];
+  const max = Math.max(...rgb), min = Math.min(...rgb);
+  return { rgb, lum: 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2], sat: max > 0 ? (max - min) / max : 0 };
+}
+
+function familyOfSignature(signature: { rgb: [number, number, number]; lum: number; sat: number }): Family {
+  if (signature.lum < 38) return 'black';
+  if (signature.sat < 0.22 && signature.lum > 130) return 'white';
+  return classify(signature.rgb[0], signature.rgb[1], signature.rgb[2]);
+}
+
+function autocorrelationPitch(signal: Float32Array, from: number, to: number, minLag: number, maxLag: number) {
+  const length = to - from + 1;
+  if (length < minLag * 2 + 2) return { pitch: 0, strength: 0 };
+  let mean = 0;
+  for (let i = from; i <= to; i++) mean += signal[i]!;
+  mean /= length;
+  let variance = 0;
+  for (let i = from; i <= to; i++) variance += (signal[i]! - mean) ** 2;
+  if (variance <= 1e-6) return { pitch: 0, strength: 0 };
+  let bestLag = 0, best = -1;
+  const correlations = new Float32Array(Math.min(maxLag, length - 3) + 2);
+  for (let lag = minLag; lag <= Math.min(maxLag, length - 3); lag++) {
+    let sum = 0;
+    for (let i = from; i + lag <= to; i++) sum += (signal[i]! - mean) * (signal[i + lag]! - mean);
+    const value = sum / variance;
+    correlations[lag] = value;
+    if (value > best) { best = value; bestLag = lag; }
+  }
+  if (bestLag === 0 || best <= 0) return { pitch: 0, strength: 0 };
+  const before = correlations[bestLag - 1] ?? best;
+  const after = correlations[bestLag + 1] ?? best;
+  const denominator = before - 2 * best + after;
+  const offset = denominator !== 0 ? Math.max(-0.5, Math.min(0.5, 0.5 * (before - after) / denominator)) : 0;
+  return { pitch: bestLag + offset, strength: best };
+}
+
+
+function detectTopFaces(rgba: Uint8ClampedArray, mask: Mask, lum: Float32Array, bgLum: number, width: number, height: number) {
+  const face = new Uint8Array(width * height);
+  for (let i = 0; i < width * height; i++) {
+    if (!mask.values[i]) continue;
+    const sample = pixel(rgba, i * 4);
+    const chromaticTop = sample.sat > 0.32 && sample.v > 0.45 && (sample.hue < 22 || sample.hue >= 340 || (sample.hue >= 78 && sample.hue < 170) || (sample.hue >= 200 && sample.hue < 272));
+    const neutralTop = sample.sat < 0.16 && sample.v > 0.62 && sample.lum > bgLum + 18;
+    if (chromaticTop || neutralTop) face[i] = 1;
+  }
+  const visited = new Uint8Array(width * height);
+  const components: { x0: number; x1: number; y0: number; y1: number; area: number; cx: number; cy: number }[] = [];
+  const minArea = Math.max(90, Math.round(width * height * 0.0004));
+  for (let start = 0; start < width * height; start++) {
+    if (!face[start] || visited[start]) continue;
+    const stack = [start];
+    visited[start] = 1;
+    let x0 = start % width, x1 = x0, y0 = Math.floor(start / width), y1 = y0, area = 0, sumX = 0, sumY = 0;
+    while (stack.length) {
+      const i = stack.pop()!;
+      const y = Math.floor(i / width), x = i - y * width;
+      area++; sumX += x; sumY += y;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (const next of [i - 1, i + 1, i - width, i + width]) {
+        if (next < 0 || next >= width * height || visited[next] || !face[next]) continue;
+        if ((next === i - 1 && x === 0) || (next === i + 1 && x === width - 1)) continue;
+        visited[next] = 1;
+        stack.push(next);
+      }
+    }
+    const w = x1 - x0 + 1, h = y1 - y0 + 1;
+    if (area < minArea || w < 14 || h < 5 || w / h < 1.15 || area / (w * h) < 0.38) continue;
+    components.push({ x0, x1, y0, y1, area, cx: sumX / area, cy: sumY / area });
+  }
+  return components.filter(component => component.area > minArea);
+}
+
+function peaksOf(signal: Float32Array, from: number, to: number, radius: number, floor: number) {
+  const peaks: number[] = [];
+  for (let y = from + radius; y <= to - radius; y++) {
+    const value = signal[y]!;
+    if (value < floor) continue;
+    let isPeak = true;
+    for (let k = y - radius; k <= y + radius; k++) {
+      if (k !== y && signal[k]! > value + 1e-6) { isPeak = false; break; }
+    }
+    if (!isPeak) continue;
+    if (peaks.length && y - peaks[peaks.length - 1]! < radius * 1.4) {
+      if (value > signal[peaks[peaks.length - 1]!]!) peaks[peaks.length - 1] = y;
+    } else peaks.push(y);
+  }
+  return peaks;
+}
+
+export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], width: number, height: number, options: AnalyzeOptions = {}): DetectedStack[] {
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 8 || height < 8) throw new Error('Unsupported image dimensions');
+  if (input.length < width * height * 4) throw new Error('Image data is incomplete');
+  const rgba = input instanceof Uint8ClampedArray ? new Uint8ClampedArray(input) : new Uint8ClampedArray(input as readonly number[]);
+  const scaled = downscale(rgba, width, height, options.maxDimension ?? MAX_DIMENSION);
+  const workWidth = scaled.width, workHeight = scaled.height;
+  const pixels = scaled.rgba;
+  const clues = background(pixels, workWidth, workHeight);
+  const lum = new Float32Array(workWidth * workHeight);
+  for (let i = 0, offset = 0; i < workWidth * workHeight; i++, offset += 4) lum[i] = 0.2126 * pixels[offset]! + 0.7152 * pixels[offset + 1]! + 0.0722 * pixels[offset + 2]!;
+  const mask = buildMask(pixels, lum, workWidth, workHeight, clues);
+
+  const density = new Float32Array(workWidth);
+  for (let x = 0; x < workWidth; x++) {
+    let count = 0;
+    for (let y = 0; y < workHeight; y++) count += mask.values[y * workWidth + x]!;
+    density[x] = count / workHeight;
+  }
+  const smoothDensity = smoothProfile(density, Math.max(1, Math.round(workWidth / 260)));
+  let peakDensity = 0;
+  for (let x = 0; x < workWidth; x++) peakDensity = Math.max(peakDensity, smoothDensity[x]!);
+  if (peakDensity < 0.08) return [];
+  const threshold = Math.max(0.07, peakDensity * 0.38);
+  const runs: { x0: number; x1: number }[] = [];
+  const gap = Math.max(2, Math.round(workWidth * 0.008));
+  let start = -1, empty = 0;
+  for (let x = 0; x < workWidth; x++) {
+    if (smoothDensity[x]! >= threshold) {
+      if (start < 0) start = x;
+      empty = 0;
+    } else if (start >= 0) {
+      empty++;
+      if (empty > gap) { runs.push({ x0: start, x1: x - empty }); start = -1; empty = 0; }
+    }
+  }
+  if (start >= 0) runs.push({ x0: start, x1: workWidth - 1 });
+
+  const valleys: { x0: number; x1: number }[] = [];
+  for (const run of runs) {
+    if (run.x1 - run.x0 < 4) continue;
+    let valleyStart = -1;
+    for (let x = run.x0 + 2; x <= run.x1 - 2; x++) {
+      if (smoothDensity[x]! < peakDensity * 0.16) {
+        if (valleyStart < 0) valleyStart = x;
+      } else if (valleyStart >= 0) {
+        if (x - valleyStart >= 3) valleys.push({ x0: valleyStart, x1: x - 1 });
+        valleyStart = -1;
+      }
+    }
+    if (valleyStart >= 0 && run.x1 - valleyStart >= 3) valleys.push({ x0: valleyStart, x1: run.x1 });
+  }
+  const pieces: { x0: number; x1: number }[] = [];
+  for (const run of runs) {
+    let start = run.x0;
+    for (const valley of valleys) {
+      if (valley.x1 <= start || valley.x0 >= run.x1) continue;
+      if (valley.x0 - start >= 6) pieces.push({ x0: start, x1: valley.x0 - 1 });
+      start = valley.x1 + 1;
+    }
+    if (run.x1 - start >= 6) pieces.push({ x0: start, x1: run.x1 });
+  }
+  const split: { x0: number; x1: number; family: Family; forceLow: boolean }[] = [];
+  for (const run of pieces) {
+    let segmentStart = run.x0;
+    let current = familyVotes(mask, workWidth, run.x0, Math.min(run.x0 + 2, run.x1), 0, workHeight - 1).sorted[0]?.[0] ?? 'unknown';
+    let pending = 0, pendingStart = -1;
+    for (let x = run.x0 + 1; x <= run.x1; x++) {
+      const votes = familyVotes(mask, workWidth, x, x, 0, workHeight - 1);
+      const family = votes.sorted[0]?.[0] ?? 'unknown';
+      const share = votes.total ? (votes.sorted[0]?.[1] ?? 0) / votes.total : 0;
+      const meaningful = CHROMA.includes(family) || family === 'white';
+      if (family === current || share < 0.34 || !meaningful) { pending = 0; pendingStart = -1; continue; }
+      if (pending === 0) pendingStart = x;
+      pending++;
+      if (pending >= Math.max(4, Math.round((run.x1 - run.x0 + 1) * 0.05))) {
+        if (pendingStart - segmentStart >= 5) split.push({ x0: segmentStart, x1: pendingStart - 1, family: current, forceLow: false });
+        segmentStart = pendingStart;
+        current = family;
+        pending = 0;
+        pendingStart = -1;
+        x = segmentStart;
+      }
+    }
+    if (run.x1 - segmentStart >= 4) split.push({ x0: segmentStart, x1: run.x1, family: current, forceLow: false });
+  }
+  const wideCluster = split.some(piece => piece.x1 - piece.x0 > workWidth * 0.35);
+  const faces = wideCluster ? detectTopFaces(pixels, mask, lum, clues.bgLum, workWidth, workHeight) : [];
+  const expanded: { x0: number; x1: number; family: Family; forceLow: boolean }[] = [];
+  for (const piece of split) {
+    const width = piece.x1 - piece.x0 + 1;
+    if (width <= workWidth * 0.35) { expanded.push(piece); continue; }
+    const centers = faces.filter(face => face.cx >= piece.x0 && face.cx <= piece.x1 && face.x1 - face.x0 < width * 0.45).map(face => face.cx).sort((a, b) => a - b);
+    if (centers.length < 2) { expanded.push({ ...piece, forceLow: false }); continue; }
+    const cuts: number[] = [];
+    for (let i = 1; i < centers.length; i++) cuts.push(Math.round((centers[i - 1]! + centers[i]!) / 2));
+    let start = piece.x0;
+    for (const cut of [...new Set(cuts)].filter(cut => cut > start + 6 && cut < piece.x1 - 6)) {
+      expanded.push({ x0: start, x1: cut - 1, family: piece.family, forceLow: true });
+      start = cut;
+    }
+    expanded.push({ x0: start, x1: piece.x1, family: piece.family, forceLow: true });
+  }
+  const found: { stack: DetectedStack; area: number; aspect: number; mixed: boolean }[] = [];
+  for (const run of expanded) {
+    const stackWidth = run.x1 - run.x0 + 1;
+    if (stackWidth < 7) continue;
+    const innerLeft = run.x0 + Math.round(stackWidth * 0.08);
+    const innerRight = run.x1 - Math.round(stackWidth * 0.08);
+    const coverage = new Float32Array(workHeight);
+    for (let y = 0; y < workHeight; y++) {
+      let count = 0;
+      for (let x = innerLeft; x <= innerRight; x++) {
+        const i = y * workWidth + x;
+        if (mask.values[i] && FAMILIES[mask.families[i]!] === run.family) count++;
+      }
+      coverage[y] = count / Math.max(1, innerRight - innerLeft + 1);
+    }
+    const smoothed = smoothProfile(coverage, 1);
+    let top = -1, bottom = -1, bestLength = 0, runTop = -1, hole = 0;
+    const holesAllowed = Math.max(2, Math.round(workHeight * 0.014));
+    for (let y = 0; y < workHeight; y++) {
+      if (smoothed[y]! >= 0.28) {
+        if (runTop < 0) runTop = y;
+        hole = 0;
+        if (y - runTop + 1 > bestLength) { bestLength = y - runTop + 1; top = runTop; bottom = y; }
+      } else if (runTop >= 0) {
+        hole++;
+        if (hole > holesAllowed) runTop = -1;
+      }
+    }
+    if (top < 0 || bestLength < 10) continue;
+    while (top > 0 && smoothed[top - 1]! >= 0.12) top--;
+    while (bottom < workHeight - 1 && smoothed[bottom + 1]! >= 0.12) bottom++;
+    const stackHeight = bottom - top + 1;
+    if (stackHeight < 10 || stackWidth > workWidth * 0.7) continue;
+    if (stackHeight > workHeight * 0.92) continue;
+    if (run.forceLow && stackHeight > workHeight * 0.72) continue;
+    const aspect = stackHeight / stackWidth;
+    if (aspect < 0.45) continue;
+
+    const bandLeft = run.x0 + Math.round(stackWidth * 0.24);
+    const bandRight = run.x1 - Math.round(stackWidth * 0.24);
+    const bandWidth = Math.max(2, bandRight - bandLeft + 1);
+    const lumProfile = new Float32Array(workHeight);
+    const dotProfile = new Float32Array(workHeight);
+    let minLum = 255, maxLum = 0;
+    for (let y = top; y <= bottom; y++) {
+      let total = 0;
+      const row: number[] = [];
+      for (let x = bandLeft; x <= bandRight; x++) {
+        const value = lum[y * workWidth + x]!;
+        total += value;
+        row.push(value);
+        if (value < minLum) minLum = value;
+        if (value > maxLum) maxLum = value;
+      }
+      lumProfile[y] = total / bandWidth;
+      row.sort((a, b) => a - b);
+      const median = row[Math.floor(row.length / 2)]!;
+      const range = maxLum - minLum;
+      let dots = 0;
+      for (let x = bandLeft; x <= bandRight; x++) {
+        const sample = pixel(pixels, (y * workWidth + x) * 4);
+        if (run.family === 'white') {
+          if (sample.lum < median - Math.max(10, range * 0.12)) dots++;
+        } else if (sample.sat < 0.34 && sample.v > 0.52 && sample.lum > median + 5) dots++;
+      }
+      dotProfile[y] = dots / bandWidth;
+    }
+    const signal = smoothProfile(dotProfile, 1);
+    const minPitch = Math.max(3, Math.round(stackHeight / 90));
+    const maxPitch = Math.max(minPitch + 2, Math.round(stackHeight / 2.6));
+    const estimate = autocorrelationPitch(signal, top, bottom, minPitch, maxPitch);
+    const weak = !estimate.pitch || estimate.strength < 0.12;
+    if (weak && !run.forceLow) continue;
+    const pitch = weak ? Math.max(4, Math.round(stackWidth * 0.09)) : estimate.pitch;
+    const strength = weak ? 0 : estimate.strength;
+    const radius = Math.max(2, Math.round(pitch * 0.5));
+    let peakRows = peaksOf(signal, top, bottom, radius, Math.max(0.05, 0.12));
+    peakRows = peakRows.filter(y => y >= top + pitch * 0.45 && y <= bottom - pitch * 0.25);
+    const fromPitch = Math.max(1, Math.round((stackHeight - pitch * 0.5) / pitch));
+    const fromPeaks = peakRows.length;
+    const count = Math.max(1, Math.min(60, weak ? fromPitch : fromPeaks >= 2 ? fromPeaks : fromPitch));
+    const disagreement = fromPeaks >= 2 ? Math.abs(fromPeaks - fromPitch) : 0;
+
+    const votes = familyVotes(mask, workWidth, innerLeft, innerRight, top, bottom);
+    const signature = colorSignature(pixels, mask, workWidth, innerLeft, innerRight, top, bottom);
+    const signatureFamily = familyOfSignature(signature);
+    const strongFamilies = votes.sorted.filter(([family, count]) => CHROMA.includes(family) && votes.total > 0 && count / votes.total >= 0.22);
+    const mixed = signatureFamily === 'mixed' || strongFamilies.length >= 2;
+    const colors = { family: mixed ? 'mixed' as Family : signatureFamily, share: votes.total ? (votes.sorted[0]?.[1] ?? 0) / votes.total : 0 };
+    const flags: StackFlag[] = [];
+    if (mixed) flags.push('mixed_colors');
+    if (strength < 0.22 || maxLum - minLum < 24) flags.push('low_contrast');
+    if (disagreement > 2) flags.push('pitch_mismatch');
+    if (run.x0 <= 1 || run.x1 >= workWidth - 2 || top <= 1 || bottom >= workHeight - 2) flags.push('edge_cut');
+
+    const centroids: number[] = [];
+    const step = Math.max(1, Math.round(stackHeight / 24));
+    for (let y = top; y <= bottom; y += step) {
+      let weight = 0, sum = 0;
+      for (let x = innerLeft; x <= innerRight; x++) if (mask.values[y * workWidth + x]) { weight++; sum += x; }
+      if (weight > (innerRight - innerLeft) * 0.25) centroids.push(sum / weight);
+    }
+    let tilt = 0;
+    if (centroids.length >= 6) {
+      const n = centroids.length, meanY = (n - 1) / 2;
+      const meanX = centroids.reduce((a, b) => a + b, 0) / n;
+      let numerator = 0, denominator = 0;
+      for (let i = 0; i < n; i++) { numerator += (i - meanY) * (centroids[i]! - meanX); denominator += (i - meanY) ** 2; }
+      tilt = denominator ? numerator / denominator : 0;
+    }
+    if (Math.abs(tilt) > stackWidth * 0.04) flags.push('tilted');
+
+    let reflection = 0;
+    if (bottom + 4 < workHeight) {
+      const products: number[] = [];
+      for (let k = 1; k <= Math.min(12, bottom - top); k++) products.push((lumProfile[Math.max(0, bottom - k)]! - maxLum) * (lumProfile[Math.min(workHeight - 1, bottom + k)]! - maxLum));
+      const mean = products.reduce((a, b) => a + b, 0) / products.length;
+      const variance = products.reduce((a, b) => a + (b - mean) ** 2, 0) / products.length;
+      reflection = variance > 0 ? mean / Math.sqrt(variance) : 0;
+    }
+    if (reflection > 45) flags.push('reflection');
+
+    const overlapping = found.some(other => {
+      const a = other.stack.bbox, b = { x: run.x0, y: top, width: stackWidth, height: stackHeight };
+      const overlapX = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x));
+      return overlapX > b.width * 0.25;
+    });
+    if (overlapping && mixed) flags.push('unseparated');
+    if (aspect < 0.8 && strength < 0.32) flags.push('top_down');
+
+    let confidence: StackConfidence = 'high';
+    if (mixed || flags.includes('low_contrast') || disagreement > 1 || flags.includes('tilted')) confidence = 'medium';
+    if (mixed && (disagreement > 2 || flags.includes('low_contrast') || flags.includes('tilted'))) confidence = 'low';
+    if (flags.includes('top_down') || (flags.includes('reflection') && mixed)) confidence = 'low';
+    if (strength < 0.16) confidence = 'low';
+    if (run.forceLow) { confidence = 'low'; flags.push('top_down', 'mixed_colors', 'occluded'); }
+
+    const inv = 1 / scaled.scale;
+    const bbox: StackBox = { x: Math.round(run.x0 * inv), y: Math.round(top * inv), width: Math.round(stackWidth * inv), height: Math.round(stackHeight * inv) };
+    found.push({
+      area: stackWidth * stackHeight,
+      aspect,
+      mixed,
+      stack: {
+        id: `stack-${found.length + 1}`,
+        label: `Stack ${found.length + 1}`,
+        colorFamily: colors.family,
+        swatchHex: hex(signature.rgb),
+        bbox,
+        seamYs: peakRows.map(y => Math.round(y * inv)),
+        rawCount: Math.max(1, Math.min(999, count)),
+        confidence,
+        flags: [...new Set(flags)],
+      },
+    });
+  }
+
+  const kept = found.filter((item, index) => !found.some((other, otherIndex) => otherIndex !== index && other.area >= item.area && Math.abs(other.stack.bbox.x - item.stack.bbox.x) < item.stack.bbox.width * 0.4 && Math.abs(other.stack.bbox.y - item.stack.bbox.y) < item.stack.bbox.height * 0.3 && Math.abs(other.stack.rawCount - item.stack.rawCount) <= 1));
+  kept.sort((a, b) => a.stack.bbox.x - b.stack.bbox.x);
+  return kept.map((item, index) => ({ ...item.stack, id: `stack-${index + 1}`, label: `Stack ${index + 1}` }));
+}

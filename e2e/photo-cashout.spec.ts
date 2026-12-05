@@ -1,0 +1,179 @@
+import { addPlayer, createAccount, current, newSession, openMoney } from './helpers';
+import type { Page } from '@playwright/test';
+import { expect, test } from './fixtures';
+
+async function attachStackPhoto(page: Page) {
+  const input = page.getByTestId('photo-input-upload');
+  await expect(input).toBeEnabled();
+  await input.evaluate(async element => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 360;
+    canvas.height = 300;
+    const context = canvas.getContext('2d')!;
+    context.fillStyle = '#171b1a';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    const drawStack = (x: number, chips: number, body: string, dot: string) => {
+      const width = 84;
+      const chipHeight = 12;
+      const top = 250 - chips * chipHeight;
+      for (let chip = 0; chip < chips; chip++) {
+        const y = top + chip * chipHeight;
+        context.fillStyle = body;
+        context.fillRect(x, y, width, chipHeight - 2);
+        context.fillStyle = 'rgba(0,0,0,.45)';
+        context.fillRect(x, y + chipHeight - 2, width, 2);
+        context.fillStyle = dot;
+        for (let dx = 10; dx < width - 8; dx += 16) context.fillRect(x + dx, y + 4, 4, 4);
+      }
+      context.fillStyle = body;
+      context.beginPath();
+      context.ellipse(x + width / 2, top, width / 2, 5, 0, 0, Math.PI * 2);
+      context.fill();
+    };
+    drawStack(40, 10, '#c0392b', '#f6f3e8');
+    drawStack(200, 4, '#1e8449', '#f6f3e8');
+    const blob: Blob = await new Promise(resolve => canvas.toBlob(value => resolve(value!), 'image/png'));
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([blob], 'chips.png', { type: 'image/png' }));
+    const fileInput = element as HTMLInputElement;
+    fileInput.files = transfer.files;
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+async function startTable(page: Page, name: string) {
+  await createAccount(page);
+  const session = await newSession(page, name);
+  const player = await addPlayer(page, 'Photo Player');
+  const other = await addPlayer(page, 'Other Player');
+  return { session, player, other };
+}
+
+test.describe('Photo cash out', () => {
+  test('opens from the cash out sheet, annotates stacks and cancelling writes nothing', async ({ page }) => {
+    const { player, other } = await startTable(page, 'Photo cancel');
+    await openMoney(page, player.id, 'Cash out');
+    await expect(page.getByTestId('money-amount')).toBeVisible();
+    await page.getByTestId('photo-cashout-open').click();
+    await expect(page.getByTestId('photo-player')).toHaveText('Photo Player');
+    await expect(page.getByTestId('photo-input-camera')).toHaveAttribute('capture', 'environment');
+    await attachStackPhoto(page);
+    await expect(page.getByTestId('stack-badge-1')).toBeVisible();
+    await expect(page.getByTestId('photo-line-1')).toBeVisible();
+    await expect(page.getByTestId('photo-line-2')).toBeVisible();
+    const annotations = await page.getByTestId('stack-badge-1').evaluate(element => {
+      const rect = element.querySelector('rect')!.getBoundingClientRect();
+      return { width: rect.width, height: rect.height };
+    });
+    expect(annotations.width).toBeGreaterThan(4);
+    expect(annotations.height).toBeGreaterThan(4);
+    const badges = await page.locator('[data-testid^="stack-badge-"]').count();
+    const lines = await page.locator('.chip-line').count();
+    expect(badges).toBeGreaterThan(0);
+    expect(lines).toBeGreaterThan(0);
+    await page.getByRole('dialog').getByRole('button', { name: /^(Close sheet|Cancel)$/ }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    const state = await current(page);
+    expect(state.entries.filter(entry => entry.kind === 'cash_out')).toEqual([]);
+    expect(state.players.find(candidate => candidate.id === other.id)!.cashed_out_minor).toBe('0');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('money-amount').fill('20');
+    await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect.poll(async () => (await current(page)).players.find(candidate => candidate.id === player.id)!.cashed_out_minor).toBe('2000');
+  });
+
+  test('edits counts and denominations, adds a missed stack, confirms once and corrects afterwards', async ({ page }) => {
+    const { player, other } = await startTable(page, 'Photo confirm');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await expect(page.getByTestId('stack-badge-1')).toBeVisible();
+    await page.getByTestId('stack-badge-1').click();
+    await expect(page.getByTestId('photo-line-count-1')).toBeFocused();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    while (await page.locator('.chip-line').count() > 1) {
+      await page.locator('.chip-line').last().getByRole('button', { name: /^Remove Stack/ }).click();
+    }
+    await expect(page.locator('.chip-line')).toHaveCount(1);
+    const firstCount = page.getByTestId('photo-line-count-1');
+    await firstCount.fill('7');
+    await page.getByTestId('photo-line-1').getByRole('button', { name: '$5.00', exact: true }).click();
+    await expect(page.getByTestId('photo-line-total-1')).toHaveText('$35.00');
+    await page.getByTestId('photo-add-missed').click();
+    await expect(page.getByTestId('photo-line-2')).toBeVisible();
+    await page.getByTestId('photo-line-count-2').fill('3');
+    await page.getByTestId('photo-line-2').getByRole('button', { name: '$25.00', exact: true }).click();
+    await expect(page.getByTestId('photo-line-total-2')).toHaveText('$75.00');
+    await expect(page.getByTestId('photo-total')).toContainText('$110.00');
+    await page.getByTestId('photo-mode-color').click();
+    await expect(page.getByTestId('photo-mode-color')).toHaveAttribute('aria-checked', 'true');
+    await page.getByTestId('photo-mode-stack').click();
+    await page.getByTestId('photo-review').click();
+    await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
+    await expect(page.getByTestId('photo-player')).toHaveText('Photo Player');
+    await expect(page.getByTestId('photo-confirm-step')).toContainText('7 × $5.00');
+    await expect(page.getByTestId('photo-total')).toContainText('$110.00');
+    await page.getByRole('dialog').getByRole('button', { name: 'Venmo', exact: true }).click();
+    await page.getByTestId('photo-note').fill('counted at the table');
+    const confirm = page.getByTestId('photo-confirm');
+    await confirm.evaluate(element => { (element as HTMLButtonElement).click(); (element as HTMLButtonElement).click(); });
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByTestId('saved-confirmation')).toContainText('$110.00');
+    let state = await current(page);
+    const cashOuts = state.entries.filter(entry => entry.kind === 'cash_out');
+    expect(cashOuts).toHaveLength(1);
+    expect(cashOuts[0]!.player_id).toBe(player.id);
+    expect(cashOuts[0]!.amount_minor).toBe('11000');
+    expect(cashOuts[0]!.note).toBe('counted at the table');
+    const payments = state.entries.filter(entry => entry.kind === 'payment_out' && !entry.voids_entry_id);
+    expect(payments).toHaveLength(1);
+    expect(payments[0]!.amount_minor).toBe('11000');
+    expect(payments[0]!.method).toBe('venmo');
+    expect(state.players.find(candidate => candidate.id === other.id)!.cashed_out_minor).toBe('0');
+    expect(state.players.find(candidate => candidate.id === other.id)!.balance_minor).toBe('0');
+    const entryId = cashOuts[0]!.id;
+    await page.getByTestId(`entry-${entryId}`).getByRole('button').click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await page.getByRole('dialog').locator('input.amount-input').fill('120');
+    await page.getByRole('button', { name: 'Save correction', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect.poll(async () => (await current(page)).players.find(candidate => candidate.id === player.id)!.cashed_out_minor).toBe('12000');
+    state = await current(page);
+    expect(state.entries.some(entry => entry.voids_entry_id === entryId)).toBe(true);
+    expect(state.entries.filter(entry => entry.kind === 'cash_out' && entry.voids_entry_id === null && entry.amount_minor === '12000')).toHaveLength(1);
+    expect(state.players.find(candidate => candidate.id === other.id)!.cashed_out_minor).toBe('0');
+  });
+
+  test('keeps the manual cash out flow available beside the photo entry', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo beside manual');
+    await openMoney(page, player.id, 'Cash out');
+    await expect(page.getByTestId('money-amount')).toBeVisible();
+    await expect(page.getByTestId('photo-cashout-open')).toBeVisible();
+    await page.getByTestId('money-amount').fill('12.50');
+    await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByTestId('saved-confirmation')).toContainText('$12.50');
+    const state = await current(page);
+    expect(state.entries.filter(entry => entry.kind === 'cash_out')).toHaveLength(1);
+    expect(state.entries[0]!.amount_minor).toBe('1250');
+  });
+
+  test('refuses a non-image file without creating a cash out', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo unsupported');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await page.getByTestId('photo-input-upload').evaluate(async element => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(['not an image'], 'notes.txt', { type: 'text/plain' }));
+      const input = element as HTMLInputElement;
+      input.files = transfer.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await expect(page.getByRole('alert')).toContainText('not an image');
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await page.getByRole('dialog').getByRole('button', { name: /^(Close sheet|Cancel)$/ }).click();
+    const state = await current(page);
+    expect(state.entries).toEqual([]);
+  });
+});
