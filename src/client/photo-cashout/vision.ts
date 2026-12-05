@@ -244,11 +244,12 @@ function detectTopFaces(rgba: Uint8ClampedArray, mask: Mask, lum: Float32Array, 
 
 function peaksOf(signal: Float32Array, from: number, to: number, radius: number, floor: number) {
   const peaks: number[] = [];
-  for (let y = from + radius; y <= to - radius; y++) {
+  for (let y = from + 1; y <= to; y++) {
     const value = signal[y]!;
     if (value < floor) continue;
     let isPeak = true;
-    for (let k = y - radius; k <= y + radius; k++) {
+    for (let k = y - radius; k <= y + radius && k <= to; k++) {
+      if (k < 0) continue;
       if (k !== y && signal[k]! > value + 1e-6) { isPeak = false; break; }
     }
     if (!isPeak) continue;
@@ -429,16 +430,17 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
       dotProfile[y] = dots / bandWidth;
     }
     const signal = smoothProfile(dotProfile, 1);
-    const minPitch = Math.max(3, Math.round(stackHeight / 90));
-    const maxPitch = Math.max(minPitch + 2, Math.round(stackHeight / 2.6));
+    const minPitch = Math.max(2, Math.round(stackWidth * 0.06));
+    const maxPitch = Math.max(minPitch + 2, Math.round(stackWidth * 0.15));
     const estimate = autocorrelationPitch(signal, top, bottom, minPitch, maxPitch);
     const weak = !estimate.pitch || estimate.strength < 0.12;
     if (weak && !run.forceLow) continue;
     const pitch = weak ? Math.max(4, Math.round(stackWidth * 0.09)) : estimate.pitch;
     const strength = weak ? 0 : estimate.strength;
-    const radius = Math.max(2, Math.round(pitch * 0.5));
-    let peakRows = peaksOf(signal, top, bottom, radius, Math.max(0.05, 0.12));
-    peakRows = peakRows.filter(y => y >= top + pitch * 0.45 && y <= bottom - pitch * 0.25);
+    const minPeakDistance = Math.max(2, Math.round(pitch * 0.5));
+    let peakRows = peaksOf(signal, top, bottom, minPeakDistance, Math.max(0.05, 0.12));
+    const edgeTolerance = Math.max(1, pitch * 0.15);
+    peakRows = peakRows.filter(y => y >= top + pitch * 0.45 && (y <= bottom - minPeakDistance || y >= bottom - edgeTolerance));
     const fromPitch = Math.max(1, Math.round((stackHeight - pitch * 0.5) / pitch));
     const fromPeaks = peakRows.length;
     const count = Math.max(1, Math.min(60, weak ? fromPitch : fromPeaks >= 2 ? fromPeaks : fromPitch));

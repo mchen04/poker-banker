@@ -128,9 +128,7 @@ describe('vision on real chip photographs', () => {
     const white = findStack(stacks, 'white');
     expect(green?.rawCount).toBe(4);
     expect(red?.rawCount).toBe(15);
-    expect(white?.rawCount).toBeGreaterThanOrEqual(19);
-    expect(white?.rawCount).toBeLessThanOrEqual(20);
-    expect(Math.abs((white?.rawCount ?? 0) - 20)).toBeLessThanOrEqual(1);
+    expect(white?.rawCount).toBe(20);
     for (const stack of stacks) {
       expect(stack.confidence).not.toBe('low');
       expect(stack.bbox.width).toBeGreaterThan(10);

@@ -172,8 +172,17 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   }
 
   function textFor(line: PhotoCashoutLine) { return denomText[line.id] ?? decimal(line.denomination, currency); }
+  function syncText(line: PhotoCashoutLine, value: string) {
+    setDenomText(current => {
+      const next = { ...current };
+      if (photo.mode === 'color') {
+        for (const item of photo.lines) if (item.colorFamily === line.colorFamily) next[item.id] = value;
+      } else next[line.id] = value;
+      return next;
+    });
+  }
   function setText(line: PhotoCashoutLine, value: string) {
-    setDenomText(current => ({ ...current, [line.id]: value }));
+    syncText(line, value);
     try {
       const minor = parseMoney(value, currency);
       if (minor <= MAX_MINOR) {
@@ -183,7 +192,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
     } catch {}
   }
   function applyQuick(line: PhotoCashoutLine, value: string) {
-    setDenomText(current => ({ ...current, [line.id]: decimal(value, currency) }));
+    syncText(line, decimal(value, currency));
     if (photo.mode === 'color') dispatch({ type: 'colorDenomination', color: line.colorFamily, denomination: value });
     else dispatch({ type: 'denomination', id: line.id, denomination: value });
   }
@@ -237,6 +246,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
           <label className="button-like">Attach existing photo{uploadInput}</label>
         </div>
         {error && <ErrorText text={error} />}
+        <button type="button" className="wide" data-testid="photo-manual-back" onClick={() => open({ kind: 'cash_out', player: playerId })}>Back to manual cash-out</button>
         <p className="hint">Line the camera up level with the stacks for an exact count. Unclear or hidden stacks always need a check.</p>
         {imageUrl && photo.detections.length === 0 && <img className="photo-preview" src={imageUrl} alt="Selected chip stacks" />}
       </div>
@@ -253,8 +263,8 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
             <StackOverlay stacks={photo.detections} width={photo.photo?.width ?? 1} height={photo.photo?.height ?? 1} onFocus={focusLine} />
           </div>
           <div className="photo-mode" role="radiogroup" aria-label="Denomination assignment">
-            <button type="button" role="radio" aria-checked={photo.mode === 'stack'} data-testid="photo-mode-stack" onClick={() => dispatch({ type: 'mode', mode: 'stack' })}>By stack</button>
-            <button type="button" role="radio" aria-checked={photo.mode === 'color'} data-testid="photo-mode-color" onClick={() => dispatch({ type: 'mode', mode: 'color' })}>By color</button>
+            <button type="button" role="radio" aria-checked={photo.mode === 'stack'} data-testid="photo-mode-stack" onClick={() => { setDenomText({}); dispatch({ type: 'mode', mode: 'stack' }); }}>By stack</button>
+            <button type="button" role="radio" aria-checked={photo.mode === 'color'} data-testid="photo-mode-color" onClick={() => { setDenomText({}); dispatch({ type: 'mode', mode: 'color' }); }}>By color</button>
           </div>
           <p className="hint">{photo.mode === 'stack' ? 'Each stack keeps its own chip value.' : 'Changing one stack sets the same value for every stack of its color.'}</p>
           <ul className="chip-lines" aria-label="Detected chip stacks">
