@@ -120,12 +120,15 @@ test.describe('Photo cash out', () => {
     await expect(page.getByTestId('stack-badge-1')).toBeVisible();
     await expect(page.getByTestId('photo-line-1')).toBeVisible();
     await expect(page.getByTestId('photo-line-2')).toBeVisible();
-    const annotations = await page.getByTestId('stack-badge-1').evaluate(element => {
-      const rect = element.querySelector('rect')!.getBoundingClientRect();
+    const annotations = await page.locator('.stack-boxes rect').first().evaluate(element => {
+      const rect = element.getBoundingClientRect();
       return { width: rect.width, height: rect.height };
     });
     expect(annotations.width).toBeGreaterThan(4);
     expect(annotations.height).toBeGreaterThan(4);
+    const badge = await page.getByTestId('stack-badge-1').boundingBox();
+    expect(badge!.width).toBeGreaterThanOrEqual(44);
+    expect(badge!.height).toBeGreaterThanOrEqual(44);
     const badges = await page.locator('[data-testid^="stack-badge-"]').count();
     const lines = await page.locator('.chip-line').count();
     expect(badges).toBeGreaterThan(0);
@@ -309,19 +312,20 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-cashout-open').click();
     await attachUncertainStackPhoto(page);
     await expect(page.locator('.chip-line')).toHaveCount(3);
-    await expect(page.getByTestId('photo-unverified-count')).toContainText('2 flagged stacks');
+    await expect(page.getByTestId('photo-unverified-count')).toContainText('3 stacks need');
     await expect(page.getByTestId('photo-review')).toBeDisabled();
     await expect(page.getByTestId('photo-line-verification-1')).toBeVisible();
     await expect(page.getByTestId('photo-line-verification-3')).toBeVisible();
-    await expect(page.getByTestId('photo-line-source-2')).toHaveText('Photo count');
+    await expect(page.getByTestId('photo-line-source-2')).toHaveText('Photo estimate');
     await page.getByTestId('photo-mode-color').click();
-    await expect(page.getByTestId('photo-unverified-count')).toContainText('2 flagged stacks');
+    await expect(page.getByTestId('photo-unverified-count')).toContainText('3 stacks need');
     await expect(page.getByTestId('photo-line-verification-1')).toBeVisible();
     await page.getByTestId('photo-mode-stack').click();
     await page.getByTestId('photo-line-remove-1').click();
     await expect(page.locator('.chip-line')).toHaveCount(2);
-    await expect(page.getByTestId('photo-unverified-count')).toContainText('1 flagged stack');
+    await expect(page.getByTestId('photo-unverified-count')).toContainText('2 stacks need');
     await page.getByTestId('photo-line-1').getByRole('button', { name: '$5.00', exact: true }).click();
+    await page.getByTestId('photo-line-confirm-count-1').click();
     await page.getByTestId('photo-line-confirm-count-2').click();
     await expect(page.getByTestId('photo-line-confirm-count-2')).toHaveText('Count verified');
     await page.getByTestId('photo-line-2').getByRole('button', { name: '$25.00', exact: true }).click();
@@ -334,8 +338,7 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-completeness').check();
     await page.getByTestId('photo-review').click();
     await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
-    await expect(page.locator('[data-testid^="confirm-source-"]').filter({ hasText: 'Photo count' })).toHaveCount(1);
-    await expect(page.locator('[data-testid^="confirm-source-"]').filter({ hasText: 'Verified' })).toHaveCount(1);
+    await expect(page.locator('[data-testid^="confirm-source-"]').filter({ hasText: 'Verified' })).toHaveCount(2);
     await expect(page.getByTestId('photo-confirm-step')).toContainText('flagged stack checked');
     await page.getByTestId('photo-back').click();
     await expect(page.getByTestId('photo-line-confirm-count-2')).toHaveText('Count verified');
@@ -412,6 +415,9 @@ test.describe('Photo cash out', () => {
     const completeCents = (redCount + greenCount) * 5;
     await expect(page.getByTestId('photo-total')).toContainText(`$${completeCents.toFixed(2)}`);
     await expect(page.getByTestId('photo-invalid-count')).toHaveCount(0);
+    await page.getByTestId('photo-line-confirm-count-1').click();
+    await page.getByTestId('photo-line-confirm-count-2').click();
+    await expect(page.getByTestId('photo-unverified-count')).toHaveCount(0);
     await expect(page.getByTestId('photo-review')).toBeDisabled();
     await page.getByTestId('photo-completeness').check();
     await expect(page.getByTestId('photo-review')).toBeEnabled();
@@ -520,5 +526,39 @@ test.describe('Photo cash out', () => {
     const cashOuts = (await current(page)).entries.filter(entry => entry.kind === 'cash_out');
     expect(cashOuts).toHaveLength(1);
     expect(cashOuts[0]!.amount_minor).toBe('875');
+  });
+
+  test('keeps badges, controls and contrast usable at narrow widths and in dark mode', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo responsive');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    for (const width of [320, 374, 393]) {
+      await page.setViewportSize({ width, height: 760 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `width=${width}`).toBe(true);
+      const badge = await page.getByTestId('stack-badge-1').boundingBox();
+      expect(badge!.width, `badge width=${width}`).toBeGreaterThanOrEqual(44);
+      expect(badge!.height, `badge height=${width}`).toBeGreaterThanOrEqual(44);
+      const chip = await page.getByTestId('photo-line-1').locator('.quick-amounts button').first().boundingBox();
+      expect(chip!.height, `quick chip height=${width}`).toBeGreaterThanOrEqual(44);
+      const denomination = await page.getByTestId('photo-line-denomination-1').boundingBox();
+      expect(denomination!.height, `denomination height=${width}`).toBeGreaterThanOrEqual(44);
+    }
+    await page.emulateMedia({ colorScheme: 'dark' });
+    const contrast = await page.getByTestId('stack-badge-1').evaluate(element => {
+      const parse = (value: string) => (value.match(/\d+/g) ?? []).slice(0, 3).map(Number);
+      const luminance = (value: string) => {
+        const [r = 0, g = 0, b = 0] = parse(value).map(channel => {
+          const unit = channel / 255;
+          return unit <= 0.03928 ? unit / 12.92 : ((unit + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const style = getComputedStyle(element);
+      const foreground = luminance(style.color);
+      const background = luminance(style.backgroundColor);
+      return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+    });
+    expect(contrast).toBeGreaterThanOrEqual(4.5);
   });
 });

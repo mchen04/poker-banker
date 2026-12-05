@@ -240,7 +240,7 @@ export function linesFromDetections(detections: readonly DetectedStack[], curren
       confidence: stack.confidence,
       flags: [...stack.flags],
       needsVerification: uncertain,
-      countConfirmed: !uncertain,
+      countConfirmed: false,
       denominationConfirmed: false,
       source: 'detected' as PhotoLineSource,
     };
@@ -248,10 +248,10 @@ export function linesFromDetections(detections: readonly DetectedStack[], curren
 }
 
 export function lineNeedsAction(line: PhotoCashoutLine): boolean {
-  return line.needsVerification && (!line.countConfirmed || !line.denominationConfirmed);
+  return !line.countConfirmed || !line.denominationConfirmed;
 }
 
-export function needsVerificationCount(lines: readonly PhotoCashoutLine[]): number {
+export function unconfirmedCount(lines: readonly PhotoCashoutLine[]): number {
   return lines.filter(lineNeedsAction).length;
 }
 
@@ -263,11 +263,11 @@ export function confirmableTotalText(lines: readonly PhotoCashoutLine[]): string
   return cashoutTotalText(confirmableLines(lines));
 }
 
-export function lineProvenance(line: PhotoCashoutLine): 'Photo guess' | 'Photo count' | 'Verified' | 'Edited' | 'Added by hand' {
+export function lineProvenance(line: PhotoCashoutLine): 'Photo estimate' | 'Verified' | 'Edited' | 'Added by hand' {
   if (line.source === 'manual') return 'Added by hand';
   if (line.source === 'verified') return 'Verified';
   if (line.source === 'edited') return 'Edited';
-  return line.needsVerification ? 'Photo guess' : 'Photo count';
+  return 'Photo estimate';
 }
 
 export function detectedState(state: PhotoCashoutState, detections: readonly DetectedStack[], currency: string, photo: { width: number; height: number }): PhotoCashoutState {
@@ -436,8 +436,8 @@ export function photoCashoutReducer(state: PhotoCashoutState, action: PhotoCasho
       if (invalidCount) return { ...state, lines, error: `${invalidCount === 1 ? 'A stack needs' : `${invalidCount} stacks need`} a whole number of chips from 1 to ${MAX_STACK_COUNT}. Fix the count or remove the stack before review` };
       const invalid = invalidValueCount(lines);
       if (invalid) return { ...state, lines, error: `${invalid === 1 ? 'A stack needs' : `${invalid} stacks need`} a chip value above zero. Enter a value or remove the stack before review` };
-      const pending = needsVerificationCount(lines);
-      if (pending) return { ...state, lines, error: `${pending === 1 ? 'A flagged stack needs' : `${pending} flagged stacks need`} a confirmed count and value, or removal, before review` };
+      const pending = unconfirmedCount(lines);
+      if (pending) return { ...state, lines, error: `${pending === 1 ? 'A stack needs' : `${pending} stacks need`} an explicit count and value confirmation, or removal, before review` };
       if (!state.completenessConfirmed) return { ...state, lines, error: 'Confirm that every chip stack is accounted for, including hidden ones, before review' };
       if (hugeTotal(lines)) return { ...state, lines, error: 'The cash-out total is too large' };
       return { ...state, phase: 'confirm', lines, error: null };
@@ -448,7 +448,7 @@ export function photoCashoutReducer(state: PhotoCashoutState, action: PhotoCasho
       const invalidCount = invalidCountCount(state.lines);
       if (invalidCount) return { ...state, error: `Enter a whole number of chips from 1 to ${MAX_STACK_COUNT} for every stack, or remove the stack` };
       if (invalidValueCount(state.lines)) return { ...state, error: 'Enter a chip value above zero for every stack, or remove the stack' };
-      if (needsVerificationCount(state.lines)) return { ...state, error: 'Confirm the count and value of every flagged stack, or remove it' };
+      if (unconfirmedCount(state.lines)) return { ...state, error: 'Confirm the count and value of every stack, or remove it' };
       if (!state.completenessConfirmed) return { ...state, error: 'Confirm that every chip stack is accounted for before confirming' };
       return { ...state, frozen: true, phase: 'confirm', error: null };
     }
@@ -469,7 +469,7 @@ export function planCashout(state: PhotoCashoutState, session: SessionState): Ca
   if (!state.lines.length) return { ok: false, error: 'Add at least one stack before confirming' };
   if (invalidCountCount(state.lines)) return { ok: false, error: `Enter a whole number of chips from 1 to ${MAX_STACK_COUNT} for every stack, or remove the stack` };
   if (invalidValueCount(state.lines)) return { ok: false, error: 'Enter a chip value above zero for every stack, or remove the stack' };
-  if (needsVerificationCount(state.lines)) return { ok: false, error: 'Confirm the count and value of every flagged stack, or remove it' };
+  if (unconfirmedCount(state.lines)) return { ok: false, error: 'Confirm the count and value of every stack, or remove it' };
   if (!state.completenessConfirmed) return { ok: false, error: 'Confirm that every chip stack is accounted for before confirming' };
   let total: bigint;
   try {

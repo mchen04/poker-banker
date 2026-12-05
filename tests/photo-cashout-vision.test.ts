@@ -77,17 +77,24 @@ function analyzePhoto(name: string, options?: AnalyzeOptions) {
   return { image, stacks: analyzeChipPixels(image.rgba, image.width, image.height, options) };
 }
 
+function resizePhoto(name: string, size: number) {
+  const target = join(work, `${name.replace(/\W/g, '_')}-${size}.png`);
+  const result = spawnSync('sips', ['-Z', String(size), '-s', 'format', 'png', join(PHOTO_DIR, name), '--out', target], { encoding: 'utf8' });
+  if (result.status !== 0) throw new Error(`Could not resize ${name}: ${result.stderr || result.stdout}`);
+  return decodePng(readFileSync(target));
+}
+
 function findStack(stacks: DetectedStack[], color: ColorFamily) {
   return stacks.find(stack => stack.colorFamily === color);
 }
 
-function syntheticStack(color: 'red' | 'white', chips: number, width = 260, chipHeight = 12) {
+function syntheticStack(color: 'red' | 'white', chips: number, width = 260, chipHeight = 12, bodyWidth = 120) {
   const height = 60 + chips * chipHeight + 30;
   const rgba = new Uint8ClampedArray(width * height * 4);
   for (let i = 0; i < width * height; i++) {
     rgba[i * 4] = 24; rgba[i * 4 + 1] = 32; rgba[i * 4 + 2] = 28; rgba[i * 4 + 3] = 255;
   }
-  const left = 70, right = 190, top = 50;
+  const left = Math.round((width - bodyWidth) / 2), right = left + bodyWidth, top = 50;
   const body: [number, number, number] = color === 'red' ? [196, 46, 58] : [228, 226, 220];
   const dot: [number, number, number] = color === 'red' ? [246, 244, 236] : [66, 74, 110];
   for (let chip = 0; chip < chips; chip++) {
@@ -229,6 +236,19 @@ describe('vision on real chip photographs', () => {
     }
   });
 
+  it.runIf(photos)('reports the known side-view counts at native, 800, 1000 and 1400 pixels', () => {
+    const cases: [string, number | null][] = [['native', null], ['800', 800], ['1000', 1000], ['1400', 1400]];
+    for (const [label, size] of cases) {
+      const image = size ? resizePhoto('side_view.jpg', size) : loadPhoto('side_view.jpg');
+      const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+      expect(stacks, label).toHaveLength(3);
+      expect(findStack(stacks, 'green')?.rawCount, label).toBe(4);
+      expect(findStack(stacks, 'red')?.rawCount, label).toBe(15);
+      expect(findStack(stacks, 'white')?.rawCount, label).toBe(20);
+      for (const stack of stacks) expect(stack.confidence, label).not.toBe('low');
+    }
+  });
+
   it.runIf(photos)('detects no stacks on a bare table', () => {
     const { stacks } = analyzePhoto('no_chips_table.png');
     expect(stacks).toEqual([]);
@@ -244,6 +264,26 @@ describe('vision on real chip photographs', () => {
 });
 
 describe('vision on synthetic stacks', () => {
+  it('counts clean stacks from 3 through 70 chips exactly', () => {
+    for (const chips of [3, 6, 10, 20, 45, 70]) {
+      const image = syntheticStack('red', chips);
+      const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+      expect(stacks, `chips=${chips}`).toHaveLength(1);
+      expect(stacks[0]!.rawCount, `chips=${chips}`).toBe(chips);
+      expect(stacks[0]!.confidence, `chips=${chips}`).toBe('high');
+    }
+  });
+
+  it('counts wide thin stacks through 70 chips exactly', () => {
+    const cases: [number, number, number][] = [[160, 12, 10], [160, 8, 20], [120, 6, 45], [200, 6, 70]];
+    for (const [bodyWidth, chipHeight, chips] of cases) {
+      const image = syntheticStack('red', chips, bodyWidth + 140, chipHeight, bodyWidth);
+      const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+      expect(stacks, `body=${bodyWidth} height=${chipHeight} chips=${chips}`).toHaveLength(1);
+      expect(stacks[0]!.rawCount, `body=${bodyWidth} height=${chipHeight} chips=${chips}`).toBe(chips);
+    }
+  });
+
   it('counts a red stack with visible dot rows', () => {
     const image = syntheticStack('red', 9);
     const stacks = analyzeChipPixels(image.rgba, image.width, image.height);

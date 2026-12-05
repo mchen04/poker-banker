@@ -86,6 +86,9 @@ export default async function (context: RecipeContext) {
   await page.getByTestId('photo-line-count-1').fill('4');
   await expect(page.getByTestId('photo-line-count-error-1')).toHaveCount(0);
   await expect(page.getByTestId('photo-total')).toContainText('$195.00');
+  await page.getByTestId('photo-line-confirm-count-2').click();
+  await page.getByTestId('photo-line-confirm-count-3').click();
+  await expect(page.getByTestId('photo-unverified-count')).toHaveCount(0);
   await expect(page.getByTestId('photo-review')).toBeDisabled();
   await page.getByTestId('photo-completeness').check();
   await expect(page.getByTestId('photo-review')).toBeEnabled();

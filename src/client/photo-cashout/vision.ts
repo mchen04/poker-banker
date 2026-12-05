@@ -256,6 +256,14 @@ function autocorrelationPitch(signal: Float32Array, from: number, to: number, mi
     if (value > best) { best = value; bestLag = lag; }
   }
   if (bestLag === 0 || best <= 0) return { pitch: 0, strength: 0 };
+  for (let lag = minLag; lag < bestLag; lag++) {
+    const value = correlations[lag] ?? 0;
+    if (value < Math.max(0.45, best * 0.72)) continue;
+    if (value < (correlations[lag - 1] ?? -1) || value < (correlations[lag + 1] ?? -1)) continue;
+    bestLag = lag;
+    best = value;
+    break;
+  }
   const before = correlations[bestLag - 1] ?? best;
   const after = correlations[bestLag + 1] ?? best;
   const denominator = before - 2 * best + after;
@@ -457,8 +465,8 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (stackHeight > workHeight * 0.92) continue;
     if (run.forceLow && stackHeight > workHeight * 0.72) continue;
     const aspect = stackHeight / stackWidth;
-    if (aspect < 0.45) continue;
-    if (aspect > 6) continue;
+    if (aspect < 0.15) continue;
+    if (aspect > 6 && stackWidth < workWidth * 0.09) continue;
 
     const bandLeft = run.x0 + Math.round(stackWidth * 0.24);
     const bandRight = run.x1 - Math.round(stackWidth * 0.24);
@@ -490,21 +498,37 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
       dotProfile[y] = dots / bandWidth;
     }
     const signal = smoothProfile(dotProfile, 1);
-    const minPitch = Math.max(2, Math.round(stackWidth * 0.06));
-    const maxPitch = Math.max(minPitch + 2, Math.round(stackWidth * 0.15));
+    const thinStack = stackHeight >= stackWidth * 0.5;
+    const minPitch = thinStack ? Math.max(4, Math.min(Math.round(stackWidth * 0.06), Math.round(stackHeight / 96))) : Math.max(2, Math.round(stackWidth * 0.06));
+    const maxPitch = thinStack ? Math.max(minPitch + 2, Math.round(Math.min(stackWidth * 0.2, stackHeight * 0.5))) : Math.max(minPitch + 2, Math.round(stackWidth * 0.15));
+    const nearEdge = run.x0 <= Math.max(2, Math.round(workWidth * 0.02)) || run.x1 >= workWidth - Math.max(2, Math.round(workWidth * 0.02));
     const estimate = autocorrelationPitch(signal, top, bottom, minPitch, maxPitch);
     const weak = !estimate.pitch || estimate.strength < 0.12;
-    if (weak && !run.forceLow) continue;
+    if (weak && !run.forceLow && !nearEdge) continue;
     const pitch = weak ? Math.max(4, Math.round(stackWidth * 0.09)) : estimate.pitch;
     const strength = weak ? 0 : estimate.strength;
     const minPeakDistance = Math.max(2, Math.round(pitch * 0.5));
     let peakRows = peaksOf(signal, top, bottom, minPeakDistance, Math.max(0.05, 0.12));
     const edgeTolerance = Math.max(1, pitch * 0.15);
     peakRows = peakRows.filter(y => y >= top + pitch * 0.45 && (y <= bottom - minPeakDistance || y >= bottom - edgeTolerance));
-    const fromPitch = Math.max(1, Math.round((stackHeight - pitch * 0.5) / pitch));
+    if (run.family === 'white') {
+      const seamProfile = new Float32Array(workHeight);
+      for (let y = top; y <= bottom; y++) {
+        const row: number[] = [];
+        for (let x = bandLeft; x <= bandRight; x++) row.push(lum[y * workWidth + x]!);
+        row.sort((a, b) => a - b);
+        const median = row[Math.floor(row.length / 2)]!;
+        let dark = 0;
+        for (let x = bandLeft; x <= bandRight; x++) if (lum[y * workWidth + x]! < median - Math.max(3, (maxLum - minLum) * 0.12)) dark++;
+        seamProfile[y] = dark / bandWidth;
+      }
+      const seamRows = peaksOf(smoothProfile(seamProfile, 1), top, bottom, minPeakDistance, 0.05);
+      if (seamRows.length >= 2) peakRows = seamRows;
+    }
+    const fromPitch = Math.max(1, Math.round(stackHeight / pitch));
     const fromPeaks = peakRows.length;
     const repeatedSeams = fromPeaks >= 2;
-    const count = Math.max(1, Math.min(60, weak ? fromPitch : repeatedSeams ? fromPeaks : fromPitch));
+    const count = Math.max(1, Math.min(999, weak ? fromPitch : repeatedSeams ? fromPeaks : fromPitch));
     const disagreement = repeatedSeams ? Math.abs(fromPeaks - fromPitch) : Math.abs(fromPitch - Math.max(1, fromPeaks));
 
     const votes = familyVotes(mask, workWidth, innerLeft, innerRight, top, bottom);
@@ -524,7 +548,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (strength < 0.22 || maxLum - minLum < 24) flags.push('low_contrast');
     if (!repeatedSeams) flags.push('no_layers');
     if (disagreement > 2) flags.push('pitch_mismatch');
-    if (run.x0 <= 1 || run.x1 >= workWidth - 2 || top <= 1 || bottom >= workHeight - 2) flags.push('edge_cut');
+    if (nearEdge || top <= 1 || bottom >= workHeight - 2) flags.push('edge_cut');
 
     const centroids: number[] = [];
     const step = Math.max(1, Math.round(stackHeight / 24));
@@ -573,7 +597,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
 
     const edgeFragment = run.forceLow && flags.includes('edge_cut') && stackWidth < workWidth * 0.1;
     if (edgeFragment) continue;
-    const weakSupport = !repeatedSeams && (sparseFill || (run.forceLow && (stackWidth < workWidth * 0.08 || interior.fillShare < 0.7)) || (flags.includes('edge_cut') && !run.forceLow) || (strength < 0.2 && interior.fillShare < 0.65));
+    const weakSupport = !repeatedSeams && (sparseFill || (run.forceLow && (stackWidth < workWidth * 0.08 || interior.fillShare < 0.7)) || (strength < 0.2 && interior.fillShare < 0.65));
     if (weakSupport) continue;
 
     const inv = 1 / scaled.scale;
