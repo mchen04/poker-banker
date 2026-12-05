@@ -84,7 +84,7 @@ function loadElement(url: string, draw: (width: number, height: number, image: H
 function StackOverlay({ stacks, width, height, active, onFocus }: { stacks: DetectedStack[]; width: number; height: number; active: Set<string>; onFocus: (stackId: string) => void }) {
   return <div className="stack-overlay" role="group" aria-label={`${stacks.length} detected chip stacks`}>
     <svg className="stack-boxes" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-hidden="true">
-      {stacks.map(stack => <rect key={stack.id} className={`stack-box${active.has(stack.id) ? '' : ' is-removed'}`} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />)}
+      {stacks.map(stack => <rect key={stack.id} className={`stack-box${stack.confidence === 'high' ? '' : ' is-uncertain'}${active.has(stack.id) ? '' : ' is-removed'}`} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />)}
     </svg>
     {stacks.map((stack, index) => {
       const uncertain = stack.confidence !== 'high';
@@ -245,6 +245,15 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   const invalidCount = invalidValueCount(photo.lines);
   const readyToReview = draft.ready && unverifiedCount === 0 && countIssues === 0 && invalidCount === 0 && photo.completenessConfirmed;
   const error = photo.error || localError;
+  const blocker = countIssues > 0
+    ? { testId: 'photo-count-error', text: `${countIssues === 1 ? '1 stack needs' : `${countIssues} stacks need`} a whole-number count from 1 to ${MAX_STACK_COUNT}.` }
+    : invalidCount > 0
+      ? { testId: 'photo-invalid-count', text: `${invalidCount === 1 ? '1 stack needs' : `${invalidCount} stacks need`} a chip value above zero.` }
+      : unverifiedCount > 0
+        ? { testId: 'photo-unverified-count', text: `${unverifiedCount === 1 ? '1 stack needs' : `${unverifiedCount} stacks need`} an explicit count and value confirmation.${confirmedTotalText !== totalText ? ` Verified total ${confirmedTotalText}.` : ''}` }
+        : !photo.completenessConfirmed
+          ? { testId: 'photo-completeness-hint', text: 'Confirm that every stack is accounted for.' }
+          : null;
   const captureLabel = reading ? 'Reading photo…' : 'Take photo';
   const captureInput = <input data-testid="photo-input-camera" className="sr-only" type="file" accept="image/*" capture="environment" aria-label="Take photo of the chip stacks" disabled={!draft.ready || reading} onChange={event => { void choose(event); }} />;
   const uploadInput = <input data-testid="photo-input-upload" className="sr-only" type="file" accept="image/*" aria-label="Attach an existing chip stack photo" disabled={!draft.ready || reading} onChange={event => { void choose(event); }} />;
@@ -274,8 +283,8 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
       <form className="photo-form money-form" noValidate onSubmit={event => { event.preventDefault(); dispatch({ type: 'review' }); }}>
         <div className="photo-fields money-fields">
           <p className="money-player" data-testid="photo-player">{player.display_name}</p>
-          <div className="photo-stage" style={{ aspectRatio: `${photo.photo?.width ?? 1} / ${photo.photo?.height ?? 1}` }}>
-            <img className="photo-frame" src={imageUrl} alt="Chip stacks with numbered detections" />
+          <div className="photo-stage" style={{ aspectRatio: `${photo.photo?.width ?? 1} / ${photo.photo?.height ?? 1}`, width: `min(100%, calc(min(32vh, 240px) * ${(photo.photo?.width ?? 1) / (photo.photo?.height ?? 1)}))` }}>
+            <img className="photo-frame" src={imageUrl} alt="Chip stacks with numbered detections" decoding="sync" />
             <StackOverlay stacks={photo.detections} width={photo.photo?.width ?? 1} height={photo.photo?.height ?? 1} active={activeStackIds} onFocus={focusLine} />
           </div>
           <div className="photo-mode segmented" role="radiogroup" aria-label="Denomination assignment">
@@ -297,11 +306,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
         </div>
         <footer className="photo-actions-footer money-actions">
           <p className="photo-running-total" data-testid="photo-total">{readyToReview ? 'Confirmed total' : 'Photo estimate'} <strong>{totalText}</strong></p>
-          {countIssues > 0 && <p className="photo-unverified warning" role="status" data-testid="photo-count-error">{countIssues === 1 ? '1 stack needs' : `${countIssues} stacks need`} a whole number of chips from 1 to {MAX_STACK_COUNT}. Fix the count or remove the stack.</p>}
-          {invalidCount > 0 && <p className="photo-unverified warning" role="status" data-testid="photo-invalid-count">{invalidCount === 1 ? '1 stack needs' : `${invalidCount} stacks need`} a chip value above zero. Enter a value or remove the stack.</p>}
-          {unverifiedCount > 0 && <p className="photo-unverified warning" role="status" data-testid="photo-unverified-count">{unverifiedCount === 1 ? '1 stack needs an explicit count and value confirmation and is not in the verified total.' : `${unverifiedCount} stacks need an explicit count and value confirmation and are not in the verified total.`} Confirm count and value, or remove.</p>}
-          {unverifiedCount > 0 && confirmedTotalText !== totalText && <p className="hint" data-testid="photo-verified-total">Verified total {confirmedTotalText}</p>}
-          {!photo.completenessConfirmed && <p className="hint" data-testid="photo-completeness-hint">Confirm that every stack is accounted for before reviewing.</p>}
+          {blocker && <p className="photo-blocker warning" role="status" title={blocker.text} data-testid={blocker.testId}>{blocker.text}</p>}
           <button className="primary wide" data-testid="photo-review" disabled={!readyToReview}>Review cash-out</button>
         </footer>
       </form>

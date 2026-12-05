@@ -61,7 +61,7 @@ export default async function (context: RecipeContext) {
   if (existsSync(hardPhoto)) {
     await page.getByTestId('photo-input-upload').setInputFiles(hardPhoto);
     await expect(page.getByTestId('photo-uncertain')).toBeVisible();
-    await expect(page.getByTestId('photo-unverified-count')).toBeVisible();
+    await expect(page.getByTestId('photo-invalid-count')).toBeVisible();
     await expect(page.getByTestId('photo-review')).toBeDisabled();
     await expect(page.getByTestId('photo-line-verification-1')).toBeVisible();
     await step('photo-hard-uncertain-flagged');
@@ -105,7 +105,7 @@ export default async function (context: RecipeContext) {
   await step('photo-confirm-review');
 
   await page.getByTestId('photo-confirm').click();
-  await expect(page.getByTestId('saved-confirmation')).toBeVisible();
+  await expect(page.getByTestId('saved-confirmation')).toContainText(/Saved cash-out/i);
   const afterConfirm = await checkState();
   const aliceCashouts = afterConfirm.entries.filter(entry => entry.player_id === alice.id && entry.kind === 'cash_out' && !entry.voids_entry_id);
   const bobCashouts = afterConfirm.entries.filter(entry => entry.player_id === bob.id && entry.kind === 'cash_out');
