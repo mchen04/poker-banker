@@ -14,7 +14,8 @@ export type StackFlag =
   | 'top_down'
   | 'unseparated'
   | 'dark_stripes'
-  | 'sparse_fill';
+  | 'sparse_fill'
+  | 'no_layers';
 export type StackBox = { x: number; y: number; width: number; height: number };
 export type DetectedStack = {
   id: string;

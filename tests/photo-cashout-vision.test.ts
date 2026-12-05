@@ -153,6 +153,27 @@ function syntheticDarkStack(chips: number, width = 260, chipHeight = 12) {
   return { rgba, width, height, chips, top, chipHeight };
 }
 
+function syntheticSmoothBlob(width = 300, height = 300) {
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  const left = 90, right = 210, top = 60, bottom = 230;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const offset = (y * width + x) * 4;
+      const inside = x >= left && x <= right && y >= top && y <= bottom;
+      if (!inside) { rgba[offset] = 175; rgba[offset + 1] = 168; rgba[offset + 2] = 158; rgba[offset + 3] = 255; continue; }
+      const t = (y - top) / (bottom - top);
+      let r = 210 - 60 * t, g = 90 - 35 * t, b = 70 - 25 * t;
+      if (y >= 132 && y <= 158) { r = r * 0.15 + 236 * 0.85; g = g * 0.15 + 214 * 0.85; b = b * 0.15 + 202 * 0.85; }
+      const soft = 6 * Math.sin((x - left) / (right - left) * Math.PI);
+      rgba[offset] = Math.max(0, Math.min(255, r - soft));
+      rgba[offset + 1] = Math.max(0, Math.min(255, g - soft));
+      rgba[offset + 2] = Math.max(0, Math.min(255, b - soft));
+      rgba[offset + 3] = 255;
+    }
+  }
+  return { rgba, width, height };
+}
+
 describe('vision on real chip photographs', () => {
   it.runIf(photos)('counts the clear foreground stacks in a side view without editing', () => {
     const { image, stacks } = analyzePhoto('side_view.jpg');
@@ -244,5 +265,13 @@ describe('vision on synthetic stacks', () => {
       expect(stack.confidence).not.toBe('high');
       expect(stack.flags).toContain('dark_stripes');
     }
+  });
+
+  it('rejects or flags a smooth non-chip vertical gradient without repeated layer seams', () => {
+    const image = syntheticSmoothBlob();
+    const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+    expect(stacks.some(stack => stack.confidence === 'high')).toBe(false);
+    const overBlob = stacks.filter(stack => stack.bbox.x < 220 && stack.bbox.x + stack.bbox.width > 80);
+    for (const stack of overBlob) expect(stack.flags).toContain('no_layers');
   });
 });

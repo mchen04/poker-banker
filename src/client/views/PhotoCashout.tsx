@@ -32,6 +32,7 @@ const FLAG_LABELS: Record<string, string> = {
   unseparated: 'touching another stack',
   dark_stripes: 'dark body with light stripes',
   sparse_fill: 'fills only part of its outline',
+  no_layers: 'no repeated chip layers',
 };
 
 function readFile(file: File): Promise<{ data: ImageData; width: number; height: number; url: string }> {

@@ -483,8 +483,9 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     peakRows = peakRows.filter(y => y >= top + pitch * 0.45 && (y <= bottom - minPeakDistance || y >= bottom - edgeTolerance));
     const fromPitch = Math.max(1, Math.round((stackHeight - pitch * 0.5) / pitch));
     const fromPeaks = peakRows.length;
-    const count = Math.max(1, Math.min(60, weak ? fromPitch : fromPeaks >= 2 ? fromPeaks : fromPitch));
-    const disagreement = fromPeaks >= 2 ? Math.abs(fromPeaks - fromPitch) : 0;
+    const repeatedSeams = fromPeaks >= 2;
+    const count = Math.max(1, Math.min(60, weak ? fromPitch : repeatedSeams ? fromPeaks : fromPitch));
+    const disagreement = repeatedSeams ? Math.abs(fromPeaks - fromPitch) : Math.abs(fromPitch - Math.max(1, fromPeaks));
 
     const votes = familyVotes(mask, workWidth, innerLeft, innerRight, top, bottom);
     const signature = colorSignature(pixels, mask, workWidth, innerLeft, innerRight, top, bottom);
@@ -501,6 +502,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (darkStripes) flags.push('dark_stripes');
     if (sparseFill) flags.push('sparse_fill');
     if (strength < 0.22 || maxLum - minLum < 24) flags.push('low_contrast');
+    if (!repeatedSeams) flags.push('no_layers');
     if (disagreement > 2) flags.push('pitch_mismatch');
     if (run.x0 <= 1 || run.x1 >= workWidth - 2 || top <= 1 || bottom >= workHeight - 2) flags.push('edge_cut');
 
@@ -544,6 +546,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (mixed && (disagreement > 2 || flags.includes('low_contrast') || flags.includes('tilted'))) confidence = 'low';
     if (flags.includes('top_down') || (flags.includes('reflection') && mixed)) confidence = 'low';
     if (flags.includes('reflection') || flags.includes('edge_cut') || flags.includes('unseparated') || sparseFill) confidence = confidence === 'high' ? 'medium' : confidence;
+    if (!repeatedSeams) confidence = 'low';
     if (darkStripes) confidence = 'low';
     if (strength < 0.16) confidence = 'low';
     if (run.forceLow) { confidence = 'low'; flags.push('top_down', 'mixed_colors', 'occluded'); }
