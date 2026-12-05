@@ -166,11 +166,13 @@ self.addEventListener('install', event => {
         state.manifests[RELEASE] ||= PRECACHE;
       });
       const cache = await caches.open(CACHE);
-      for (const path of PRECACHE) {
+      const results = await Promise.allSettled(PRECACHE.map(async path => {
         const response = await fetch(new Request(path, { cache: 'reload', credentials: 'omit' }));
         if (!cacheable(response)) throw new Error(`Cannot precache ${path}`);
         await cache.put(path, response);
-      }
+      }));
+      const failed = results.find(result => result.status === 'rejected');
+      if (failed) throw failed.reason;
       await pruneCaches(true);
     } catch (error) {
       try {

@@ -72,6 +72,10 @@ export function createApp(pool: Database, config: Config = {}) {
     const token = c.req.param('token');
     if (!/^[A-Za-z0-9_-]{22}$/.test(token)) notFound();
     const query = v.sinceQuery.parse(c.req.query());
+    if (query.since) {
+      const check = await pool.query<{ revision: string }>('SELECT revision::text FROM game_sessions WHERE share_token = $1 AND deleted_at IS NULL', [token]);
+      if (check.rows[0]?.revision === query.since) return c.body(null, 304);
+    }
     const result = await readSnapshot(pool, async db => {
       const found = await db.query<{ id: string; banker_id: string; revision: string }>('SELECT id,banker_id,revision::text FROM game_sessions WHERE share_token = $1 AND deleted_at IS NULL', [token]);
       const session = found.rows[0] ?? notFound();
@@ -138,9 +142,14 @@ export function createApp(pool: Database, config: Config = {}) {
   app.get('/api/sessions/:id', async c => {
     const id = v.id.parse(c.req.param('id'));
     const query = v.sinceQuery.parse(c.req.query());
+    const banker = c.get('banker').id;
+    if (query.since) {
+      const check = await pool.query<{ revision: string }>('SELECT revision::text FROM game_sessions WHERE id = $1 AND banker_id = $2 AND deleted_at IS NULL', [id, banker]);
+      if (check.rows[0]?.revision === query.since) return c.body(null, 304);
+    }
     const result = await readSnapshot(pool, async db => {
-      const row = await sessionRow(db, c.get('banker').id, id);
-      return row.revision === query.since ? null : loadSession(db, c.get('banker').id, id);
+      const row = await sessionRow(db, banker, id);
+      return row.revision === query.since ? null : loadSession(db, banker, id, false, row);
     });
     return result ? c.json(result) : c.body(null, 304);
   });

@@ -5,7 +5,7 @@ import { conflict, notFound } from './errors.js';
 import { effectiveEntries } from '../domain/timing.js';
 import { deriveSession, type LedgerEntry, type PaymentMethod, type RemovedPlayer, type SessionEvent, type SessionSettings } from '../domain/session.js';
 
-type SessionRow = SessionSettings & { banker_id: string; revision: string };
+type SessionRow = SessionSettings & { banker_id: string; revision: string; server_now?: string };
 type Queryable = Pick<Transaction, 'query'>;
 
 const isoTime = (column: string) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
@@ -20,7 +20,7 @@ export async function serverTime(db: Queryable): Promise<string> {
 
 export async function sessionRow(db: Queryable, banker: string, session: string, lock = false, includeDeleted = false): Promise<SessionRow> {
   const result = await db.query<SessionRow>(
-    `SELECT ${sessionColumns} FROM game_sessions s WHERE s.id = $1 AND s.banker_id = $2${includeDeleted ? '' : ' AND s.deleted_at IS NULL'}${lock ? ' FOR UPDATE' : ''}`, [session, banker]);
+    `SELECT ${sessionColumns}, ${isoTime('clock_timestamp()')} AS server_now FROM game_sessions s WHERE s.id = $1 AND s.banker_id = $2${includeDeleted ? '' : ' AND s.deleted_at IS NULL'}${lock ? ' FOR UPDATE' : ''}`, [session, banker]);
   return result.rows[0] ?? notFound();
 }
 
@@ -30,22 +30,26 @@ export async function lockPlayers(db: Queryable, banker: string, players: string
   }
 }
 
-export async function loadSession(db: Queryable, banker: string, session: string, includeDeleted = false) {
-  const row = await sessionRow(db, banker, session, false, includeDeleted);
-  const players = await db.query<{ id: string; display_name: string }>(
-    `SELECT p.id, p.display_name FROM session_players sp JOIN players p ON p.id = sp.player_id AND p.banker_id = sp.banker_id
-     WHERE sp.session_id = $1 AND sp.banker_id = $2 AND sp.removed_at IS NULL ORDER BY sp.added_at, p.id`, [session, banker]);
-  const removed = await db.query<RemovedPlayer>(
+export async function loadSession(db: Queryable, banker: string, session: string, includeDeleted = false, prefetched?: SessionRow) {
+  const row = prefetched ?? await sessionRow(db, banker, session, false, includeDeleted);
+  const allPlayers = await db.query<{ id: string; display_name: string; removed_at: string | null }>(
     `SELECT p.id, p.display_name, ${isoTime('sp.removed_at')} AS removed_at FROM session_players sp JOIN players p ON p.id = sp.player_id AND p.banker_id = sp.banker_id
-     WHERE sp.session_id = $1 AND sp.banker_id = $2 AND sp.removed_at IS NOT NULL ORDER BY sp.removed_at, p.id`, [session, banker]);
+     WHERE sp.session_id = $1 AND sp.banker_id = $2 ORDER BY (sp.removed_at IS NOT NULL), CASE WHEN sp.removed_at IS NULL THEN sp.added_at ELSE sp.removed_at END, p.id`, [session, banker]);
   const entries = await db.query<LedgerEntry>(
     `SELECT id, player_id, kind, amount_minor::text, note, method, ${isoTime('occurred_at')} AS occurred_at, voids_entry_id, restores_entry_id, removal_id, created_at::text, revision::text
      FROM ledger_entries WHERE session_id = $1 AND banker_id = $2 ORDER BY ledger_entries.revision, created_at, id`, [session, banker]);
   const events = await db.query<SessionEvent>(
     `SELECT id, kind, detail, created_at::text, revision::text FROM session_events
      WHERE session_id = $1 AND banker_id = $2 ORDER BY session_events.revision DESC, id`, [session, banker]);
-  const { banker_id: _, revision, ...settings } = row;
-  return deriveSession(settings, revision, players.rows, entries.rows, events.rows, await serverTime(db), removed.rows);
+  const players: { id: string; display_name: string }[] = [];
+  const removed: RemovedPlayer[] = [];
+  for (let i = 0; i < allPlayers.rows.length; i++) {
+    const item = allPlayers.rows[i]!;
+    if (item.removed_at === null) players.push({ id: item.id, display_name: item.display_name });
+    else removed.push({ id: item.id, display_name: item.display_name, removed_at: item.removed_at });
+  }
+  const { banker_id: _, revision, server_now, ...settings } = row;
+  return deriveSession(settings, revision, players, entries.rows, events.rows, server_now ?? await serverTime(db), removed);
 }
 
 export async function readSnapshot<T>(pool: Database, action: (db: Transaction) => Promise<T>): Promise<T> {
