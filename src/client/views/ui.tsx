@@ -1,5 +1,42 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 
+type ObserverEntry = { lastWidth: number; callbacks: Set<() => void> };
+const observedRoots = new WeakMap<Element, ObserverEntry>();
+let sharedObserver: ResizeObserver | null | undefined;
+
+function observeRoot(root: Element, callback: () => void) {
+  if (sharedObserver === undefined) {
+    sharedObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(entries => {
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i]!;
+        const record = observedRoots.get(entry.target);
+        if (!record) continue;
+        const width = Math.round(entry.contentRect.width);
+        if (width === record.lastWidth) continue;
+        record.lastWidth = width;
+        for (const fn of record.callbacks) fn();
+      }
+    });
+  }
+  if (!sharedObserver) return () => {};
+  let record = observedRoots.get(root);
+  if (!record) {
+    record = { lastWidth: -1, callbacks: new Set() };
+    observedRoots.set(root, record);
+    sharedObserver.observe(root);
+  }
+  record.callbacks.add(callback);
+  return () => {
+    const current = observedRoots.get(root);
+    if (!current) return;
+    current.callbacks.delete(callback);
+    if (current.callbacks.size === 0) {
+      observedRoots.delete(root);
+      sharedObserver?.unobserve(root);
+    }
+  };
+}
+
 export function FitText({ text, className = '', as: Tag = 'span', testId, min = 11, refit }: { text: string; className?: string; as?: 'span' | 'strong' | 'b'; testId?: string; min?: number; refit?: boolean | string }) {
   const ref = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -19,10 +56,7 @@ export function FitText({ text, className = '', as: Tag = 'span', testId, min = 
     };
     fit();
     const root = element.closest('li, .player-card, .totals, dl, .report-summary, .sheet, .workspace') ?? element.parentElement;
-    let last = -1;
-    const observer = typeof ResizeObserver === 'undefined' || !root ? null : new ResizeObserver(entries => { const width = Math.round(entries[0]!.contentRect.width); if (width !== last) { last = width; fit(); } });
-    if (root) observer?.observe(root);
-    return () => observer?.disconnect();
+    return root ? observeRoot(root, fit) : undefined;
   }, [text, min, refit]);
   return <Tag ref={ref as never} className={`fit-text ${className}`} data-testid={testId}>{text}</Tag>;
 }

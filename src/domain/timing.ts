@@ -2,39 +2,65 @@ import type { LedgerEntry } from './session.js';
 
 export type PlayingInterval = { started_at: string; ended_at: string | null };
 
+function compareNumericString(left: string, right: string): number {
+  if (left.length !== right.length) return left.length - right.length;
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
 export function effectiveEntries(entries: LedgerEntry[]): LedgerEntry[] {
-  const voided = new Set(entries.flatMap(entry => entry.voids_entry_id ? [entry.voids_entry_id] : []));
-  const byId = new Map(entries.map(entry => [entry.id, entry]));
-  const corrected = new Map(entries.filter(entry => entry.voids_entry_id !== null)
-    .map(entry => [`${entry.revision}/${entry.player_id}/${entry.kind}`, entry.voids_entry_id!]));
-  const originalRevision = (entry: LedgerEntry): bigint => {
+  const voided = new Set<string>();
+  const byId = new Map<string, LedgerEntry>();
+  const corrected = new Map<string, string>();
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    byId.set(entry.id, entry);
+    if (entry.voids_entry_id !== null) {
+      voided.add(entry.voids_entry_id);
+      corrected.set(`${entry.revision}/${entry.player_id}/${entry.kind}`, entry.voids_entry_id);
+    }
+  }
+  const origRevCache = new Map<string, string>();
+  const originalRevision = (entry: LedgerEntry): string => {
+    const cached = origRevCache.get(entry.id);
+    if (cached !== undefined) return cached;
     let current = entry;
     const seen = new Set<string>();
     while (!seen.has(current.id)) {
       seen.add(current.id);
       const restored = current.restores_entry_id ? byId.get(current.restores_entry_id) : undefined;
-      if (restored && BigInt(restored.revision) < BigInt(current.revision)) {
+      if (restored && compareNumericString(restored.revision, current.revision) < 0) {
         current = restored;
         continue;
       }
       const originalId = corrected.get(`${current.revision}/${current.player_id}/${current.kind}`);
       const original = originalId ? byId.get(originalId) : undefined;
-      if (!original || BigInt(original.revision) >= BigInt(current.revision)) return BigInt(current.revision);
+      if (!original || compareNumericString(original.revision, current.revision) >= 0) break;
       current = original;
     }
-    return BigInt(current.revision);
+    origRevCache.set(entry.id, current.revision);
+    return current.revision;
   };
-  const live = entries.filter(entry => !entry.voids_entry_id && !voided.has(entry.id));
-  const unknownPlayers = new Set(live.filter(entry => (entry.kind === 'buy_in' || entry.kind === 'cash_out') && entry.occurred_at === null).map(entry => entry.player_id));
+  const live: LedgerEntry[] = [];
+  const unknownPlayers = new Set<string>();
+  const parsedTime = new Map<string, number>();
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    if (entry.voids_entry_id || voided.has(entry.id)) continue;
+    live.push(entry);
+    if (entry.kind === 'buy_in' || entry.kind === 'cash_out') {
+      if (entry.occurred_at === null) unknownPlayers.add(entry.player_id);
+      else parsedTime.set(entry.id, Date.parse(entry.occurred_at));
+    }
+  }
   return live.sort((a, b) => {
-    const player = a.player_id.localeCompare(b.player_id);
-    if (player) return player;
+    if (a.player_id !== b.player_id) return a.player_id.localeCompare(b.player_id);
     const leftChip = a.kind === 'buy_in' || a.kind === 'cash_out', rightChip = b.kind === 'buy_in' || b.kind === 'cash_out';
     if (leftChip !== rightChip) return leftChip ? -1 : 1;
-    const time = leftChip && !unknownPlayers.has(a.player_id) && a.occurred_at !== null && b.occurred_at !== null ? Date.parse(a.occurred_at) - Date.parse(b.occurred_at) : 0;
+    const time = leftChip && !unknownPlayers.has(a.player_id) && a.occurred_at !== null && b.occurred_at !== null
+      ? parsedTime.get(a.id)! - parsedTime.get(b.id)! : 0;
     if (time) return time;
-    const left = originalRevision(a), right = originalRevision(b);
-    return left < right ? -1 : left > right ? 1 : a.id.localeCompare(b.id);
+    const revCmp = compareNumericString(originalRevision(a), originalRevision(b));
+    return revCmp || a.id.localeCompare(b.id);
   });
 }
 

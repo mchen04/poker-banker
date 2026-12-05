@@ -41,13 +41,23 @@ function clock(value: bigint) {
 function Timer({ state, unknownStart }: { state: SessionState; unknownStart: boolean }) {
   const [tick, setTick] = useState(0);
   const loaded = useRef(performance.now());
+  const running = state.timing.elapsed_ms !== null && state.session.ended_at === null;
   useEffect(() => { loaded.current = performance.now(); setTick(0); }, [state.server_now]);
-  useEffect(() => { const timer = window.setInterval(() => setTick(Math.max(0, Math.floor(performance.now() - loaded.current))), 1000); return () => clearInterval(timer); }, []);
+  useEffect(() => {
+    if (!running) return;
+    const timer = window.setInterval(() => setTick(Math.max(0, Math.floor(performance.now() - loaded.current))), 1000);
+    return () => clearInterval(timer);
+  }, [running]);
   if (state.timing.elapsed_ms === null) return unknownStart ? <span data-testid="session-timer" className="meta-item timer">Start time unknown</span> : null;
-  const running = state.session.ended_at === null;
   const elapsed = BigInt(state.timing.elapsed_ms) + (running ? BigInt(tick) : 0n);
   return <span data-testid="session-timer" className="meta-item timer"><span className="sr-only">{running ? 'Playing time ' : 'Finished, played '}</span>{running ? clock(elapsed) : duration(String(elapsed))}</span>;
 }
+let measureCanvas: CanvasRenderingContext2D | null | undefined;
+function textMeasureContext() {
+  if (measureCanvas === undefined) measureCanvas = document.createElement('canvas').getContext('2d');
+  return measureCanvas;
+}
+
 export function SessionView({ state, viewer = false }: { state: SessionState; viewer?: boolean }) {
   const { open } = useClient();
   const [mode, setMode] = useState<DisplayMode>(() => (localStorage.getItem('pb-display') as DisplayMode) || 'total');
@@ -68,28 +78,36 @@ export function SessionView({ state, viewer = false }: { state: SessionState; vi
   const modesRef = useRef<HTMLDivElement>(null);
   const [crowded, setCrowded] = useState('');
   const [stacked, setStacked] = useState('');
+  const layoutSignature = state.players.map(player => `${player.id}:${player.display_name}:${player.state}:${player.bought_in_minor}`).join('|');
   useLayoutEffect(() => {
     const section = playersRef.current;
     if (!section) { setCrowded(''); setStacked(''); return; }
-    const canvas = document.createElement('canvas').getContext('2d');
+    const canvas = textMeasureContext();
     const measure = () => {
       const cards = [...section.querySelectorAll<HTMLElement>('.player-card')];
+      if (!cards.length || !canvas) { setCrowded(''); setStacked(''); return; }
       const was = cards.map(card => card.className);
-      for (const card of cards) card.classList.remove('amount-below', 'actions-below');
+      for (let i = 0; i < cards.length; i++) cards[i]!.classList.remove('amount-below', 'actions-below');
       const tight: string[] = [], wide: string[] = [];
-      for (const card of cards) {
+      let fontSet = false;
+      for (let i = 0; i < cards.length; i++) {
+        const card = cards[i]!;
         const name = card.querySelector<HTMLElement>('.player-name strong');
-        if (!name || !canvas) continue;
-        const style = getComputedStyle(name);
-        canvas.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        if (!name) continue;
+        if (!fontSet) {
+          const style = getComputedStyle(name);
+          canvas.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+          fontSet = true;
+        }
+        const width = name.clientWidth;
         const text = name.textContent ?? '';
         const longest = Math.max(0, ...text.split(/[\s-]+/).map(word => canvas.measureText(word).width));
         const full = canvas.measureText(text).width;
-        const isWide = full > name.clientWidth * 2.05;
+        const isWide = full > width * 2.05;
         if (isWide) wide.push(card.dataset.player ?? '');
-        if (isWide || longest > name.clientWidth) tight.push(card.dataset.player ?? '');
+        if (isWide || longest > width) tight.push(card.dataset.player ?? '');
       }
-      cards.forEach((card, index) => { card.className = was[index]!; });
+      for (let i = 0; i < cards.length; i++) cards[i]!.className = was[i]!;
       setCrowded(tight.join(' '));
       setStacked(wide.join(' '));
     };
@@ -98,7 +116,7 @@ export function SessionView({ state, viewer = false }: { state: SessionState; vi
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(entries => { const width = Math.round(entries[0]!.contentRect.width); if (width !== last) { last = width; measure(); } });
     observer?.observe(section);
     return () => observer?.disconnect();
-  }, [state, mode, actions, viewer]);
+  }, [layoutSignature, mode, actions, viewer]);
   useEffect(() => { if (hasResults) return; const active = document.activeElement; if (!(active instanceof HTMLElement) || !modesRef.current?.contains(active)) return; const target = document.querySelector<HTMLElement>('.section-heading .text-button'); if (target) target.focus(); else active.blur(); }, [hasResults]);
   const titleWords = settings.name.trim().split(/\s+/);
   const titleTail = titleWords.length > 1 ? titleWords.pop()! : '';
@@ -134,7 +152,8 @@ export function SessionView({ state, viewer = false }: { state: SessionState; vi
             {player.state === 'cashed_out' ? <span className="player-position-wrap">{!resultText(player, currency, mode).startsWith('No ') && <span className="position-label">Result </span>}<FitText className={`money-value player-position tone-${resultTone(player, mode)}`} testId={`result-${player.id}`} text={resultText(player, currency, mode)} refit={fallback} /></span> : player.state === 'playing' ? <span className="player-position-wrap bought"><span className="position-label" aria-hidden="true">In </span><span className="sr-only">Bought </span><FitText className="money-value player-position" text={money(player.bought_in_minor, currency)} refit={fallback} /></span> : null}
           </span>
         </>;
-        const controls = actions && <div className="player-actions">{player.state === 'seated' ? <button data-testid={`buy-in-${player.id}`} aria-label={`Buy-in for ${player.display_name}`} onClick={() => open({ kind: 'money', player: player.id })}>Buy-in</button> : player.state === 'playing' ? <><button data-testid={`cash-out-${player.id}`} aria-label={`Cash out ${player.display_name}`} onClick={() => open({ kind: 'cash_out', player: player.id })}>Cash out</button>{lastBuy && <button data-testid={`repeat-buy-in-${player.id}`} aria-label={`Repeat last buy-in for ${player.display_name}`} title={`Rebuy ${money(lastBuy, currency)}`} onClick={() => open({ kind: 'money', player: player.id, amount: lastBuy })}>Rebuy</button>}</> : balance !== 0n ? <button data-testid={`settle-${player.id}`} aria-label={`Settle ${player.display_name}`} onClick={() => open({ kind: balance < 0n ? 'payment_out' : 'payment_in', player: player.id, amount: String(balance < 0n ? -balance : balance) })}>Settle</button> : null}</div>;
+        const hasControls = player.state === 'seated' || player.state === 'playing' || balance !== 0n;
+        const controls = actions && hasControls && <div className="player-actions">{player.state === 'seated' ? <button data-testid={`buy-in-${player.id}`} aria-label={`Buy-in for ${player.display_name}`} onClick={() => open({ kind: 'money', player: player.id })}>Buy-in</button> : player.state === 'playing' ? <><button data-testid={`cash-out-${player.id}`} aria-label={`Cash out ${player.display_name}`} onClick={() => open({ kind: 'cash_out', player: player.id })}>Cash out</button>{lastBuy && <button data-testid={`repeat-buy-in-${player.id}`} aria-label={`Repeat last buy-in for ${player.display_name}`} title={`Rebuy ${money(lastBuy, currency)}`} onClick={() => open({ kind: 'money', player: player.id, amount: lastBuy })}>Rebuy</button>}</> : <button data-testid={`settle-${player.id}`} aria-label={`Settle ${player.display_name}`} onClick={() => open({ kind: balance < 0n ? 'payment_out' : 'payment_in', player: player.id, amount: String(balance < 0n ? -balance : balance) })}>Settle</button>}</div>;
         return viewer ? <div className={`player-card${fallback}`} data-player={player.id} key={player.id}><div data-testid={`player-${player.id}`} className="player-row">{content}</div></div> : <div className={`player-card${fallback}`} data-player={player.id} key={player.id}><button data-testid={`player-${player.id}`} className="player-row" onClick={() => open({ kind: 'player', player: player.id })}>{content}</button>{controls}</div>;
       })}</section>
       {!viewer && <RemovedPlayers state={state} />}
@@ -146,12 +165,34 @@ function StartTimer() {
   const { state, mutate, notify } = useClient();
   return <button className="text-button meta-action" onClick={() => { void mutate(`/api/sessions/${state!.session.id}/start`, { op_id: crypto.randomUUID() }).catch(error => notify(error.message)); }}>Start timer</button>;
 }
+const entryTimeFormat = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
 type EntryMark = 'live' | 'void' | 'hidden' | 'deleted' | 'removed' | 'voided';
 export function entryMarks(entries: LedgerEntry[]) {
-  const byId = new Map(entries.map(entry => [entry.id, entry]));
-  const voids = new Map(entries.flatMap(entry => entry.voids_entry_id ? [[entry.voids_entry_id, entry] as const] : []));
-  const restored = new Set(entries.flatMap(entry => entry.restores_entry_id ? [entry.restores_entry_id] : []));
-  const replaced = (original: LedgerEntry, row: LedgerEntry) => entries.some(entry => entry.revision === row.revision && entry.player_id === original.player_id && entry.kind === original.kind && entry.voids_entry_id === null && entry.id !== row.id && entry.id !== original.id);
+  const byId = new Map<string, LedgerEntry>();
+  const voids = new Map<string, LedgerEntry>();
+  const restored = new Set<string>();
+  const replacements = new Map<string, LedgerEntry[]>();
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    byId.set(entry.id, entry);
+    if (entry.voids_entry_id) voids.set(entry.voids_entry_id, entry);
+    else {
+      const key = `${entry.revision}/${entry.player_id}/${entry.kind}`;
+      let list = replacements.get(key);
+      if (!list) { list = []; replacements.set(key, list); }
+      list.push(entry);
+    }
+    if (entry.restores_entry_id) restored.add(entry.restores_entry_id);
+  }
+  const replaced = (original: LedgerEntry, row: LedgerEntry) => {
+    const list = replacements.get(`${row.revision}/${original.player_id}/${original.kind}`);
+    if (!list) return false;
+    for (let i = 0; i < list.length; i++) {
+      const candidate = list[i]!;
+      if (candidate.id !== row.id && candidate.id !== original.id) return true;
+    }
+    return false;
+  };
   return (entry: LedgerEntry): EntryMark => {
     if (entry.voids_entry_id) {
       const original = byId.get(entry.voids_entry_id);
@@ -170,8 +211,8 @@ export function Activity({ state, onlyPlayer }: { state: SessionState; onlyPlaye
   const mark = entryMarks(state.entries);
   const deleting = new Set(pending.filter(item => item.session_id === state.session.id).flatMap(item => { const match = /\/entries\/([^/]+)\/void$/.exec(item.path); return match ? [match[1]!] : []; }));
   const names = new Map([...state.players, ...(state.removed_players ?? [])].map(player => [player.id, player.display_name]));
+  const seatedIds = new Set(state.players.map(player => player.id));
   const rows = state.entries.filter(entry => (!onlyPlayer || entry.player_id === onlyPlayer) && mark(entry) !== 'hidden');
-  const timeFormat = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
   const writable = !!banker && state.session.status === 'open';
   return <section className="activity" data-testid="activity"><h2>{onlyPlayer ? 'Entries' : 'Activity'}</h2>{!rows.length && <p className="muted empty-line">No entries yet</p>}<ul className="entry-list">{rows.map(entry => {
     const status = mark(entry);
@@ -181,12 +222,12 @@ export function Activity({ state, onlyPlayer }: { state: SessionState; onlyPlaye
     const shownAmount = entry.kind === 'payment_in' ? `+${amount}` : entry.kind === 'payment_out' ? `−${amount}` : amount;
     const label = [status === 'void' ? `Void · ${entryLabels[entry.kind]}` : entryLabels[entry.kind], entry.method ? methodLabel(entry.method) : null].filter(Boolean).join(' · ');
     const statusText = markLabels[status] ?? (deleting.has(entry.id) ? 'Delete pending' : null);
-    const time = entry.occurred_at === null ? 'Time unavailable' : timeFormat.format(new Date(entry.occurred_at));
+    const time = entry.occurred_at === null ? 'Time unavailable' : entryTimeFormat.format(new Date(entry.occurred_at));
     const spoken = (verb: string) => [`${verb} ${entryLabels[entry.kind]} ${amount}`, name, entry.method ? methodLabel(entry.method) : null, time, entry.note].filter(Boolean).join(' · ');
     const body = <><span className="entry-main"><span className={`entry-title${cancelled ? ' voided' : ''}`}>{!onlyPlayer && name && <><strong className="entry-player">{name}</strong><span className="entry-separator"> · </span></>}<span className="entry-label">{label}</span></span><small>{time}{entry.note ? ` · ${entry.note}` : ''}</small></span><span className="entry-side"><FitText as="strong" className={`money-value entry-amount${cancelled ? ' voided' : entry.kind === 'payment_in' ? ' entry-in entry-cash' : entry.kind === 'payment_out' ? ' entry-out entry-cash' : ''}`} text={shownAmount} />{statusText && <span className="entry-status">{statusText}</span>}</span></>;
     const editable = writable && status === 'live' && !deleting.has(entry.id);
     const awaiting = writable && status === 'live' && deleting.has(entry.id);
-    const restorable = writable && status === 'deleted' && state.players.some(player => player.id === entry.player_id);
+    const restorable = writable && status === 'deleted' && seatedIds.has(entry.player_id);
     return <li key={entry.id} data-testid={`entry-${entry.id}`} className={cancelled ? 'is-voided' : undefined}>{editable ? <button className="entry-row" aria-label={spoken('Correct')} onClick={() => open({ kind: 'correction', entry: entry.id, player: entry.player_id })}>{body}</button> : restorable ? <button className="entry-row" aria-label={spoken('Deleted')} onClick={() => open({ kind: 'restore-entry', entry: entry.id, player: entry.player_id })}>{body}</button> : awaiting ? <button className="entry-row" aria-disabled="true" aria-label={spoken('Delete pending')} onClick={event => event.preventDefault()}>{body}</button> : <div className="entry-row">{body}</div>}</li>;
   })}</ul></section>;
 }
@@ -257,7 +298,8 @@ export function MoneySheet({ title, playerId, kind: initialKind, initialAmount }
   const balance = BigInt(state!.players.find(player => player.id === playerId)!.balance_minor);
   const suggestedKind = initialKind === 'payment_in' && balance < 0n ? 'payment_out' : initialKind;
   const remembered = initialKind === 'buy_in' && lastBuyMethod !== undefined && balance <= 0n;
-  const draft = useDraft<MoneyDraft>(key, { op_id: crypto.randomUUID(), amount: initialAmount !== undefined ? decimal(initialAmount, currency) : '', paid_now: remembered, method: (remembered && lastBuyMethod) || lastMethod, occurred_at: '', note: '', kind: suggestedKind });
+  const initialDecimal = initialAmount !== undefined ? decimal(initialAmount, currency) : '';
+  const draft = useDraft<MoneyDraft>(key, { op_id: crypto.randomUUID(), amount: initialDecimal, paid_now: remembered, method: (remembered && lastBuyMethod) || lastMethod, occurred_at: '', note: '', kind: suggestedKind });
   const [error, setError] = useState('');
   const [amountError, setAmountError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -280,8 +322,14 @@ export function MoneySheet({ title, playerId, kind: initialKind, initialAmount }
   useLayoutEffect(() => {
     const element = fields;
     if (element) setBelow(element.scrollTop + element.clientHeight < element.scrollHeight - 1);
-  });
-  useEffect(() => { if (canceling) cancelPanel.current?.focus(); else amountInput.current?.focus(); }, [canceling]);
+  }, [fields, draft.value.kind, amountError, error, draft.error]);
+  useEffect(() => {
+    if (canceling) { cancelPanel.current?.focus(); return; }
+    const input = amountInput.current;
+    if (!input) return;
+    input.focus();
+    if (initialDecimal && input.value === initialDecimal) input.select();
+  }, [canceling, initialDecimal]);
   useFormBusy(saving);
   const submitting = useRef(false);
   const payment = draft.value.kind === 'payment_in' || draft.value.kind === 'payment_out';
@@ -303,7 +351,7 @@ export function MoneySheet({ title, playerId, kind: initialKind, initialAmount }
   function quick(value: string) { draft.update({ ...draft.value, amount: decimal(value, currency) }); setAmountError(''); }
   function cancel() {
     if (saving) return;
-    if (draft.value.amount.trim() || draft.value.note.trim() || draft.value.occurred_at) setCanceling(true);
+    if (draft.value.amount.trim() !== initialDecimal || draft.value.note.trim() || draft.value.occurred_at) setCanceling(true);
     else open(null);
   }
   async function keep() {
@@ -336,7 +384,7 @@ export function MoneySheet({ title, playerId, kind: initialKind, initialAmount }
       notify('Not saved yet'); open(null);
     } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not save entry'); submitting.current = false; setSaving(false); }
   }
-  return <Sheet title={title} leadingClose closeLabel="Cancel" className="money-sheet" close={cancel}>{canceling ? <section className="cancel-draft" role="alertdialog" aria-label="Keep or discard this draft" tabIndex={-1} ref={cancelPanel}><h3>Discard this typed amount?</h3><p>Your typed amount has not been saved to the ledger.</p><button type="button" className="wide" disabled={saving || !draft.ready} onClick={() => { void keep(); }}>Keep draft and close</button><button type="button" className="danger wide" onClick={() => { void discard(); }}>Discard draft</button><button type="button" className="primary wide" onClick={() => setCanceling(false)}>Keep editing</button><ErrorText text={draft.error || error} /></section> : <form className="money-form" noValidate onSubmit={submit}><div className="money-fields" ref={setFields}><p className="money-player" data-testid="money-player">{player.display_name}</p><label className="amount-field"><span>Amount <span className="field-currency">({currency})</span></span><input aria-label="Amount" aria-invalid={!!amountError} aria-describedby={amountError ? 'money-amount-error' : amountFeedback ? 'money-amount-preview' : undefined} ref={amountInput} data-testid="money-amount" inputMode="decimal" autoComplete="off" placeholder={currencyExponent(currency) === 0 ? '0' : currencyExponent(currency) === 3 ? '0.000' : '0.00'} value={draft.value.amount} onChange={event => { draft.update({ ...draft.value, amount: event.target.value }); setAmountError(''); setError(''); }} disabled={!draft.ready} required /></label>{amountError && <p id="money-amount-error" className="error field-error money-amount-error" role="alert">{amountError}</p>}{amountFeedback && !amountError && <p id="money-amount-preview" className="hint amount-preview" role="status">{amountFeedback}</p>}
+  return <Sheet title={title} leadingClose closeLabel="Cancel" className="money-sheet" close={cancel}>{canceling ? <section className="cancel-draft" role="alertdialog" aria-label="Keep or discard this draft" tabIndex={-1} ref={cancelPanel}><h3>Discard this typed amount?</h3><p>Your typed amount has not been saved to the ledger.</p><button type="button" className="wide" disabled={saving || !draft.ready} onClick={() => { void keep(); }}>Keep draft and close</button><button type="button" className="danger wide" onClick={() => { void discard(); }}>Discard draft</button><button type="button" className="primary wide" onClick={() => setCanceling(false)}>Keep editing</button><ErrorText text={draft.error || error} /></section> : <form className="money-form" noValidate onSubmit={submit}><div className="money-fields" ref={setFields}><p className="money-player" data-testid="money-player">{player.display_name}</p><label className="amount-field"><span>Amount <span className="field-currency">({currency})</span></span><input aria-label="Amount" aria-invalid={!!amountError} aria-describedby={amountError ? 'money-amount-error' : amountFeedback ? 'money-amount-preview' : undefined} ref={amountInput} data-testid="money-amount" inputMode="decimal" enterKeyHint="done" autoComplete="off" placeholder={currencyExponent(currency) === 0 ? '0' : currencyExponent(currency) === 3 ? '0.000' : '0.00'} value={draft.value.amount} onChange={event => { draft.update({ ...draft.value, amount: event.target.value }); setAmountError(''); setError(''); }} disabled={!draft.ready} required /></label>{amountError && <p id="money-amount-error" className="error field-error money-amount-error" role="alert">{amountError}</p>}{amountFeedback && !amountError && <p id="money-amount-preview" className="hint amount-preview" role="status">{amountFeedback}</p>}
     {(initialKind === 'buy_in' && (lastBuy || typicalBuy || doubleAmount) || initialKind === 'cash_out') && <div className="quick-amounts" aria-label="Quick amounts">{initialKind === 'buy_in' && lastBuy && <button type="button" disabled={!draft.ready} onClick={() => quick(lastBuy)}>Last <span className="money-value">{money(lastBuy, currency)}</span></button>}{initialKind === 'buy_in' && typicalBuy && typicalBuy !== lastBuy && <button type="button" disabled={!draft.ready} onClick={() => quick(typicalBuy)}>Typical <span className="money-value">{money(typicalBuy, currency)}</span></button>}{initialKind === 'buy_in' && doubleAmount && <button type="button" disabled={!draft.ready} onClick={() => quick(doubleAmount!)}>×2 <span className="money-value">{money(doubleAmount, currency)}</span></button>}{initialKind === 'cash_out' && <button type="button" disabled={!draft.ready} onClick={() => quick('0')}>No chips left · <span className="money-value">{money('0', currency)}</span></button>}</div>}
     {chip && <fieldset className="payment-methods payment-choice" aria-label="Payment method"><legend>{draft.value.kind === 'buy_in' ? 'Received from player' : 'Paid to player'}</legend><div><button type="button" aria-pressed={!draft.value.paid_now} onClick={() => draft.update({ ...draft.value, paid_now: false })}>Unpaid</button>{(['cash', 'venmo', 'zelle'] as const).map(method => <button key={method} type="button" aria-pressed={draft.value.paid_now && draft.value.method === method} onClick={() => draft.update({ ...draft.value, paid_now: true, method })}>{methodLabel(method)}</button>)}</div></fieldset>}
     {payment && <><fieldset className="payment-methods payment-directions" aria-label="Payment direction"><legend>Payment direction</legend><div><button type="button" aria-pressed={draft.value.kind === 'payment_in'} onClick={() => draft.update({ ...draft.value, kind: 'payment_in' })}>Player pays bank</button><button type="button" aria-pressed={draft.value.kind === 'payment_out'} onClick={() => draft.update({ ...draft.value, kind: 'payment_out' })}>Bank pays player</button></div></fieldset><PaymentMethods value={draft.value.method} change={method => draft.update({ ...draft.value, method })} /></>}
