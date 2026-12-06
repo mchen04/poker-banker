@@ -98,7 +98,9 @@ export default async function (context: RecipeContext) {
   await expect(page.getByTestId('photo-inspect-open')).toBeFocused();
   await expect(page.locator('.sheet')).toBeVisible();
   const previousViewport = page.viewportSize();
+  const previousCompact = await page.locator('.sheet-backdrop').getAttribute('data-compact');
   await page.setViewportSize({ width: 568, height: 320 });
+  await expect(page.locator('.sheet-backdrop')).toHaveAttribute('data-compact', 'true');
   await page.evaluate(() => { const fields = document.querySelector('.photo-fields') as HTMLElement | null; if (fields) fields.scrollTop = 0; });
   const landscape = await page.evaluate(() => {
     const stage = document.querySelector('.photo-stage')!.getBoundingClientRect();
@@ -114,6 +116,8 @@ export default async function (context: RecipeContext) {
   expect(landscape.inspectBottom).toBeLessThanOrEqual(landscape.footerTop + 1);
   expect(landscape.jumpBottom).toBeLessThanOrEqual(landscape.footerTop + 1);
   if (previousViewport) await page.setViewportSize(previousViewport);
+  if (previousCompact === null) await expect(page.locator('.sheet-backdrop')).not.toHaveAttribute('data-compact', 'true');
+  else await expect(page.locator('.sheet-backdrop')).toHaveAttribute('data-compact', previousCompact);
   await step('photo-inspect-and-badge-clearance');
 
   await page.getByTestId('photo-input-upload').setInputFiles(clearPhoto);

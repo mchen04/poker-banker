@@ -373,6 +373,56 @@ function paintTouchingStacks(image: { rgba: Uint8ClampedArray; width: number; he
   for (let y = 60; y < 160; y++) for (let x = center - half; x < center - half + seamWidth; x++) put(x, y, color);
 }
 
+function paintDoubleDotStack(image: { rgba: Uint8ClampedArray; width: number; height: number }, chips: number, left: number, right: number, top: number, chipHeight: number) {
+  const body: readonly [number, number, number] = [196, 46, 58];
+  const seam: readonly [number, number, number] = [70, 20, 26];
+  const dot: readonly [number, number, number] = [246, 244, 236];
+  const put = (x: number, y: number, color: readonly [number, number, number]) => {
+    if (x < 0 || y < 0 || x >= image.width || y >= image.height) return;
+    const offset = (y * image.width + x) * 4;
+    image.rgba[offset] = color[0]; image.rgba[offset + 1] = color[1]; image.rgba[offset + 2] = color[2];
+  };
+  for (let chip = 0; chip < chips; chip++) {
+    const y0 = top + chip * chipHeight;
+    for (let y = y0; y < y0 + chipHeight - 1; y++) for (let x = left; x <= right; x++) put(x, y, body);
+    for (let x = left; x <= right; x++) put(x, y0 + chipHeight - 1, seam);
+    for (const offset of [3, chipHeight - 4]) {
+      const y = y0 + offset;
+      for (let x = left + 8; x <= right - 8; x += 14) for (let dy = -1; dy <= 1; dy++) for (let dx = 0; dx <= 1; dx++) put(x + dx, y + dy, dot);
+    }
+  }
+}
+
+function paintJoinedStacks(image: { rgba: Uint8ClampedArray; width: number; height: number }, count: number, seamWidth: number, darken: number, skipEvery = 0, body: readonly [number, number, number] = [196, 46, 58]) {
+  const seam: readonly [number, number, number] = [70, 20, 26];
+  const dot: readonly [number, number, number] = [246, 244, 236];
+  const put = (x: number, y: number, color: readonly [number, number, number]) => {
+    if (x < 0 || y < 0 || x >= image.width || y >= image.height) return;
+    const offset = (y * image.width + x) * 4;
+    image.rgba[offset] = color[0]; image.rgba[offset + 1] = color[1]; image.rgba[offset + 2] = color[2];
+  };
+  const stackWidth = 120, startX = 40, top = 60, chips = 10, chipHeight = 10;
+  for (let index = 0; index < count; index++) {
+    const left = startX + index * stackWidth, right = left + stackWidth - 1;
+    for (let chip = 0; chip < chips; chip++) {
+      const y0 = top + chip * chipHeight;
+      for (let y = y0; y < y0 + chipHeight - 1; y++) for (let x = left; x <= right; x++) put(x, y, body);
+      for (let x = left; x <= right; x++) put(x, y0 + chipHeight - 1, seam);
+      const dotY = y0 + Math.round(chipHeight / 2);
+      for (let x = left + 8; x <= right - 8; x += 14) for (let dy = -2; dy <= 2; dy++) for (let dx = 0; dx <= 2; dx++) put(x + dx, dotY + dy, dot);
+    }
+  }
+  const join = body.map(value => Math.round(value * (1 - darken))) as unknown as readonly [number, number, number];
+  const half = Math.floor(seamWidth / 2);
+  for (let index = 1; index < count; index++) {
+    const center = startX + index * stackWidth;
+    for (let y = top; y < top + chips * chipHeight; y++) {
+      if (skipEvery > 0 && y % skipEvery === 0) continue;
+      for (let x = center - half; x < center - half + seamWidth; x++) put(x, y, join);
+    }
+  }
+}
+
 function paintColoredStack(image: { rgba: Uint8ClampedArray; width: number; height: number }, chips: number, left: number, top: number, chipHeight: number, bodyWidth: number, body: readonly [number, number, number]) {
   const right = left + bodyWidth;
   for (let chip = 0; chip < chips; chip++) {
@@ -742,6 +792,17 @@ describe('vision on synthetic stacks', () => {
     }
   });
 
+  it('keeps a white stack with few wide-spaced edge spots as a single detection', () => {
+    for (const spacing of [90, 100, 110, 120]) {
+      const image = syntheticWhiteDottedStack(10, 1100, 700, 8, 300, spacing);
+      const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+      const label = `spacing=${spacing}`;
+      expect(stacks, label).toHaveLength(1);
+      expect(stacks[0]!.rawCount, label).toBe(10);
+      if (stacks[0]!.flags.includes('unseparated')) expect(stacks[0]!.confidence, label).not.toBe('high');
+    }
+  });
+
   it('does not flag adjacent different-color stacks as an unseparated same-color split', () => {
     for (const [leftWidth, rightWidth] of [[200, 80], [200, 70], [180, 60]] as const) {
       const image = syntheticScene(700, 400);
@@ -775,6 +836,30 @@ describe('vision on synthetic stacks', () => {
       expect(stacks[0]!.flags, label).toContain('pitch_mismatch');
       expect(stacks[0]!.confidence, label).not.toBe('high');
     }
+  });
+
+  it('flags every-third and every-fourth edge-dot harmonics for 12 and 16 chips', () => {
+    for (const chips of [12, 16]) {
+      for (const every of [3, 4]) {
+        const image = syntheticScene(400, 400);
+        paintLayeredStack(image, chips, 80, 320, 60, 10, every);
+        const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+        const label = `chips=${chips} every=${every}`;
+        expect(stacks, label).toHaveLength(1);
+        expect(stacks[0]!.rawCount, label).toBe(chips);
+        expect(stacks[0]!.flags, label).toContain('pitch_mismatch');
+        expect(stacks[0]!.confidence, label).not.toBe('high');
+      }
+    }
+  });
+
+  it('flags a dot-vs-seam mismatch when the dot pitch is finer than the layer seams', () => {
+    const image = syntheticScene(400, 400);
+    paintDoubleDotStack(image, 12, 80, 320, 60, 14);
+    const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+    expect(stacks).toHaveLength(1);
+    expect(stacks[0]!.flags).toContain('pitch_mismatch');
+    expect(stacks[0]!.confidence).not.toBe('high');
   });
 
   it('prices one white stack once instead of doubling an accidental split', () => {
@@ -815,6 +900,38 @@ describe('vision on synthetic stacks', () => {
         } else {
           expect(stacks, label).toHaveLength(2);
         }
+      }
+    }
+  });
+
+  it('flags three touching same-color stacks as an unresolved join', () => {
+    const image = syntheticScene(420, 300);
+    paintJoinedStacks(image, 3, 1, 0.35);
+    const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+    expect([0, 1, 3]).toContain(stacks.length);
+    if (stacks.length === 1) {
+      expect(stacks[0]!.flags).toContain('unseparated');
+      expect(stacks[0]!.confidence).not.toBe('high');
+    }
+    expect(stacks.some(stack => stack.confidence === 'high' && stack.flags.length === 0)).toBe(false);
+  });
+
+  it('flags a subtle join whose vertical seam is interrupted, wide or dimly lit', () => {
+    const cases: [string, number, number, number, number, readonly [number, number, number]][] = [
+      ['interrupted', 2, 1, 0.13, 5, [196, 46, 58]],
+      ['wide', 2, 4, 0.13, 0, [196, 46, 58]],
+      ['dim', 2, 1, 0.09, 0, [120, 40, 48]],
+    ];
+    for (const [label, count, seamWidth, darken, skipEvery, body] of cases) {
+      const image = syntheticScene(420, 300);
+      paintJoinedStacks(image, count, seamWidth, darken, skipEvery, body);
+      const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+      expect(stacks, label).not.toHaveLength(0);
+      if (stacks.length === 1) {
+        expect(stacks[0]!.flags, label).toContain('unseparated');
+        expect(stacks[0]!.confidence, label).not.toBe('high');
+      } else {
+        expect(stacks, label).toHaveLength(count);
       }
     }
   });

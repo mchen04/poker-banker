@@ -654,6 +654,7 @@ select:disabled { opacity: 1; color: var(--muted); background-color: var(--subtl
   .photo-actions-footer .photo-running-total { grid-column: 1; font-size: var(--text-footnote); }
   .photo-actions-footer .photo-running-total strong { font-size: var(--text-headline); line-height: var(--leading-headline); }
   .photo-actions-footer .photo-blocker { grid-column: 1 / -1; font-size: var(--text-caption); line-height: var(--leading-caption); }
+  .photo-actions-footer .photo-conflict { grid-column: 1 / -1; }
   .photo-actions-footer > button { grid-column: 2; grid-row: 1; width: auto; min-width: 128px; }
 }
 @media (min-width: 700px) {

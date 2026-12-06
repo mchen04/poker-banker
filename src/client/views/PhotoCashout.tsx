@@ -179,7 +179,7 @@ function PhotoInspector({ imageUrl, photo, stacks, markers, zoomed, onToggleMark
 function StackOverlay({ stacks, photo, stage, plan, active }: { stacks: DetectedStack[]; photo: { width: number; height: number }; stage: StageSize; plan: BadgePlan; active: Set<string> }) {
   const scaleX = stage.width / Math.max(1, photo.width);
   const scaleY = stage.height / Math.max(1, photo.height);
-  return <div className="stack-overlay" role="group" aria-label={`${stacks.length} detected chip stacks`}>
+  return <div className="stack-overlay" aria-hidden="true">
     <svg className="stack-boxes" viewBox={`0 0 ${photo.width} ${photo.height}`} preserveAspectRatio="none" aria-hidden="true">
       {stacks.map(stack => <rect key={stack.id} className={`stack-box${stack.confidence === 'high' ? '' : ' is-uncertain'}${active.has(stack.id) ? '' : ' is-removed'}`} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />)}
       {plan.placements.map((placement, index) => placement.nudged ? <line key={placement.id} className="stack-leader" data-testid={`stack-leader-${index + 1}`} x1={(placement.x + plan.size / 2) / scaleX} y1={(placement.y + plan.size / 2) / scaleY} x2={placement.anchorX / scaleX} y2={placement.anchorY / scaleY} /> : null)}
