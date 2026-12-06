@@ -83,6 +83,7 @@ async function attachNonImageFile(page: Page) {
 }
 
 async function verifyEveryStack(page: Page, value = '5') {
+  await expect(page.locator('.chip-line').first()).toBeVisible();
   const lines = await page.locator('.chip-line').count();
   for (let index = 1; index <= lines; index++) {
     const confirmCount = page.getByTestId(`photo-line-confirm-count-${index}`);

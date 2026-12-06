@@ -478,34 +478,49 @@ function averageColor(pixels: Uint8ClampedArray, width: number, height: number, 
   return { r, g, b, lum: 0.2126 * r + 0.7152 * g + 0.0722 * b, sat: max > 0 ? (max - min) / max : 0, hue: hueOf(r, g, b, max, max - min) };
 }
 
-function boundaryOcclusion(pixels: Uint8ClampedArray, width: number, height: number, innerLeft: number, innerRight: number, fromY: number, direction: number, depth: number, farGap: number) {
+function colorDistance(a: { r: number; g: number; b: number }, b: { r: number; g: number; b: number }) {
+  return Math.abs(a.r - b.r) + Math.abs(a.g - b.g) + Math.abs(a.b - b.b);
+}
+
+function brightBoundary(pixels: Uint8ClampedArray, width: number, height: number, innerLeft: number, innerRight: number, fromY: number, direction: number, depth: number, bodyLum: number, bgLum: number) {
   const nearFrom = direction > 0 ? fromY + 1 : fromY - depth;
   const nearTo = direction > 0 ? fromY + depth : fromY - 1;
-  const farFrom = direction > 0 ? fromY + farGap : fromY - farGap - 7;
-  const farTo = direction > 0 ? fromY + farGap + 7 : fromY - farGap;
   const near = averageColor(pixels, width, height, innerLeft, innerRight, nearFrom, nearTo);
-  if (!near) return null;
-  const far = (direction > 0 ? farFrom < height : farTo >= 0) ? averageColor(pixels, width, height, innerLeft, innerRight, farFrom, farTo) : null;
-  const sideSpan = Math.max(6, Math.round((innerRight - innerLeft) * 0.12));
-  const leftSide = averageColor(pixels, width, height, innerLeft - sideSpan - 12, innerLeft - 12, nearFrom, nearTo);
-  const rightSide = averageColor(pixels, width, height, innerRight + 12, innerRight + sideSpan + 12, nearFrom, nearTo);
-  const references = [far, leftSide, rightSide].filter((sample): sample is NonNullable<typeof sample> => Boolean(sample));
-  if (!references.length) return null;
-  let reference = references[0]!;
-  let distance = Math.abs(near.r - reference.r) + Math.abs(near.g - reference.g) + Math.abs(near.b - reference.b);
-  for (const candidate of references.slice(1)) {
-    const candidateDistance = Math.abs(near.r - candidate.r) + Math.abs(near.g - candidate.g) + Math.abs(near.b - candidate.b);
-    if (candidateDistance < distance) { reference = candidate; distance = candidateDistance; }
+  if (!near) return false;
+  return bgLum < 150 && near.lum > 200 && near.sat < 0.16 && near.lum > bodyLum + 40;
+}
+
+function interruptedBeyond(pixels: Uint8ClampedArray, width: number, height: number, innerLeft: number, innerRight: number, fromY: number, direction: number, signature: readonly [number, number, number], pitch: number) {
+  const limit = Math.min(direction > 0 ? height - 1 - fromY : fromY, Math.round(pitch * 8));
+  if (limit < 8) return null;
+  let gap = 0, bright = 0;
+  for (let d = 2; d <= limit; d++) {
+    const y = fromY + direction * d;
+    const sample = averageColor(pixels, width, height, innerLeft, innerRight, y, y);
+    if (!sample) break;
+    const distance = Math.abs(sample.r - signature[0]) + Math.abs(sample.g - signature[1]) + Math.abs(sample.b - signature[2]);
+    if (distance <= 70) {
+      if (gap >= 3) return { bright: bright / gap >= 0.6 };
+      gap = 0;
+      bright = 0;
+      continue;
+    }
+    gap++;
+    if (sample.lum > 200 && sample.sat < 0.16) bright++;
   }
-  const referenceLum = 0.2126 * reference.r + 0.7152 * reference.g + 0.0722 * reference.b;
-  const referenceMax = Math.max(reference.r, reference.g, reference.b), referenceMin = Math.min(reference.r, reference.g, reference.b);
-  const referenceSat = referenceMax > 0 ? (referenceMax - referenceMin) / referenceMax : 0;
-  const referenceHue = hueOf(reference.r, reference.g, reference.b, referenceMax, referenceMax - referenceMin);
-  const hueGap = Math.abs(((near.hue - referenceHue + 540) % 360) - 180);
-  const shadow = near.lum < referenceLum && hueGap < 40 && near.sat <= referenceSat + 0.12;
-  const occluder = distance >= 45 && !shadow;
-  const bright = near.lum > 200 && near.sat < 0.16 && near.lum > referenceLum + 50;
-  return { occluder, bright };
+  return null;
+}
+
+function bandReturnsToBackground(pixels: Uint8ClampedArray, width: number, height: number, innerLeft: number, innerRight: number, bottom: number, pitch: number) {
+  const limit = Math.min(height - 1 - bottom, Math.max(Math.round(pitch * 5), Math.round(height * 0.15)));
+  if (limit < 10) return false;
+  const skip = Math.max(3, Math.round(pitch * 0.5));
+  for (let d = skip; d <= limit - 3; d++) {
+    const before = averageColor(pixels, width, height, innerLeft, innerRight, bottom + d, bottom + d + 1);
+    const after = averageColor(pixels, width, height, innerLeft, innerRight, bottom + d + 2, bottom + d + 3);
+    if (before && after && colorDistance(before, after) >= 55) return true;
+  }
+  return false;
 }
 
 function adjacentOffset(pixels: Uint8ClampedArray, mask: Mask, width: number, height: number, x0: number, x1: number, family: Family, top: number, bottom: number, pitch: number, signature: [number, number, number], claimed: Uint8Array) {
@@ -795,11 +810,18 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (disagreement > 2) flags.push('pitch_mismatch');
     if (nearEdge || top <= 1 || bottom >= workHeight - 2) flags.push('edge_cut');
     const boundaryDepth = Math.max(2, Math.round(workHeight * 0.008));
-    const farGap = Math.max(20, Math.round(workHeight * 0.1));
-    const topBoundary = top > boundaryDepth ? boundaryOcclusion(pixels, workWidth, workHeight, innerLeft, innerRight, top, -1, boundaryDepth, farGap) : null;
-    const bottomBoundary = bottom < workHeight - 2 ? boundaryOcclusion(pixels, workWidth, workHeight, innerLeft, innerRight, bottom, 1, boundaryDepth, farGap) : null;
-    if (topBoundary?.bright) flags.push('reflection');
-    if (bottomBoundary?.occluder) flags.push(bottomBoundary.bright ? 'reflection' : 'occluded');
+    const bodyLum = median(Array.from(lumProfile.slice(top, bottom + 1)).filter(value => value > 0));
+    if (top > boundaryDepth && brightBoundary(pixels, workWidth, workHeight, innerLeft, innerRight, top, -1, boundaryDepth, bodyLum, clues.bgLum)) flags.push('reflection');
+    if (bottom + boundaryDepth < workHeight && brightBoundary(pixels, workWidth, workHeight, innerLeft, innerRight, bottom, 1, boundaryDepth, bodyLum, clues.bgLum)) flags.push('reflection');
+    const gapBelow = interruptedBeyond(pixels, workWidth, workHeight, innerLeft, innerRight, bottom, 1, signature.rgb, pitch);
+    if (gapBelow) flags.push(gapBelow.bright ? 'reflection' : 'occluded');
+    const gapAbove = interruptedBeyond(pixels, workWidth, workHeight, innerLeft, innerRight, top, -1, signature.rgb, pitch);
+    if (gapAbove) flags.push(gapAbove.bright ? 'reflection' : 'occluded');
+    if (bottom < workHeight - 2 && bandReturnsToBackground(pixels, workWidth, workHeight, innerLeft, innerRight, bottom, pitch)) flags.push('occluded');
+    const layerPeaks = peaksOf(signal, top, bottom, Math.max(2, Math.round(pitch * 0.5)), 0.12);
+    const lastLayerPeak = layerPeaks[layerPeaks.length - 1];
+    const boundaryPhase = CHROMA.includes(run.family) && lastLayerPeak !== undefined ? ((bottom - lastLayerPeak) / pitch) % 1 : null;
+    if (boundaryPhase !== null && boundaryPhase < 0.3 && bottom - top > pitch * 2 && bottom < workHeight - 2) flags.push('occluded');
     const adjacency = adjacentOffset(pixels, mask, workWidth, workHeight, run.x0, run.x1, run.family, top, bottom, weak ? Math.max(6, stackWidth * 0.09) : pitch, signature.rgb, claimed);
     if (adjacency) flags.push('occluded');
 

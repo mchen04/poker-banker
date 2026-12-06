@@ -417,23 +417,28 @@ describe('vision on synthetic stacks', () => {
 describe('vision on obscured and touching stacks', () => {
   it('flags a stack whose lower layers are hidden behind felt, a card or a hand', () => {
     for (const occluder of [[28, 72, 48], [82, 84, 88], [214, 164, 132]] as const) {
-      const image = syntheticScene(420, 500);
-      paintStack(image, 12, 150, 60);
-      paintBand(image, 148, 272, 60 + Math.round(9.5 * 12), 200, occluder);
-      const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
-      expect(stacks, `${occluder.join(',')}`).toHaveLength(1);
-      expect(stacks[0]!.confidence, `${occluder.join(',')}`).toBe('low');
-      expect(stacks[0]!.flags, `${occluder.join(',')}`).toContain('occluded');
+      for (const [x0, x1] of [[70, 190], [40, 220]] as const) {
+        const image = syntheticScene(260, 240);
+        paintStack(image, 12, 70, 50);
+        paintBand(image, x0, x1, 164, 206, occluder);
+        const label = `${occluder.join(',')} x=${x0}..${x1}`;
+        const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+        expect(stacks, label).toHaveLength(1);
+        expect(stacks[0]!.rawCount, label).toBe(9);
+        expect(stacks[0]!.confidence, label).toBe('low');
+        expect(stacks[0]!.flags, label).toContain('occluded');
+      }
     }
   });
 
   it('flags glare across the top or the middle of a stack as a reflection', () => {
     for (const [from, span] of [[0, 3], [5, 4]] as const) {
-      const image = syntheticScene(420, 500);
-      paintStack(image, 15, 150, 60);
-      paintBand(image, 148, 272, 60 + from * 12, 60 + (from + span) * 12 - 1, [248, 248, 246]);
+      const image = syntheticScene(260, 280);
+      paintStack(image, 15, 70, 50);
+      paintBand(image, 70, 190, 50 + from * 12, 50 + (from + span) * 12 - 1, [248, 248, 246]);
       const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
       expect(stacks.length, `from=${from}`).toBeGreaterThan(0);
+      expect(stacks[0]!.rawCount, `from=${from}`).toBeLessThan(15);
       expect(stacks.some(stack => stack.flags.includes('reflection') && stack.confidence === 'low'), `from=${from}`).toBe(true);
       expect(stacks.some(stack => stack.confidence === 'high' && !stack.flags.includes('reflection')), `from=${from}`).toBe(false);
     }
