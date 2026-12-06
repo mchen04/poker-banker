@@ -102,7 +102,11 @@ function loadElement(url: string, draw: (width: number, height: number, image: H
 
 function badgeLabel(stack: DetectedStack, line: PhotoCashoutLine | undefined): string {
   const color = COLOR_LABELS[stack.colorFamily].toLowerCase();
-  if (stack.flags.includes('unseparated')) return line ? `Jump to ${stack.label}, undecidable stack boundary, enter the chip count` : `${stack.label}, undecidable stack boundary, removed from this cash-out`;
+  if (stack.flags.includes('unseparated')) {
+    if (!line) return `${stack.label}, undecidable stack boundary, removed from this cash-out`;
+    if (lineCountInvalid(line)) return `Jump to ${stack.label}, undecidable stack boundary, enter the chip count`;
+    return line.source === 'verified' ? `Jump to ${stack.label}, ${color}, verified ${line.count} chips` : `Jump to ${stack.label}, ${color}, edited to ${line.count} chips`;
+  }
   const suffix = stack.confidence === 'high' ? '' : ', needs review';
   if (!line) return `${stack.label}, ${color}, photo estimate ${stack.rawCount} chips${suffix}, removed from this cash-out`;
   const prefix = `Jump to ${stack.label}, ${color}`;
@@ -147,7 +151,7 @@ function StackTagRail({ stacks, photo, stage, active, prefix, colors, selectedId
   </div>;
 }
 
-function PhotoInspector({ imageUrl, photo, stacks, markers, zoomed, colors, selectedId, onSelect, onToggleMarkers, onToggleZoom, onClose }: { imageUrl: string; photo: { width: number; height: number }; stacks: DetectedStack[]; markers: boolean; zoomed: boolean; colors: string[]; selectedId: string | null; onSelect: (stackId: string) => void; onToggleMarkers: () => void; onToggleZoom: () => void; onClose: () => void }) {
+function PhotoInspector({ imageUrl, photo, stacks, lines, markers, zoomed, colors, selectedId, onSelect, onToggleMarkers, onToggleZoom, onClose }: { imageUrl: string; photo: { width: number; height: number }; stacks: DetectedStack[]; lines: PhotoCashoutLine[]; markers: boolean; zoomed: boolean; colors: string[]; selectedId: string | null; onSelect: (stackId: string) => void; onToggleMarkers: () => void; onToggleZoom: () => void; onClose: () => void }) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
@@ -216,7 +220,7 @@ function PhotoInspector({ imageUrl, photo, stacks, markers, zoomed, colors, sele
       {stacks.length > 0 && <button type="button" aria-pressed={markers} data-testid="photo-inspect-markers" onClick={onToggleMarkers}>{markers ? 'Hide markers' : 'Show markers'}</button>}
       <button type="button" aria-pressed={zoomed} data-testid="photo-inspect-zoom" onClick={onToggleZoom}>{zoomed ? 'Fit to screen' : 'Zoom 2×'}</button>
     </div>
-    {selection && <p className="photo-inspect-selection" role="status" aria-live="polite" data-testid="photo-inspect-selection"><strong>{selection.label}</strong> · {COLOR_LABELS[selection.colorFamily]} · {selection.flags.includes('unseparated') ? 'undecidable stack boundary · enter the chip count' : `photo estimate ${selection.rawCount} chips${selection.confidence !== 'high' ? ' · needs review' : ''}`}</p>}
+    {selection && <p className="photo-inspect-selection" role="status" aria-live="polite" data-testid="photo-inspect-selection"><strong>{selection.label}</strong> · {COLOR_LABELS[selection.colorFamily]} · {selection.flags.includes('unseparated') ? (() => { const line = lines.find(item => item.stackId === selection.id); return line && !lineCountInvalid(line) ? `entered ${line.count} chips · check the photo for a missed second stack` : 'undecidable stack boundary · enter the chip count'; })() : `photo estimate ${selection.rawCount} chips${selection.confidence !== 'high' ? ' · needs review' : ''}`}</p>}
     <div className="photo-inspect-scroll" tabIndex={0} ref={scrollRef}>
       <div className={`photo-inspect-frame${zoomed ? ' is-zoomed' : ''}`}>
         {markers && stacks.length > 0 && <StackTagRail stacks={stacks} photo={photo} stage={stage} prefix="inspect" colors={colors} selectedId={selectedId} onSelect={onSelect} />}
@@ -278,7 +282,11 @@ function LineRow({ line, index, currency, colorMode, rawCount, marker, selected,
   const incomplete = countInvalid || valueInvalid;
   const flagLabels = [...new Set(line.flags)].map(flag => FLAG_LABELS[flag] ?? flag).join(' · ');
   const ambiguousBoundary = line.flags.includes('unseparated');
-  const status = ambiguousBoundary ? 'Undecidable stack boundary · inspect the photo and enter the chip count, or add separate stacks by hand' : line.flags.length
+  const status = ambiguousBoundary
+    ? countInvalid
+      ? 'Undecidable stack boundary · inspect the photo and enter the chip count, or add separate stacks by hand'
+      : `Undecidable boundary reconciled · ${line.count} chips entered; check the photo for a missed second stack`
+    : line.flags.length
     ? `${flagLabels}${line.source === 'edited' && !countInvalid ? ` · edited to ${line.count} (photo estimate: ${rawCount})` : line.source === 'verified' ? ' · count verified' : ''}`
     : line.source === 'manual'
       ? 'Added by hand'
@@ -615,7 +623,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
         <p className="hint">Line the camera up level with the stacks for an exact count. Unclear or hidden stacks always need a check.</p>
         {imageUrl && photo.detections.length === 0 && <img className="photo-preview" src={imageUrl} alt="Selected chip stacks" onClick={openInspector} />}
       </div>
-      {inspecting && imageUrl && <PhotoInspector imageUrl={imageUrl} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} stacks={photo.detections} markers={inspectMarkers} zoomed={inspectZoom} colors={markerColors} selectedId={selectedId} onSelect={setSelectedStackId} onToggleMarkers={() => setInspectMarkers(value => !value)} onToggleZoom={() => setInspectZoom(value => !value)} onClose={closeInspector} />}
+      {inspecting && imageUrl && <PhotoInspector imageUrl={imageUrl} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} stacks={photo.detections} lines={photo.lines} markers={inspectMarkers} zoomed={inspectZoom} colors={markerColors} selectedId={selectedId} onSelect={setSelectedStackId} onToggleMarkers={() => setInspectMarkers(value => !value)} onToggleZoom={() => setInspectZoom(value => !value)} onClose={closeInspector} />}
     </Sheet>;
   }
 
@@ -664,7 +672,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
           <button className="primary wide" data-testid="photo-review" ref={reviewRef} disabled={!readyToReview}>Review cash-out</button>
         </footer>
       </form>
-      {inspecting && imageUrl && <PhotoInspector imageUrl={imageUrl} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} stacks={photo.detections} markers={inspectMarkers} zoomed={inspectZoom} colors={markerColors} selectedId={selectedId} onSelect={setSelectedStackId} onToggleMarkers={() => setInspectMarkers(value => !value)} onToggleZoom={() => setInspectZoom(value => !value)} onClose={closeInspector} />}
+      {inspecting && imageUrl && <PhotoInspector imageUrl={imageUrl} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} stacks={photo.detections} lines={photo.lines} markers={inspectMarkers} zoomed={inspectZoom} colors={markerColors} selectedId={selectedId} onSelect={setSelectedStackId} onToggleMarkers={() => setInspectMarkers(value => !value)} onToggleZoom={() => setInspectZoom(value => !value)} onClose={closeInspector} />}
     </Sheet>;
   }
 

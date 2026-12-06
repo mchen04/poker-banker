@@ -472,7 +472,7 @@ export function photoCashoutReducer(state: PhotoCashoutState, action: PhotoCasho
       const lines = normalizeLines(state.lines);
       if (!lines.length) return { ...state, error: 'Add at least one stack before reviewing' };
       const invalidCount = invalidCountCount(lines);
-      const undecided = lines.filter(line => line.flags.includes('unseparated')).length;
+      const undecided = lines.filter(line => line.flags.includes('unseparated') && lineCountInvalid(line)).length;
       if (invalidCount) return { ...state, lines, error: undecided ? `${undecided === 1 ? 'A stack has' : `${undecided} stacks have`} an undecidable boundary. Inspect the photo and enter the chip count, or add separate stacks by hand, before review` : `${invalidCount === 1 ? 'A stack needs' : `${invalidCount} stacks need`} a whole number of chips from 1 to ${MAX_STACK_COUNT}. Fix the count or remove the stack before review` };
       const invalid = invalidValueCount(lines);
       if (invalid) return { ...state, lines, error: `${invalid === 1 ? 'A stack needs' : `${invalid} stacks need`} a chip value above zero. Enter a value or remove the stack before review` };

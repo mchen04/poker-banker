@@ -332,6 +332,20 @@ describe('photo cash-out impossible detection counts', () => {
     }
   });
 
+  it('reports the invalid count, not an undecidable boundary, when the unseparated row is reconciled', () => {
+    const detections = [
+      { ...stack('a', 'red', { x: 0, y: 0, width: 60, height: 80 }, 12), confidence: 'low' as const, flags: ['unseparated' as const] },
+      stack('b', 'white', { x: 80, y: 0, width: 60, height: 80 }, 8),
+    ];
+    let state = photoCashoutReducer(initialPhotoCashout(bindPhotoCashout(table(), 'p1', 'op-1'), currency), { type: 'detections', currency, photo: { width: 300, height: 200 }, detections });
+    state = photoCashoutReducer(state, { type: 'count', id: 'detected-1', count: '12' });
+    state = photoCashoutReducer(state, { type: 'count', id: 'detected-2', count: 'x' });
+    const attempted = photoCashoutReducer(state, { type: 'review' });
+    expect(attempted.phase).toBe('review');
+    expect(attempted.error).toContain('whole number');
+    expect(attempted.error).not.toContain('undecidable');
+  });
+
   it('starts an undecidable boundary line non-payable until the banker reconciles it', () => {
     const ambiguous = (): DetectedStack => ({ ...stack('a', 'red', { x: 0, y: 0, width: 60, height: 80 }, 12), confidence: 'low', flags: ['unseparated'] });
     const [line] = linesFromDetections([ambiguous()], currency);

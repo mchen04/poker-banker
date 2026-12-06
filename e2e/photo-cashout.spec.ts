@@ -1675,6 +1675,13 @@ test.describe('Photo cash out', () => {
     await expect(page.getByTestId('photo-review')).toBeDisabled();
     await expect(page.getByTestId('photo-count-error')).toContainText('Undecidable stack boundary');
     await count.fill('10');
+    await expect(page.getByTestId('photo-line-1')).toContainText('Undecidable boundary reconciled');
+    await expect(page.getByTestId('stack-badge-1')).toHaveAttribute('aria-label', /edited to 10 chips/);
+    await page.getByTestId('photo-inspect-open').click();
+    await page.getByTestId('inspect-tag-1').click();
+    await expect(page.getByTestId('photo-inspect-selection')).toContainText('entered 10 chips');
+    await expect(page.getByTestId('photo-inspect-selection')).not.toContainText('enter the chip count');
+    await page.getByTestId('photo-inspect-close').click();
     await page.getByTestId('photo-line-denomination-1').fill('5');
     await expect(page.getByTestId('photo-line-total-1')).toContainText('50');
     await expect(page.getByTestId('photo-total')).toContainText('50');
