@@ -64,30 +64,38 @@ export default async function (context: RecipeContext) {
   await page.getByTestId('stack-badge-1').press('Enter');
   await expect(page.getByTestId('photo-line-count-1')).toBeFocused();
   await step('photo-annotated-clear');
-  const badgeClearance = await page.evaluate(() => {
-    const boxes = [...document.querySelectorAll('.photo-stage .stack-box')].map(element => element.getBoundingClientRect());
-    const badges = [...document.querySelectorAll('.photo-stage .stack-badge')].map(element => element.getBoundingClientRect());
-    let overlap = 0;
-    for (const badge of badges) {
-      for (const box of boxes) {
-        const overlapX = Math.min(badge.right, box.right) - Math.max(badge.left, box.left);
-        const overlapY = Math.min(badge.bottom, box.bottom) - Math.max(badge.top, box.top);
-        if (overlapX > 0 && overlapY > 0) overlap += overlapX * overlapY;
-      }
-    }
-    return overlap;
-  });
-  expect(badgeClearance).toBe(0);
+  expect(await page.locator('[data-testid^="stack-tag-"]').count()).toBeGreaterThan(0);
+  expect(await page.locator('.photo-stage .stack-box').count()).toBeGreaterThan(0);
+  await expect(page.locator('.photo-stage .stack-tag')).toHaveCount(0);
   await expect(page.locator('.photo-stage .stack-badge')).toHaveCount(0);
+  const railClearance = await page.evaluate(() => {
+    const area = (a: DOMRect, b: DOMRect) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+    const image = document.querySelector('.photo-stage img.photo-frame')!.getBoundingClientRect();
+    const tags = [...document.querySelectorAll('[data-testid^="stack-tag-"]')].map(element => element.getBoundingClientRect());
+    const badges = [...document.querySelectorAll('.stack-jump-bar .stack-badge')].map(element => element.getBoundingClientRect());
+    return { tag: tags.reduce((total, tag) => total + area(tag, image), 0), badge: badges.reduce((total, badge) => total + area(badge, image), 0) };
+  });
+  expect(railClearance.tag).toBe(0);
+  expect(railClearance.badge).toBe(0);
   await expect(page.locator('.stack-jump-label')).toHaveText('Jump to stack');
   await expect(page.locator('.stack-jump-bar')).toBeVisible();
-  await expect(page.locator('.photo-badge-hint')).toHaveText('Numbered tags mark stacks. Use Jump to stack to open a row.');
+  await expect(page.locator('.photo-badge-hint')).toHaveText('Numbered tags above the photo match the outlines. Use Jump to stack to open a row.');
   await page.getByTestId('photo-inspect-open').click();
   await expect(page.getByTestId('photo-inspect')).toBeVisible();
   await expect(page.getByTestId('photo-inspect-close')).toBeFocused();
+  expect(await page.locator('[data-testid^="inspect-tag-"]').count()).toBeGreaterThan(0);
+  expect(await page.locator('.photo-inspect .stack-box').count()).toBeGreaterThan(0);
+  await expect(page.locator('.photo-inspect-stage .stack-tag')).toHaveCount(0);
+  const inspectClearance = await page.evaluate(() => {
+    const area = (a: DOMRect, b: DOMRect) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+    const image = document.querySelector('.photo-inspect img.photo-frame')!.getBoundingClientRect();
+    return [...document.querySelectorAll('[data-testid^="inspect-tag-"]')].reduce((total, tag) => total + area(tag.getBoundingClientRect(), image), 0);
+  });
+  expect(inspectClearance).toBe(0);
   await page.getByTestId('photo-inspect-markers').click();
   await expect(page.getByTestId('photo-inspect-markers')).toHaveText('Show markers');
   await expect(page.locator('.photo-inspect .stack-box')).toHaveCount(0);
+  await expect(page.locator('[data-testid^="inspect-tag-"]')).toHaveCount(0);
   await page.getByTestId('photo-inspect-markers').click();
   const fitBox = await page.locator('.photo-inspect img').boundingBox();
   await page.getByTestId('photo-inspect-zoom').click();

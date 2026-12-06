@@ -27,7 +27,7 @@ import {
   type PhotoCashoutLine,
 } from '../../domain/photo-cashout';
 import { submittedAt } from '../clock';
-import { initialStageSize, planBadges, type BadgePlan, type StageSize } from '../photo-cashout/badges';
+import { initialStageSize, planTagRail, type RailPlan, type StageSize } from '../photo-cashout/badges';
 import { analyzeChipPixels } from '../photo-cashout/vision';
 import { draftKey } from '../data';
 import { effectiveEntries } from '../../domain/timing';
@@ -101,15 +101,20 @@ function badgeLabel(stack: DetectedStack, line: PhotoCashoutLine | undefined): s
   return `${prefix}, photo estimate ${stack.rawCount} chips, unconfirmed${suffix}`;
 }
 
-function InspectMarkers({ stacks, photo, stage, plan }: { stacks: DetectedStack[]; photo: { width: number; height: number }; stage: StageSize; plan: BadgePlan }) {
-  const scaleX = stage.width / Math.max(1, photo.width);
-  const scaleY = stage.height / Math.max(1, photo.height);
-  return <div className="stack-overlay" aria-hidden="true">
-    <svg className="stack-boxes" viewBox={`0 0 ${photo.width} ${photo.height}`} preserveAspectRatio="none">
-      {stacks.map(stack => <rect key={stack.id} className={`stack-box${stack.confidence === 'high' ? '' : ' is-uncertain'}`} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />)}
-      {plan.placements.map((placement, index) => placement.nudged ? <line key={placement.id} className="stack-leader" data-testid={`inspect-leader-${index + 1}`} x1={(placement.x + plan.size / 2) / scaleX} y1={(placement.y + plan.size / 2) / scaleY} x2={placement.anchorX / scaleX} y2={placement.anchorY / scaleY} /> : null)}
-    </svg>
-    {plan.placements.map((placement, index) => <span key={placement.id} className={`stack-tag${stacks[index]?.confidence === 'high' ? '' : ' is-uncertain'}`} style={{ left: placement.x, top: placement.y }} data-testid={`inspect-tag-${index + 1}`}>#{index + 1}</span>)}
+function InspectMarkers({ stacks, photo }: { stacks: DetectedStack[]; photo: { width: number; height: number } }) {
+  return <svg className="stack-boxes" viewBox={`0 0 ${photo.width} ${photo.height}`} preserveAspectRatio="none" aria-hidden="true">
+    {stacks.map(stack => <rect key={stack.id} className={`stack-box${stack.confidence === 'high' ? '' : ' is-uncertain'}`} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />)}
+  </svg>;
+}
+
+function StackTagRail({ stacks, plan, active, prefix }: { stacks: DetectedStack[]; plan: RailPlan; active?: Set<string>; prefix: string }) {
+  return <div className={`stack-tag-rail${plan.flow ? ' is-flow' : ''}`} data-testid={`${prefix}-rail`} aria-hidden="true">
+    {plan.placements.map((placement, index) => {
+      const stack = stacks[index];
+      const uncertain = stack ? stack.confidence !== 'high' : false;
+      const removed = active ? !active.has(stack?.id ?? '') : false;
+      return <span key={placement.id} className={`stack-tag${uncertain ? ' is-uncertain' : ''}${removed ? ' is-removed' : ''}`} style={plan.flow ? undefined : { left: `${placement.x}px` }} data-testid={`${prefix}-tag-${index + 1}`}>#{index + 1}</span>;
+    })}
   </div>;
 }
 
@@ -118,7 +123,7 @@ function PhotoInspector({ imageUrl, photo, stacks, markers, zoomed, onToggleMark
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [stage, setStage] = useState<StageSize>({ width: 1, height: 1 });
-  const plan = useMemo(() => planBadges(stacks, photo, stage, { maxSize: 22 }), [stacks, photo, stage]);
+  const plan = useMemo(() => planTagRail(stacks, photo, stage), [stacks, photo, stage]);
 
   useLayoutEffect(() => {
     const element = frameRef.current;
@@ -168,23 +173,22 @@ function PhotoInspector({ imageUrl, photo, stacks, markers, zoomed, onToggleMark
       <button type="button" aria-pressed={zoomed} data-testid="photo-inspect-zoom" onClick={onToggleZoom}>{zoomed ? 'Fit to screen' : 'Zoom 2×'}</button>
     </div>
     <div className="photo-inspect-scroll" tabIndex={0}>
-      <div className={`photo-inspect-frame${zoomed ? ' is-zoomed' : ''}`} ref={frameRef} style={{ aspectRatio: `${photo.width} / ${photo.height}` }}>
-        <img className="photo-frame" src={imageUrl} alt={markers && stacks.length > 0 ? 'Chip stacks with numbered detections' : 'Chip stack photo'} decoding="sync" />
-        {markers && stacks.length > 0 && <InspectMarkers stacks={stacks} photo={photo} stage={stage} plan={plan} />}
+      <div className={`photo-inspect-frame${zoomed ? ' is-zoomed' : ''}`}>
+        {markers && stacks.length > 0 && <StackTagRail stacks={stacks} plan={plan} prefix="inspect" />}
+        <div className="photo-inspect-stage" ref={frameRef} style={{ aspectRatio: `${photo.width} / ${photo.height}` }}>
+          <img className="photo-frame" src={imageUrl} alt={markers && stacks.length > 0 ? 'Chip stacks with numbered detections' : 'Chip stack photo'} decoding="sync" />
+          {markers && stacks.length > 0 && <InspectMarkers stacks={stacks} photo={photo} />}
+        </div>
       </div>
     </div>
   </div>;
 }
 
-function StackOverlay({ stacks, photo, stage, plan, active }: { stacks: DetectedStack[]; photo: { width: number; height: number }; stage: StageSize; plan: BadgePlan; active: Set<string> }) {
-  const scaleX = stage.width / Math.max(1, photo.width);
-  const scaleY = stage.height / Math.max(1, photo.height);
+function StackOverlay({ stacks, photo, active }: { stacks: DetectedStack[]; photo: { width: number; height: number }; active: Set<string> }) {
   return <div className="stack-overlay" aria-hidden="true">
     <svg className="stack-boxes" viewBox={`0 0 ${photo.width} ${photo.height}`} preserveAspectRatio="none" aria-hidden="true">
       {stacks.map(stack => <rect key={stack.id} className={`stack-box${stack.confidence === 'high' ? '' : ' is-uncertain'}${active.has(stack.id) ? '' : ' is-removed'}`} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />)}
-      {plan.placements.map((placement, index) => placement.nudged ? <line key={placement.id} className="stack-leader" data-testid={`stack-leader-${index + 1}`} x1={(placement.x + plan.size / 2) / scaleX} y1={(placement.y + plan.size / 2) / scaleY} x2={placement.anchorX / scaleX} y2={placement.anchorY / scaleY} /> : null)}
     </svg>
-    {plan.placements.map((placement, index) => <span key={placement.id} className={`stack-tag${stacks[index]?.confidence === 'high' ? '' : ' is-uncertain'}`} style={{ left: placement.x, top: placement.y }} aria-hidden="true" data-testid={`stack-tag-${index + 1}`}>#{index + 1}</span>)}
   </div>;
 }
 
@@ -517,7 +521,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
           : !photo.completenessConfirmed
             ? { testId: 'photo-completeness-hint', text: 'Check “Every stack is accounted for”.' }
             : null;
-  const badgePlan = useMemo(() => planBadges(photo.detections, { width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }, stage), [photo.detections, photo.photo, stage]);
+  const tagPlan = useMemo(() => planTagRail(photo.detections, { width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }, stage), [photo.detections, photo.photo, stage]);
   const linesByStackId = useMemo(() => new Map(photo.lines.filter(line => line.stackId).map(line => [line.stackId!, line])), [photo.lines]);
   const captureLabel = photo.loadingPhoto ? 'Reading photo…' : 'Take photo';
   const captureInput = <input data-testid="photo-input-camera" className="sr-only" type="file" accept="image/*" capture="environment" aria-label={photo.phase === 'capture' ? 'Take photo of the chip stacks' : 'Retake photo of the chip stacks'} disabled={!draft.ready || saving} onChange={event => { void choose(event); }} />;
@@ -555,14 +559,17 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
         <div className="photo-fields money-fields" ref={fieldsRef}>
           <p className="money-player" data-testid="photo-player">{player.display_name}</p>
           <div className="photo-review-top">
-            <div className="photo-stage" ref={stageRef} style={{ aspectRatio: `${photo.photo?.width ?? 1} / ${photo.photo?.height ?? 1}`, width: `min(100%, calc(var(--photo-stage-height) * ${(photo.photo?.width ?? 1) / (photo.photo?.height ?? 1)}))` }}>
-              <img className="photo-frame" src={imageUrl} alt="Chip stacks with numbered detections" decoding="sync" onClick={openInspector} />
-              <StackOverlay stacks={photo.detections} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} stage={stage} plan={badgePlan} active={activeStackIds} />
+            <div className="photo-stage-figure" style={{ width: `min(100%, calc(var(--photo-stage-height) * ${(photo.photo?.width ?? 1) / (photo.photo?.height ?? 1)}))` }}>
+              {photo.detections.length > 0 && <StackTagRail stacks={photo.detections} plan={tagPlan} active={activeStackIds} prefix="stack" />}
+              <div className="photo-stage" ref={stageRef} style={{ aspectRatio: `${photo.photo?.width ?? 1} / ${photo.photo?.height ?? 1}`, width: '100%' }}>
+                <img className="photo-frame" src={imageUrl} alt="Chip stacks with numbered detections" decoding="sync" onClick={openInspector} />
+                <StackOverlay stacks={photo.detections} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} active={activeStackIds} />
+              </div>
             </div>
             <div className="photo-review-controls">
               <div className="photo-stage-tools"><button type="button" className="photo-inspect-open" data-testid="photo-inspect-open" ref={inspectOpenRef} aria-haspopup="dialog" aria-expanded={inspecting} onClick={openInspector}>Inspect photo</button></div>
               {photo.detections.length > 0 && <StackJumpBar stacks={photo.detections} active={activeStackIds} linesByStackId={linesByStackId} onFocus={focusLine} badgeRef={firstBadgeRef} />}
-              {photo.detections.length > 0 && <p className="hint photo-badge-hint">Numbered tags mark stacks. Use Jump to stack to open a row.</p>}
+              {photo.detections.length > 0 && <p className="hint photo-badge-hint">Numbered tags above the photo match the outlines. Use Jump to stack to open a row.</p>}
             </div>
           </div>
           <div className="photo-mode segmented" role="radiogroup" aria-label="Denomination assignment">
