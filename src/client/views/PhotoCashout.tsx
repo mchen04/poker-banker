@@ -30,6 +30,7 @@ import { submittedAt } from '../clock';
 import { initialStageSize, planBadges, type BadgePlan, type StageSize } from '../photo-cashout/badges';
 import { analyzeChipPixels } from '../photo-cashout/vision';
 import { draftKey } from '../data';
+import { effectiveEntries } from '../../domain/timing';
 import { decimal, entryLabels, ErrorText, methodLabel, money, Sheet, useClient, useDraft } from './common';
 
 type PhotoDraft = { op_id: string; amount_minor: string; paid_now: boolean; method: string | null; note: string; occurred_at: string; lines_sig: string; completeness: boolean };
@@ -194,6 +195,8 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   const [imageUrl, setImageUrl] = useState('');
   const [localError, setLocalError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [draftConflict, setDraftConflict] = useState(false);
+  const cashoutIds = useRef<Set<string> | null>(null);
   const submitting = useRef(false);
   const mountedRef = useRef(true);
   const photoRequestRef = useRef(0);
@@ -237,11 +240,20 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   }, [photo.phase]);
 
   useEffect(() => {
+    if (photo.phase === 'capture') return;
     if (!draft.ready || draft.reviewRequired || saving) return;
     const saved = JSON.stringify({ amount_minor: draft.value.amount_minor, paid_now: draft.value.paid_now, method: draft.value.method, note: draft.value.note, occurred_at: draft.value.occurred_at, lines_sig: draft.value.lines_sig, completeness: draft.value.completeness });
     if (saved === draftSignature) return;
     draft.update({ ...draft.value, ...draftSnapshot });
-  }, [draftSignature, draft.ready, draft.reviewRequired, saving]);
+  }, [draftSignature, draft.ready, draft.reviewRequired, saving, photo.phase]);
+
+  const playerCashouts = useMemo(() => new Set(effectiveEntries(state!.entries).filter(entry => entry.kind === 'cash_out' && entry.player_id === playerId).map(entry => entry.id)), [state!.entries, playerId]);
+
+  useEffect(() => {
+    if (!cashoutIds.current) { cashoutIds.current = playerCashouts; return; }
+    if (saving) return;
+    for (const id of playerCashouts) if (!cashoutIds.current.has(id)) { setDraftConflict(true); return; }
+  }, [playerCashouts, saving]);
 
   useEffect(() => {
     const removed = pendingRowFocus.current;
@@ -272,6 +284,14 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
     photoRequestRef.current += 1;
     dispatch({ type: 'thaw' });
     open(null);
+  }
+
+  function continueDraft() {
+    draft.acknowledgeReview();
+    cashoutIds.current = playerCashouts;
+    setDraftConflict(false);
+    setLocalError('');
+    dispatch({ type: 'fail', message: '' });
   }
 
   async function choose(event: ChangeEvent<HTMLInputElement>) {
@@ -341,7 +361,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   }
 
   async function submit() {
-    if (submitting.current || saving || !draft.ready || draft.reviewRequired || overflow) return;
+    if (submitting.current || saving || !draft.ready || draft.reviewRequired || draftConflict || overflow) return;
     const problem = checkBinding(photo.binding, state!);
     if (problem) { dispatch({ type: 'fail', message: bindingMessage(problem, state!) }); return; }
     const plan = planCashout(photo, state!);
@@ -447,7 +467,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
           </div>
           {photo.lines.some(line => line.needsVerification) && <div className="uncertain-note warning" role="status" data-testid="photo-uncertain"><strong>Check the flagged stacks</strong><span>{photo.lines.filter(line => line.needsVerification).map(line => `${line.label}: ${[...new Set(line.flags)].map(flag => FLAG_LABELS[flag] ?? flag).join(', ') || (line.source === 'manual' ? 'added by hand' : 'needs a check')}`).join(' · ')}</span></div>}
           {(draft.error || error) && <ErrorText text={draft.error || error} />}
-          {draft.reviewRequired && <div className="uncertain-note warning" role="alert" data-testid="photo-draft-conflict"><strong>This cash-out changed in another tab</strong><span>Check the saved ledger before confirming. If you intend a later payout, review the latest draft and continue as a fresh cash-out.</span><button type="button" className="wide" onClick={draft.acknowledgeReview}>Continue with this draft</button></div>}
+          {(draft.reviewRequired || draftConflict) && <div className="uncertain-note warning" role="alert" data-testid="photo-draft-conflict"><strong>This cash-out changed in another tab</strong><span>Check the saved ledger before confirming. If you intend a later payout, review the latest draft and continue as a fresh cash-out.</span><button type="button" className="wide" onClick={continueDraft}>Continue with this draft</button></div>}
         </div>
         <footer className="photo-actions-footer money-actions">
           <p className="photo-running-total" data-testid="photo-total">{photo.lines.length === 0 ? 'No stacks' : overflow ? 'Total too large' : allLinesComplete ? readyToReview ? 'Confirmed total' : 'Unconfirmed total' : `Subtotal (${completeCount} of ${photo.lines.length} ${photo.lines.length === 1 ? 'stack' : 'stacks'})`} <strong>{photo.lines.length === 0 || overflow || (!allLinesComplete && completeCount === 0) ? '—' : totalText}</strong></p>
@@ -472,11 +492,11 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
         <label className="photo-note">Note<input data-testid="photo-note" value={photo.note} maxLength={500} onChange={event => dispatch({ type: 'note', note: event.target.value })} /></label>
         <label className="photo-note">Entry time<input type="datetime-local" step="1" data-testid="photo-time" value={photo.occurredAt} onChange={event => dispatch({ type: 'occurredAt', occurredAt: event.target.value })} /></label>
         {(draft.error || error) && <ErrorText text={draft.error || error} />}
-        {draft.reviewRequired && <div className="uncertain-note warning" role="alert" data-testid="photo-draft-conflict"><strong>This cash-out changed in another tab</strong><span>Check the saved ledger before confirming. If you intend a later payout, review the latest draft and continue as a fresh cash-out.</span><button type="button" className="wide" onClick={draft.acknowledgeReview}>Continue with this draft</button></div>}
+        {(draft.reviewRequired || draftConflict) && <div className="uncertain-note warning" role="alert" data-testid="photo-draft-conflict"><strong>This cash-out changed in another tab</strong><span>Check the saved ledger before confirming. If you intend a later payout, review the latest draft and continue as a fresh cash-out.</span><button type="button" className="wide" onClick={continueDraft}>Continue with this draft</button></div>}
       </div>
       <footer className="photo-confirm-actions money-actions">
         <button type="button" className="wide" data-testid="photo-back" ref={backRef} disabled={saving} onClick={() => dispatch({ type: 'back' })}>Back to stacks</button>
-        <button type="button" className="primary wide" data-testid="photo-confirm" disabled={saving || !draft.ready || overflow || draft.reviewRequired || unverifiedCount > 0 || countIssues > 0 || invalidCount > 0 || !photo.completenessConfirmed} onClick={() => { void submit(); }}>{saving ? 'Confirming…' : 'Confirm cash-out'}</button>
+        <button type="button" className="primary wide" data-testid="photo-confirm" disabled={saving || !draft.ready || overflow || draft.reviewRequired || draftConflict || unverifiedCount > 0 || countIssues > 0 || invalidCount > 0 || !photo.completenessConfirmed} onClick={() => { void submit(); }}>{saving ? 'Confirming…' : 'Confirm cash-out'}</button>
       </footer>
     </div>
   </Sheet>;

@@ -713,6 +713,39 @@ test.describe('Photo cash out', () => {
     await second.close();
   });
 
+  test('blocks a second tab that opened before the first payout was recorded', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo stale tab');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    const second = await page.context().newPage();
+    await second.goto('/');
+    await workspaceReady(second);
+    await openMoney(second, player.id, 'Cash out');
+    await second.getByTestId('photo-cashout-open').click();
+    await expect(second.getByTestId('photo-input-camera')).toBeVisible();
+    await attachStackPhoto(page);
+    await verifyEveryStack(page);
+    const counts = await Promise.all([1, 2].map(index => page.getByTestId(`photo-line-count-${index}`).inputValue()));
+    const total = counts.reduce((sum, value) => sum + Number(value) * 5, 0);
+    await page.getByTestId('photo-review').click();
+    await expect(page.getByTestId('photo-confirm')).toBeVisible();
+    await page.getByTestId('photo-confirm').click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await attachStackPhoto(second);
+    await verifyEveryStack(second);
+    await second.getByTestId('photo-review').click();
+    await expect(second.getByTestId('photo-confirm')).toBeVisible();
+    await expect(second.getByTestId('photo-draft-conflict')).toBeVisible();
+    await expect(second.getByTestId('photo-confirm')).toBeDisabled();
+    await second.getByRole('button', { name: 'Continue with this draft' }).click();
+    await expect(second.getByTestId('photo-draft-conflict')).toHaveCount(0);
+    await expect(second.getByTestId('photo-confirm')).toBeEnabled();
+    const cashOuts = (await current(page)).entries.filter(entry => entry.kind === 'cash_out');
+    expect(cashOuts).toHaveLength(1);
+    expect(cashOuts[0]!.amount_minor).toBe(String(total * 100));
+    await second.close();
+  });
+
   test('keeps the first stack header and controls reachable on narrow phones', async ({ page }) => {
     const { player } = await startTable(page, 'Photo first stack reach');
     await openMoney(page, player.id, 'Cash out');

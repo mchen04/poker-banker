@@ -12,6 +12,8 @@ const PHOTO_ROOT = process.env.POKER_PHOTO_ROOT ?? '/Users/michaelchen/.cache/su
 const REQUIRED_PHOTOS = process.env.POKER_REQUIRE_REAL_PHOTOS === '1' || Boolean(process.env.POKER_PHOTO_DIR || process.env.POKER_PHOTO_ROOT);
 if (REQUIRED_PHOTOS && !existsSync(PHOTO_DIR)) throw new Error(`Missing photo directory: ${PHOTO_DIR}`);
 if (REQUIRED_PHOTOS && !existsSync(PHOTO_ROOT)) throw new Error(`Missing photo root: ${PHOTO_ROOT}`);
+if (REQUIRED_PHOTOS && !existsSync(join(PHOTO_ROOT, 'candidates/chips_3915268515.jpg'))) throw new Error(`Missing photo: ${join(PHOTO_ROOT, 'candidates/chips_3915268515.jpg')}`);
+if (REQUIRED_PHOTOS && !existsSync(join(PHOTO_ROOT, 'heldout/ab5602_poker_chips.jpg'))) throw new Error(`Missing photo: ${join(PHOTO_ROOT, 'heldout/ab5602_poker_chips.jpg')}`);
 const photos = existsSync(PHOTO_DIR);
 const work = photos ? mkdtempSync(join(tmpdir(), 'pb-photo-')) : '';
 afterAll(() => { if (work) rmSync(work, { recursive: true, force: true }); });
@@ -403,7 +405,7 @@ describe('vision on synthetic stacks', () => {
     expect(Math.abs(stack.bbox.height - 260)).toBeLessThanOrEqual(6);
   });
 
-  it('detects a known count on clear input downscaled below 0.6 scale', () => {
+  it('detects a known count on clear input downscaled at or below 0.6 scale', () => {
     const image = syntheticDownscaledStack(13, 1600, 900, 20);
     const stacks = analyzeChipPixels(image.rgba, 1600, 900);
     expect(stacks).toHaveLength(1);
@@ -428,6 +430,24 @@ describe('vision on synthetic stacks', () => {
       const label = `${width}x${height} pitch=${chipHeight} body=${bodyWidth}`;
       for (const stack of stacks) {
         if (stack.rawCount !== 13) expect(stack.confidence === 'high' && stack.flags.length === 0, label).toBe(false);
+      }
+    }
+  });
+
+  it('flags unresolvable chip pitch instead of a high-confidence downscaled count', () => {
+    const cases: [number, number, number, number][] = [
+      [2000, 768, 7, 120], [2000, 768, 7, 164],
+      [1300, 768, 8, 120], [1300, 768, 8, 200], [1300, 768, 8, 320],
+      [1300, 900, 7, 120], [1300, 900, 7, 200], [1300, 900, 7, 320],
+    ];
+    const chips = 20;
+    for (const [width, height, chipHeight, bodyWidth] of cases) {
+      const image = syntheticDownscaledStack(chips, width, height, chipHeight, bodyWidth);
+      const stacks = analyzeChipPixels(image.rgba, width, height);
+      const label = `${width}x${height} pitch=${chipHeight} body=${bodyWidth}`;
+      expect(stacks, label).toHaveLength(1);
+      for (const stack of stacks) {
+        if (stack.rawCount !== chips) expect(stack.confidence === 'high' && stack.flags.length === 0, label).toBe(false);
       }
     }
   });

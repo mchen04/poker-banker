@@ -829,7 +829,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (sparseFill) flags.push('sparse_fill');
     if (strength < 0.22 || maxLum - minLum < 24) flags.push('low_contrast');
     if (!repeatedSeams) flags.push('no_layers');
-    if (disagreement > 2 || (repeatedSeams && disagreement === 1)) flags.push('pitch_mismatch');
+    if (disagreement > 2 || (repeatedSeams && disagreement >= 1 && scaled.scale < 1)) flags.push('pitch_mismatch');
     if (nearEdge || top <= 1 || bottom >= workHeight - 2) flags.push('edge_cut');
     if (top > boundaryDepth && brightBoundary(pixels, workWidth, workHeight, innerLeft, innerRight, top, -1, boundaryDepth, bodyLum, clues.bgLum)) flags.push('reflection');
     if (bottom + boundaryDepth < workHeight && brightBoundary(pixels, workWidth, workHeight, innerLeft, innerRight, bottom, 1, boundaryDepth, bodyLum, clues.bgLum)) flags.push('reflection');
@@ -876,7 +876,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (aspect < 0.8 && strength < 0.32) flags.push('top_down');
 
     let confidence: StackConfidence = 'high';
-    if (mixed || flags.includes('low_contrast') || disagreement > 2 || (disagreement > 1 && fromPeaks < 3) || (repeatedSeams && disagreement === 1) || flags.includes('tilted')) confidence = 'medium';
+    if (mixed || flags.includes('low_contrast') || disagreement > 2 || (disagreement > 1 && fromPeaks < 3) || (repeatedSeams && disagreement >= 1 && scaled.scale < 1) || flags.includes('tilted')) confidence = 'medium';
     if (mixed && (disagreement > 2 || flags.includes('low_contrast') || flags.includes('tilted'))) confidence = 'low';
     if (flags.includes('top_down') || (flags.includes('reflection') && mixed)) confidence = 'low';
     if (flags.includes('reflection') || flags.includes('edge_cut') || flags.includes('unseparated') || sparseFill) confidence = confidence === 'high' ? 'medium' : confidence;
@@ -885,7 +885,12 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (strength < 0.16) confidence = 'low';
     if (flags.includes('occluded') || flags.includes('reflection')) confidence = 'low';
     if (run.forceLow) { confidence = 'low'; flags.push('top_down', 'mixed_colors', 'occluded'); }
-    if (scaled.scale < 0.7 && confidence === 'high' && ((pitch < 10 && count >= 5) || (pitch > 10 && disagreement > 0))) { confidence = 'medium'; if (!flags.includes('pitch_mismatch')) flags.push('pitch_mismatch'); }
+    if (scaled.scale < 0.7 && repeatedSeams && confidence === 'high') {
+      const fine = pitch > minPitch ? autocorrelationPitch(signal, top, bottom, 2, Math.max(2, Math.round(pitch) - 1)) : { pitch: 0, strength: 0 };
+      const aliased = fine.pitch >= 2 && fine.strength >= 0.5 && pitch / fine.pitch >= 1.7;
+      if (aliased || strength < 0.5) { confidence = 'medium'; if (!flags.includes('pitch_mismatch')) flags.push('pitch_mismatch'); }
+    }
+    if (scaled.scale < 0.7 && confidence === 'high' && ((pitch <= 10 && count >= 5) || (pitch > 10 && disagreement > 0))) { confidence = 'medium'; if (!flags.includes('pitch_mismatch')) flags.push('pitch_mismatch'); }
 
     const edgeFragment = run.forceLow && flags.includes('edge_cut') && stackWidth < workWidth * 0.1;
     if (edgeFragment) continue;
