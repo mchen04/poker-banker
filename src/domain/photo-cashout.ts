@@ -152,6 +152,14 @@ export function invalidValueCount(lines: readonly PhotoCashoutLine[]): number {
   return lines.filter(lineValueInvalid).length;
 }
 
+export function lineComplete(line: PhotoCashoutLine): boolean {
+  return !lineCountInvalid(line) && !lineValueInvalid(line);
+}
+
+export function completeLineCount(lines: readonly PhotoCashoutLine[]): number {
+  return lines.filter(lineComplete).length;
+}
+
 export function lineTotal(line: PhotoCashoutLine): bigint {
   if (lineCountInvalid(line) || lineValueInvalid(line)) return 0n;
   return BigInt(line.count) * BigInt(line.denomination);

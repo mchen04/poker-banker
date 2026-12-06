@@ -3,6 +3,7 @@ import {
   bindingMessage,
   cashoutTotalText,
   checkBinding,
+  completeLineCount,
   confirmableTotalText,
   initialPhotoCashout,
   MAX_STACK_COUNT,
@@ -86,7 +87,18 @@ function loadElement(url: string, draw: (width: number, height: number, image: H
   image.src = url;
 }
 
-function StackOverlay({ stacks, photo, stage, plan, active, onFocus }: { stacks: DetectedStack[]; photo: { width: number; height: number }; stage: StageSize; plan: BadgePlan; active: Set<string>; onFocus: (stackId: string) => void }) {
+function badgeLabel(stack: DetectedStack, line: PhotoCashoutLine | undefined): string {
+  const color = COLOR_LABELS[stack.colorFamily].toLowerCase();
+  const suffix = stack.confidence === 'high' ? '' : ', needs review';
+  if (!line) return `${stack.label}, ${color}, photo estimate ${stack.rawCount} chips${suffix}, removed from this cash-out`;
+  const prefix = `Jump to ${stack.label}, ${color}`;
+  if (lineCountInvalid(line)) return line.source === 'edited' ? `${prefix}, count needs fix (photo estimate ${stack.rawCount} chips)${suffix}` : `${prefix}, photo estimate ${stack.rawCount} chips, count needs fix${suffix}`;
+  if (line.source === 'verified') return `${prefix}, verified ${line.count} chips (photo estimate ${stack.rawCount})${suffix}`;
+  if (line.source === 'edited') return `${prefix}, edited to ${line.count} chips (photo estimate ${stack.rawCount})${suffix}`;
+  return `${prefix}, photo estimate ${stack.rawCount} chips, unconfirmed${suffix}`;
+}
+
+function StackOverlay({ stacks, photo, stage, plan, active, linesByStackId, onFocus }: { stacks: DetectedStack[]; photo: { width: number; height: number }; stage: StageSize; plan: BadgePlan; active: Set<string>; linesByStackId: Map<string, PhotoCashoutLine>; onFocus: (stackId: string) => void }) {
   const scaleX = stage.width / Math.max(1, photo.width);
   const scaleY = stage.height / Math.max(1, photo.height);
   return <div className="stack-overlay" role="group" aria-label={`${stacks.length} detected chip stacks`}>
@@ -99,27 +111,27 @@ function StackOverlay({ stacks, photo, stage, plan, active, onFocus }: { stacks:
       if (!placement) return null;
       const uncertain = stack.confidence !== 'high';
       const available = active.has(stack.id);
-      const label = `Jump to ${stack.label}, ${COLOR_LABELS[stack.colorFamily].toLowerCase()}, ${stack.rawCount} chips${uncertain ? ', needs review' : ''}${available ? '' : ', removed from this cash-out'}`;
-      return <button key={stack.id} type="button" className={`stack-badge${uncertain ? ' is-uncertain' : ''}${available ? '' : ' is-removed'}`} style={{ left: placement.x, top: placement.y }} tabIndex={available ? 0 : -1} aria-disabled={!available} aria-label={label} data-testid={`stack-badge-${index + 1}`} onClick={available ? () => onFocus(stack.id) : undefined}>#{index + 1}{uncertain ? ' !' : ''}</button>;
+      return <button key={stack.id} type="button" className={`stack-badge${uncertain ? ' is-uncertain' : ''}${available ? '' : ' is-removed'}`} style={{ left: placement.x, top: placement.y }} tabIndex={available ? 0 : -1} aria-disabled={!available} aria-label={badgeLabel(stack, linesByStackId.get(stack.id))} data-testid={`stack-badge-${index + 1}`} onClick={available ? () => onFocus(stack.id) : undefined}>#{index + 1}{uncertain ? ' !' : ''}</button>;
     })}
   </div>;
 }
 
-function StackJumpBar({ stacks, active, onFocus }: { stacks: DetectedStack[]; active: Set<string>; onFocus: (stackId: string) => void }) {
+function StackJumpBar({ stacks, active, linesByStackId, onFocus }: { stacks: DetectedStack[]; active: Set<string>; linesByStackId: Map<string, PhotoCashoutLine>; onFocus: (stackId: string) => void }) {
   return <div className="stack-jump-bar" role="group" aria-label="Detected chip stacks">
     {stacks.map((stack, index) => {
       const uncertain = stack.confidence !== 'high';
       const available = active.has(stack.id);
-      return <button key={stack.id} type="button" className={`stack-badge stack-badge-pill${uncertain ? ' is-uncertain' : ''}${available ? '' : ' is-removed'}`} tabIndex={available ? 0 : -1} aria-disabled={!available} aria-label={`Jump to ${stack.label}, ${COLOR_LABELS[stack.colorFamily].toLowerCase()}, ${stack.rawCount} chips${uncertain ? ', needs review' : ''}${available ? '' : ', removed from this cash-out'}`} data-testid={`stack-badge-${index + 1}`} onClick={available ? () => onFocus(stack.id) : undefined}>#{index + 1}{uncertain ? ' !' : ''}</button>;
+      return <button key={stack.id} type="button" className={`stack-badge stack-badge-pill${uncertain ? ' is-uncertain' : ''}${available ? '' : ' is-removed'}`} tabIndex={available ? 0 : -1} aria-disabled={!available} aria-label={badgeLabel(stack, linesByStackId.get(stack.id))} data-testid={`stack-badge-${index + 1}`} onClick={available ? () => onFocus(stack.id) : undefined}>#{index + 1}{uncertain ? ' !' : ''}</button>;
     })}
   </div>;
 }
 
-function LineRow({ line, index, currency, colorMode, onChangeDenomination, onCount, onConfirmCount, onRemove, onQuick, quick, onFocusRef }: {
+function LineRow({ line, index, currency, colorMode, rawCount, onChangeDenomination, onCount, onConfirmCount, onRemove, onQuick, quick, onFocusRef }: {
   line: PhotoCashoutLine;
   index: number;
   currency: string;
   colorMode: boolean;
+  rawCount: number;
   onChangeDenomination: (value: string) => void;
   onCount: (count: string) => void;
   onConfirmCount: () => void;
@@ -131,6 +143,18 @@ function LineRow({ line, index, currency, colorMode, onChangeDenomination, onCou
   const total = lineTotal(line);
   const provenance = lineProvenance(line);
   const countInvalid = lineCountInvalid(line);
+  const valueInvalid = lineValueInvalid(line);
+  const incomplete = countInvalid || valueInvalid;
+  const flagLabels = [...new Set(line.flags)].map(flag => FLAG_LABELS[flag] ?? flag).join(' · ');
+  const status = line.flags.length
+    ? `${flagLabels}${line.source === 'edited' && !countInvalid ? ` · edited to ${line.count} (photo estimate: ${rawCount})` : line.source === 'verified' ? ' · count verified' : ''}`
+    : line.source === 'manual'
+      ? 'Added by hand'
+      : line.source === 'verified'
+        ? `Count verified (photo estimate: ${rawCount} chips)`
+        : line.source === 'edited'
+          ? countInvalid ? `Check chip count (photo estimate: ${rawCount})` : `Edited to ${line.count} chips (photo estimate: ${rawCount})`
+          : 'Photo estimate · confirm the count';
   return <li className={`chip-line${lineNeedsAction(line) || lineValueInvalid(line) || countInvalid ? ' needs-verification' : ''}`} data-testid={`photo-line-${index + 1}`}>
     <div className="chip-line-head">
       <span className={`stack-swatch color-${line.colorFamily}`} aria-hidden="true" />
@@ -139,7 +163,7 @@ function LineRow({ line, index, currency, colorMode, onChangeDenomination, onCou
       <button type="button" className="text-button chip-remove" aria-label={`Remove ${line.label}`} data-testid={`photo-line-remove-${index + 1}`} onClick={onRemove}>Remove</button>
     </div>
     <div className={line.needsVerification ? 'line-verification' : 'line-confirmation'} data-testid={`photo-line-verification-${index + 1}`}>
-      <p className="line-flags">{line.flags.length ? [...new Set(line.flags)].map(flag => FLAG_LABELS[flag] ?? flag).join(' · ') : line.source === 'manual' ? 'added by hand' : 'Photo estimate · confirm the count'}</p>
+      <p className="line-flags">{status}</p>
       <div className="verify-actions">
         <button type="button" className={`text-button verify-count${line.countConfirmed ? ' is-verified' : ''}`} aria-pressed={line.countConfirmed} data-testid={`photo-line-confirm-count-${index + 1}`} onClick={onConfirmCount} disabled={line.countConfirmed || countInvalid}>{line.countConfirmed ? 'Count verified' : countInvalid ? 'Check chip count' : `Confirm count ${line.count}`}</button>
         <span className={`verification-state${line.denominationConfirmed ? ' is-verified' : ''}`} data-testid={`photo-line-value-state-${index + 1}`}>{line.denominationConfirmed ? 'Value verified' : 'Value not verified'}</span>
@@ -152,7 +176,7 @@ function LineRow({ line, index, currency, colorMode, onChangeDenomination, onCou
         <button type="button" aria-label={`Add one chip to ${line.label}`} disabled={countInvalid || line.count >= MAX_STACK_COUNT} onClick={() => onCount(String(line.count + 1))}>+</button>
       </div>
       <label className="denomination-field"><span>Each</span><input data-testid={`photo-line-denomination-${index + 1}`} aria-label={`${line.label} denomination in ${currency}`} aria-invalid={lineValueInvalid(line)} inputMode="decimal" autoComplete="off" value={line.denominationText} onChange={event => onChangeDenomination(event.target.value)} /></label>
-      <output className="line-total" data-testid={`photo-line-total-${index + 1}`} aria-label={`${line.label} total ${money(String(total), currency)}`}>{money(String(total), currency)}</output>
+      <output className={`line-total${incomplete ? ' is-incomplete' : ''}`} data-testid={`photo-line-total-${index + 1}`} aria-label={incomplete ? `${line.label} total incomplete` : `${line.label} total ${money(String(total), currency)}`}>{incomplete ? '—' : money(String(total), currency)}</output>
     </div>
     {line.countError && <p className="line-value-error" role="status" data-testid={`photo-line-count-error-${index + 1}`}>{line.countError}</p>}
     {line.denominationError && <p className="line-value-error" role="status" data-testid={`photo-line-value-error-${index + 1}`}>{line.denominationError}</p>}
@@ -301,14 +325,18 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
 
   const totalText = money(cashoutTotalText(photo.lines), currency);
   const confirmedTotalText = money(confirmableTotalText(photo.lines), currency);
+  const completeCount = completeLineCount(photo.lines);
+  const allLinesComplete = photo.lines.length > 0 && completeCount === photo.lines.length;
   const unverifiedCount = unconfirmedCount(photo.lines);
   const countIssues = invalidCountCount(photo.lines);
   const invalidCount = invalidValueCount(photo.lines);
-  const readyToReview = draft.ready && unverifiedCount === 0 && countIssues === 0 && invalidCount === 0 && photo.completenessConfirmed;
+  const readyToReview = photo.lines.length > 0 && draft.ready && unverifiedCount === 0 && countIssues === 0 && invalidCount === 0 && photo.completenessConfirmed;
   const countPending = unconfirmedCountCount(photo.lines);
   const valuePending = unconfirmedValueCount(photo.lines);
   const error = photo.error || localError;
-  const blocker = countIssues > 0
+  const blocker = photo.lines.length === 0
+    ? { testId: 'photo-no-stacks', text: 'Add at least one stack.' }
+    : countIssues > 0
     ? { testId: 'photo-count-error', text: countIssues === 1 ? `Fix the chip count on 1 stack (1–${MAX_STACK_COUNT}).` : `Fix chip counts on ${countIssues} stacks (1–${MAX_STACK_COUNT}).` }
     : invalidCount > 0
       ? { testId: 'photo-invalid-count', text: invalidCount === 1 ? 'Enter a chip value for 1 stack.' : `Enter chip values for ${invalidCount} stacks.` }
@@ -320,6 +348,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
             ? { testId: 'photo-completeness-hint', text: 'Check “Every stack is accounted for”.' }
             : null;
   const badgePlan = useMemo(() => planBadges(photo.detections, { width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }, stage), [photo.detections, photo.photo, stage]);
+  const linesByStackId = useMemo(() => new Map(photo.lines.filter(line => line.stackId).map(line => [line.stackId!, line])), [photo.lines]);
   const captureLabel = photo.loadingPhoto ? 'Reading photo…' : 'Take photo';
   const captureInput = <input data-testid="photo-input-camera" className="sr-only" type="file" accept="image/*" capture="environment" aria-label={photo.phase === 'capture' ? 'Take photo of the chip stacks' : 'Retake photo of the chip stacks'} disabled={!draft.ready || saving} onChange={event => { void choose(event); }} />;
   const uploadInput = <input data-testid="photo-input-upload" className="sr-only" type="file" accept="image/*" aria-label={photo.phase === 'capture' ? 'Attach existing chip stack photo' : 'Choose another chip stack photo'} disabled={!draft.ready || saving} onChange={event => { void choose(event); }} />;
@@ -352,17 +381,17 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
           <p className="money-player" data-testid="photo-player">{player.display_name}</p>
           <div className="photo-stage" ref={stageRef} style={{ aspectRatio: `${photo.photo?.width ?? 1} / ${photo.photo?.height ?? 1}`, width: `min(100%, calc(var(--photo-stage-height) * ${(photo.photo?.width ?? 1) / (photo.photo?.height ?? 1)}))` }}>
             <img className="photo-frame" src={imageUrl} alt="Chip stacks with numbered detections" decoding="sync" />
-            <StackOverlay stacks={photo.detections} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} stage={stage} plan={badgePlan} active={activeStackIds} onFocus={focusLine} />
+            <StackOverlay stacks={photo.detections} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} stage={stage} plan={badgePlan} active={activeStackIds} linesByStackId={linesByStackId} onFocus={focusLine} />
           </div>
-          {badgePlan.compact && photo.detections.length > 0 && <StackJumpBar stacks={photo.detections} active={activeStackIds} onFocus={focusLine} />}
-          {photo.detections.length > 0 && <p className="hint photo-badge-hint">Tap a numbered badge to jump to that stack.</p>}
+          {badgePlan.compact && photo.detections.length > 0 && <StackJumpBar stacks={photo.detections} active={activeStackIds} linesByStackId={linesByStackId} onFocus={focusLine} />}
+          {photo.detections.length > 0 && <p className="hint photo-badge-hint">Numbered boxes mark detected stacks. Tap a badge to jump to its row.</p>}
           <div className="photo-mode segmented" role="radiogroup" aria-label="Denomination assignment">
             <button type="button" role="radio" aria-checked={photo.mode === 'stack'} tabIndex={photo.mode === 'stack' ? 0 : -1} ref={element => { modeRefs.current.stack = element; }} data-testid="photo-mode-stack" onClick={() => dispatch({ type: 'mode', mode: 'stack' })} onKeyDown={event => moveMode(event, 'stack')}>By stack</button>
             <button type="button" role="radio" aria-checked={photo.mode === 'color'} tabIndex={photo.mode === 'color' ? 0 : -1} ref={element => { modeRefs.current.color = element; }} data-testid="photo-mode-color" onClick={() => dispatch({ type: 'mode', mode: 'color' })} onKeyDown={event => moveMode(event, 'color')}>By color</button>
           </div>
           <p className="hint">{photo.mode === 'stack' ? 'Each stack keeps its own chip value.' : 'Changing one stack sets the same value for every stack of its color. Hand-added and unclear-color stacks keep their own value.'}</p>
           <ul className="chip-lines" aria-label="Detected chip stacks">
-            {photo.lines.map((line, index) => <LineRow key={line.id} line={line} index={index} currency={currency} colorMode={photo.mode === 'color'} quick={placeholders} onChangeDenomination={value => setText(line, value)} onQuick={value => applyQuick(line, value)} onCount={count => dispatch({ type: 'count', id: line.id, count })} onConfirmCount={() => dispatch({ type: 'confirmCount', id: line.id })} onRemove={() => dispatch({ type: 'remove', id: line.id })} onFocusRef={element => { if (element) lineRefs.current[line.id] = element; else delete lineRefs.current[line.id]; }} />)}
+            {photo.lines.map((line, index) => <LineRow key={line.id} line={line} index={index} currency={currency} colorMode={photo.mode === 'color'} rawCount={photo.detections.find(stack => stack.id === line.stackId)?.rawCount ?? line.count} quick={placeholders} onChangeDenomination={value => setText(line, value)} onQuick={value => applyQuick(line, value)} onCount={count => dispatch({ type: 'count', id: line.id, count })} onConfirmCount={() => dispatch({ type: 'confirmCount', id: line.id })} onRemove={() => dispatch({ type: 'remove', id: line.id })} onFocusRef={element => { if (element) lineRefs.current[line.id] = element; else delete lineRefs.current[line.id]; }} />)}
           </ul>
           <button type="button" className="wide" data-testid="photo-add-missed" onClick={() => dispatch({ type: 'add' })}>Add missed stack</button>
           <label className="photo-completeness"><input type="checkbox" data-testid="photo-completeness" checked={photo.completenessConfirmed} onChange={event => dispatch({ type: 'completeness', confirmed: event.target.checked })} /><span><strong>Every stack is accounted for</strong><span className="hint">Check the photo for hidden or missed stacks. Detection alone cannot prove the stacks are complete.</span></span></label>
@@ -375,7 +404,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
           {error && <ErrorText text={error} />}
         </div>
         <footer className="photo-actions-footer money-actions">
-          <p className="photo-running-total" data-testid="photo-total">{readyToReview ? 'Confirmed total' : 'Photo estimate'} <strong>{totalText}</strong></p>
+          <p className="photo-running-total" data-testid="photo-total">{photo.lines.length === 0 ? 'No stacks' : allLinesComplete ? readyToReview ? 'Confirmed total' : 'Unconfirmed total' : `Subtotal (${completeCount} of ${photo.lines.length} stacks)`} <strong>{photo.lines.length === 0 || (!allLinesComplete && completeCount === 0) ? '—' : totalText}</strong></p>
           {blocker && <p className="photo-blocker warning" role="status" data-testid={blocker.testId}>{blocker.text}</p>}
           <button className="primary wide" data-testid="photo-review" disabled={!readyToReview}>Review cash-out</button>
         </footer>

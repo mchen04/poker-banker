@@ -5,12 +5,14 @@ import {
   cashoutTotal,
   cashoutTotalText,
   checkBinding,
+  completeLineCount,
   confirmableLines,
   confirmableTotalText,
   initialPhotoCashout,
   invalidCountCount,
   invalidValueCount,
   lineCountInvalid,
+  lineComplete,
   lineFollowsColor,
   lineNeedsAction,
   lineProvenance,
@@ -96,6 +98,23 @@ describe('photo cash-out exact money', () => {
     expect(lines.every(line => line.denominationConfirmed)).toBe(false);
     expect(lines.every(line => Boolean(line.denominationError))).toBe(true);
     expect(cashoutTotal(lines)).toBe(0n);
+  });
+
+  it('counts only lines with a valid count and denomination as complete', () => {
+    let state = review();
+    expect(state.lines.map(lineComplete)).toEqual([false, false, false]);
+    expect(completeLineCount(state.lines)).toBe(0);
+    state = enter(state, 'detected-1', '5');
+    expect(completeLineCount(state.lines)).toBe(1);
+    expect(lineComplete(state.lines[0]!)).toBe(true);
+    expect(lineComplete(state.lines[1]!)).toBe(false);
+    state = photoCashoutReducer(state, { type: 'count', id: 'detected-2', count: '0' });
+    expect(completeLineCount(state.lines)).toBe(1);
+    state = photoCashoutReducer(state, { type: 'count', id: 'detected-2', count: '4' });
+    state = enter(state, 'detected-2', '5');
+    expect(completeLineCount(state.lines)).toBe(2);
+    expect(lineComplete(state.lines[2]!)).toBe(false);
+    expect(completeLineCount([])).toBe(0);
   });
 
   it('multiplies counts and denominations in minor units without floating point', () => {
