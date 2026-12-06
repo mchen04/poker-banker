@@ -779,7 +779,7 @@ test.describe('Photo cash out', () => {
         const bounds = fields.getBoundingClientRect();
         const stageBounds = stage.getBoundingClientRect();
         const hintBounds = hint.getBoundingClientRect();
-        return { scrollTop: fields.scrollTop, stageTop: stageBounds.top - bounds.top, stageBottom: stageBounds.bottom - bounds.bottom, hintBottom: hintBounds.bottom - bounds.bottom, height: bounds.height };
+        return { scrollTop: fields.scrollTop, stageTop: stageBounds.top - bounds.top, stageBottom: stageBounds.bottom - bounds.top, hintBottom: hintBounds.bottom - bounds.top, height: bounds.height };
       });
       expect(view.scrollTop, `scrollTop ${width}`).toBe(0);
       expect(view.stageTop, `stage top ${width}`).toBeGreaterThanOrEqual(-1);
@@ -869,7 +869,13 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-line-denomination-1').fill('92233720368547758.07');
     await expect(page.getByTestId('photo-line-total-1')).toHaveText('Too large');
     await expect(page.getByTestId('photo-line-total-1')).toHaveAttribute('aria-label', 'Stack 1 total too large');
-    expect(await page.getByTestId('photo-line-total-1').evaluate(element => element.getClientRects().length)).toBe(1);
+    const totalLine = await page.getByTestId('photo-line-total-1').evaluate(element => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return { rects: range.getClientRects().length, whiteSpace: getComputedStyle(element).whiteSpace };
+    });
+    expect(totalLine.rects).toBe(1);
+    expect(totalLine.whiteSpace).toBe('nowrap');
     await expect(page.getByTestId('photo-total')).toContainText('Total too large');
     await expect(page.getByTestId('photo-review')).toBeDisabled();
     await page.getByTestId('photo-line-denomination-1').fill('5');

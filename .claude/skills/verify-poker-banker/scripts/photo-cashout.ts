@@ -49,7 +49,7 @@ export default async function (context: RecipeContext) {
     const stage = document.querySelector('.photo-stage') as HTMLElement;
     const hint = document.querySelector('.photo-badge-hint') as HTMLElement;
     const bounds = fields.getBoundingClientRect();
-    return { scrollTop: fields.scrollTop, stageBottom: stage.getBoundingClientRect().bottom - bounds.bottom, hintBottom: hint.getBoundingClientRect().bottom - bounds.bottom, height: bounds.height };
+    return { scrollTop: fields.scrollTop, stageBottom: stage.getBoundingClientRect().bottom - bounds.top, hintBottom: hint.getBoundingClientRect().bottom - bounds.top, height: bounds.height };
   });
   expect(reviewView.scrollTop).toBe(0);
   expect(reviewView.stageBottom).toBeLessThanOrEqual(reviewView.height + 1);
