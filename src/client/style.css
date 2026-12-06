@@ -550,13 +550,12 @@ select:disabled { opacity: 1; color: var(--muted); background-color: var(--subtl
 .photo-frame { display: block; width: 100%; height: 100%; object-fit: contain; }
 .stack-overlay { position: absolute; inset: 0; pointer-events: none; }
 .stack-boxes { position: absolute; inset: 0; width: 100%; height: 100%; }
-.stack-box { fill: rgba(255, 255, 255, .04); stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.stack-box { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
 .stack-box.is-uncertain { stroke: var(--warning); stroke-dasharray: 6 4; }
 .stack-box.is-removed { opacity: .35; }
 .stack-badge { position: absolute; z-index: 1; width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; border: 0; border-radius: 999px; background: var(--accent); color: var(--accent-text); font-size: var(--text-footnote); font-weight: 700; line-height: 1; white-space: nowrap; pointer-events: auto; }
 .stack-badge.is-uncertain { background: var(--warning); color: var(--surface); }
 .stack-badge.is-removed { opacity: .45; pointer-events: none; }
-.stack-leader { stroke: var(--warning); stroke-width: 1.5; stroke-dasharray: 3 3; opacity: .85; vector-effect: non-scaling-stroke; }
 .stack-tag-rail { position: relative; width: 100%; height: 22px; margin: 0 0 2px; }
 .stack-tag-rail.is-flow { display: flex; flex-wrap: wrap; justify-content: center; align-content: center; gap: 3px; height: auto; min-height: 22px; }
 .stack-tag { position: absolute; top: 0; z-index: 1; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 999px; background: var(--accent); color: var(--accent-text); font-size: var(--text-caption); font-weight: 700; line-height: 1; pointer-events: none; }

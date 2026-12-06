@@ -69,11 +69,13 @@ export default async function (context: RecipeContext) {
   await expect(page.locator('.photo-stage .stack-tag')).toHaveCount(0);
   await expect(page.locator('.photo-stage .stack-badge')).toHaveCount(0);
   const railClearance = await page.evaluate(() => {
-    const area = (a: DOMRect, b: DOMRect) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
     const image = document.querySelector('.photo-stage img.photo-frame')!.getBoundingClientRect();
     const tags = [...document.querySelectorAll('[data-testid^="stack-tag-"]')].map(element => element.getBoundingClientRect());
     const badges = [...document.querySelectorAll('.stack-jump-bar .stack-badge')].map(element => element.getBoundingClientRect());
-    return { tag: tags.reduce((total, tag) => total + area(tag, image), 0), badge: badges.reduce((total, badge) => total + area(badge, image), 0) };
+    return {
+      tag: tags.reduce((total, tag) => total + Math.max(0, Math.min(tag.right, image.right) - Math.max(tag.left, image.left)) * Math.max(0, Math.min(tag.bottom, image.bottom) - Math.max(tag.top, image.top)), 0),
+      badge: badges.reduce((total, badge) => total + Math.max(0, Math.min(badge.right, image.right) - Math.max(badge.left, image.left)) * Math.max(0, Math.min(badge.bottom, image.bottom) - Math.max(badge.top, image.top)), 0),
+    };
   });
   expect(railClearance.tag).toBe(0);
   expect(railClearance.badge).toBe(0);
@@ -87,9 +89,11 @@ export default async function (context: RecipeContext) {
   expect(await page.locator('.photo-inspect .stack-box').count()).toBeGreaterThan(0);
   await expect(page.locator('.photo-inspect-stage .stack-tag')).toHaveCount(0);
   const inspectClearance = await page.evaluate(() => {
-    const area = (a: DOMRect, b: DOMRect) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
     const image = document.querySelector('.photo-inspect img.photo-frame')!.getBoundingClientRect();
-    return [...document.querySelectorAll('[data-testid^="inspect-tag-"]')].reduce((total, tag) => total + area(tag.getBoundingClientRect(), image), 0);
+    return [...document.querySelectorAll('[data-testid^="inspect-tag-"]')].reduce((total, tag) => {
+      const rect = tag.getBoundingClientRect();
+      return total + Math.max(0, Math.min(rect.right, image.right) - Math.max(rect.left, image.left)) * Math.max(0, Math.min(rect.bottom, image.bottom) - Math.max(rect.top, image.top));
+    }, 0);
   });
   expect(inspectClearance).toBe(0);
   await page.getByTestId('photo-inspect-markers').click();

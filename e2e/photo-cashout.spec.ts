@@ -1284,7 +1284,6 @@ test.describe('Photo cash out', () => {
       await page.setViewportSize({ width, height });
       await page.waitForTimeout(200);
       const layout = await page.evaluate(() => {
-        const overlap = (a: DOMRect, b: DOMRect) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
         const image = document.querySelector('.photo-stage img.photo-frame')!.getBoundingClientRect();
         const tags = [...document.querySelectorAll('[data-testid^="stack-tag-"]')].map(element => element.getBoundingClientRect());
         const badges = [...document.querySelectorAll('.stack-jump-bar .stack-badge')].map(element => element.getBoundingClientRect());
@@ -1292,8 +1291,8 @@ test.describe('Photo cash out', () => {
         return {
           tags: tags.length,
           badges: badges.length,
-          tagOverlap: tags.reduce((total, tag) => total + overlap(tag, image), 0),
-          badgeOverlap: badges.reduce((total, badge) => total + overlap(badge, image), 0),
+          tagOverlap: tags.reduce((total, tag) => total + Math.max(0, Math.min(tag.right, image.right) - Math.max(tag.left, image.left)) * Math.max(0, Math.min(tag.bottom, image.bottom) - Math.max(tag.top, image.top)), 0),
+          badgeOverlap: badges.reduce((total, badge) => total + Math.max(0, Math.min(badge.right, image.right) - Math.max(badge.left, image.left)) * Math.max(0, Math.min(badge.bottom, image.bottom) - Math.max(badge.top, image.top)), 0),
           railAbove: Boolean(rail) && rail!.getBoundingClientRect().bottom <= image.top + 0.5,
         };
       });
@@ -1319,9 +1318,11 @@ test.describe('Photo cash out', () => {
       await page.setViewportSize({ width, height });
       await page.waitForTimeout(200);
       const overlap = await page.evaluate(() => {
-        const area = (a: DOMRect, b: DOMRect) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
         const image = document.querySelector('.photo-stage img.photo-frame')!.getBoundingClientRect();
-        return [...document.querySelectorAll('[data-testid^="stack-tag-"]')].reduce((total, element) => total + area(element.getBoundingClientRect(), image), 0);
+        return [...document.querySelectorAll('[data-testid^="stack-tag-"]')].reduce((total, element) => {
+          const rect = element.getBoundingClientRect();
+          return total + Math.max(0, Math.min(rect.right, image.right) - Math.max(rect.left, image.left)) * Math.max(0, Math.min(rect.bottom, image.bottom) - Math.max(rect.top, image.top));
+        }, 0);
       });
       expect(overlap, `portrait tag overlap ${width}x${height}`).toBe(0);
     }
@@ -1367,9 +1368,11 @@ test.describe('Photo cash out', () => {
     await expect(dialog.locator('.stack-box')).toHaveCount(2);
     await expect(dialog.locator('.photo-inspect-stage .stack-tag')).toHaveCount(0);
     const inspectOverlap = () => dialog.evaluate(element => {
-      const area = (a: DOMRect, b: DOMRect) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
       const image = element.querySelector('img.photo-frame')!.getBoundingClientRect();
-      return [...element.querySelectorAll('[data-testid^="inspect-tag-"]')].reduce((total, tag) => total + area(tag.getBoundingClientRect(), image), 0);
+      return [...element.querySelectorAll('[data-testid^="inspect-tag-"]')].reduce((total, tag) => {
+        const rect = tag.getBoundingClientRect();
+        return total + Math.max(0, Math.min(rect.right, image.right) - Math.max(rect.left, image.left)) * Math.max(0, Math.min(rect.bottom, image.bottom) - Math.max(rect.top, image.top));
+      }, 0);
     });
     expect(await inspectOverlap()).toBe(0);
     await expect(page.getByTestId('photo-inspect-markers')).toHaveText('Hide markers');
