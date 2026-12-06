@@ -672,7 +672,7 @@ test.describe('Photo cash out', () => {
       await expect(page.getByTestId('photo-confirm')).toBeInViewport();
       await expect(page.getByTestId('photo-note')).toBeAttached();
       await expect(page.getByTestId('photo-time')).toBeAttached();
-      await expect(page.getByRole('group', { name: 'Paid to player' })).toBeAttached();
+      await expect(page.getByRole('group', { name: 'Payment method' })).toBeAttached();
       await expect(page.getByText('Cash-out total')).toBeAttached();
     }
   });
