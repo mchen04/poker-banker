@@ -133,6 +133,7 @@ function PhotoInspector({ imageUrl, photo, stacks, markers, zoomed, colors, sele
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const [stage, setStage] = useState<StageSize>({ width: 1, height: 1 });
   const boxRefs = useRef<Record<string, SVGRectElement | null>>({});
   const plan = useMemo(() => planTagRail(stacks, photo, stage), [stacks, photo, stage]);
@@ -158,7 +159,15 @@ function PhotoInspector({ imageUrl, photo, stacks, markers, zoomed, colors, sele
 
   useEffect(() => {
     if (!zoomed || !selectedId) return;
-    boxRefs.current[selectedId]?.scrollIntoView({ block: 'center', inline: 'center' });
+    const container = scrollRef.current;
+    const box = boxRefs.current[selectedId];
+    if (!container || !box) return;
+    const containerRect = container.getBoundingClientRect();
+    const boxRect = box.getBoundingClientRect();
+    const left = boxRect.left - containerRect.left + container.scrollLeft - (container.clientWidth - boxRect.width) / 2;
+    const top = boxRect.top - containerRect.top + container.scrollTop - (container.clientHeight - boxRect.height) / 2;
+    container.scrollLeft = Math.max(0, left);
+    container.scrollTop = Math.max(0, top);
   }, [zoomed, selectedId]);
 
   useEffect(() => {
@@ -191,7 +200,7 @@ function PhotoInspector({ imageUrl, photo, stacks, markers, zoomed, colors, sele
       <button type="button" aria-pressed={zoomed} data-testid="photo-inspect-zoom" onClick={onToggleZoom}>{zoomed ? 'Fit to screen' : 'Zoom 2×'}</button>
     </div>
     {selection && <p className="photo-inspect-selection" role="status" aria-live="polite" data-testid="photo-inspect-selection"><strong>{selection.label}</strong> · {COLOR_LABELS[selection.colorFamily]} · photo estimate {selection.rawCount} chips{selection.confidence !== 'high' ? ' · needs review' : ''}</p>}
-    <div className="photo-inspect-scroll" tabIndex={0}>
+    <div className="photo-inspect-scroll" tabIndex={0} ref={scrollRef}>
       <div className={`photo-inspect-frame${zoomed ? ' is-zoomed' : ''}`}>
         {markers && stacks.length > 0 && <StackTagRail stacks={stacks} plan={plan} prefix="inspect" colors={colors} selectedId={selectedId} onSelect={onSelect} />}
         <div className="photo-inspect-stage" ref={frameRef} style={{ aspectRatio: `${photo.width} / ${photo.height}` }}>
