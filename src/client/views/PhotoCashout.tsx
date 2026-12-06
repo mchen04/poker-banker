@@ -52,10 +52,14 @@ const FLAG_LABELS: Record<string, string> = {
   invalid_count: 'invalid photo count',
 };
 
-const MARKER_COLORS = ['#2563eb', '#dc2626', '#059669', '#d97706', '#7c3aed', '#0891b2'];
+const MARKER_COLORS = ['#2563eb', '#dc2626', '#047857', '#b45309', '#7c3aed', '#0e7490'];
 
 function markerColor(index: number) {
   return MARKER_COLORS[Math.max(0, index) % MARKER_COLORS.length]!;
+}
+
+function flaggedStack(stack: DetectedStack | undefined): boolean {
+  return Boolean(stack && (stack.flags.length > 0 || stack.confidence === 'low'));
 }
 
 function readFile(file: File): Promise<{ data: ImageData; width: number; height: number; url: string }> {
@@ -109,7 +113,7 @@ function badgeLabel(stack: DetectedStack, line: PhotoCashoutLine | undefined): s
 
 function InspectMarkers({ stacks, photo, colors, selectedId, boxRefs }: { stacks: DetectedStack[]; photo: { width: number; height: number }; colors: string[]; selectedId: string | null; boxRefs?: RefObject<Record<string, SVGRectElement | null>> }) {
   return <svg className={`stack-boxes${selectedId ? ' has-selection' : ''}`} viewBox={`0 0 ${photo.width} ${photo.height}`} preserveAspectRatio="none" aria-hidden="true">
-    {stacks.map((stack, index) => <rect key={stack.id} ref={boxRefs ? element => { boxRefs.current[stack.id] = element; } : undefined} className={`stack-box${stack.confidence === 'high' ? '' : ' is-uncertain'}${selectedId === stack.id ? ' is-selected' : selectedId ? ' is-dimmed' : ''}`} style={{ stroke: colors[index] }} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />)}
+    {stacks.map((stack, index) => <rect key={stack.id} ref={boxRefs ? element => { boxRefs.current[stack.id] = element; } : undefined} className={`stack-box${flaggedStack(stack) ? ' is-uncertain' : ''}${selectedId === stack.id ? ' is-selected' : selectedId ? ' is-dimmed' : ''}`} style={{ stroke: colors[index] }} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />)}
   </svg>;
 }
 
@@ -117,10 +121,10 @@ function StackTagRail({ stacks, plan, active, prefix, colors, selectedId, onSele
   return <div className={`stack-tag-rail${plan.flow ? ' is-flow' : ''}`} role="group" aria-label="Stack markers" data-testid={`${prefix}-rail`}>
     {plan.placements.map((placement, index) => {
       const stack = stacks[index];
-      const uncertain = stack ? stack.confidence !== 'high' : false;
+      const uncertain = flaggedStack(stack);
       const removed = active ? !active.has(stack?.id ?? '') : false;
       const selected = Boolean(stack && selectedId === stack.id);
-      return <button key={placement.id} type="button" className={`stack-tag${uncertain ? ' is-uncertain' : ''}${removed ? ' is-removed' : ''}${selected ? ' is-selected' : ''}`} style={{ ...(plan.flow ? {} : { left: `${placement.x}px` }), backgroundColor: colors[index], color: 'var(--surface)', borderColor: uncertain ? 'var(--warning)' : colors[index], borderStyle: uncertain ? 'dashed' : 'solid' }} aria-pressed={selected} aria-label={`Highlight ${stack?.label ?? `Stack ${index + 1}`}${uncertain ? ', needs review' : ''}`} data-testid={`${prefix}-tag-${index + 1}`} disabled={removed} onClick={() => { if (stack) onSelect(stack.id); }} onFocus={() => { if (stack) onSelect(stack.id); }}>{`#${index + 1}${uncertain ? ' !' : ''}`}</button>;
+      return <button key={placement.id} type="button" className={`stack-tag${uncertain ? ' is-uncertain' : ''}${removed ? ' is-removed' : ''}${selected ? ' is-selected' : ''}`} style={{ ...(plan.flow ? {} : { left: `${placement.x}px` }), backgroundColor: colors[index], color: '#ffffff', borderColor: uncertain ? 'var(--warning)' : colors[index], borderStyle: uncertain ? 'dashed' : 'solid' }} aria-pressed={selected} aria-label={`Highlight ${stack?.label ?? `Stack ${index + 1}`}${uncertain ? ', needs review' : ''}`} data-testid={`${prefix}-tag-${index + 1}`} disabled={removed} onClick={() => { if (stack) onSelect(stack.id); }} onFocus={() => { if (stack) onSelect(stack.id); }}>{`#${index + 1}${uncertain ? ' !' : ''}`}</button>;
     })}
   </div>;
 }
@@ -202,7 +206,7 @@ function PhotoInspector({ imageUrl, photo, stacks, markers, zoomed, colors, sele
 function StackOverlay({ stacks, photo, active, colors, selectedId }: { stacks: DetectedStack[]; photo: { width: number; height: number }; active: Set<string>; colors: string[]; selectedId: string | null }) {
   return <div className="stack-overlay" aria-hidden="true">
     <svg className={`stack-boxes${selectedId ? ' has-selection' : ''}`} viewBox={`0 0 ${photo.width} ${photo.height}`} preserveAspectRatio="none" aria-hidden="true">
-      {stacks.map((stack, index) => <rect key={stack.id} className={`stack-box${stack.confidence === 'high' ? '' : ' is-uncertain'}${active.has(stack.id) ? '' : ' is-removed'}${selectedId === stack.id ? ' is-selected' : selectedId ? ' is-dimmed' : ''}`} style={{ stroke: colors[index] }} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />)}
+      {stacks.map((stack, index) => <rect key={stack.id} className={`stack-box${flaggedStack(stack) ? ' is-uncertain' : ''}${active.has(stack.id) ? '' : ' is-removed'}${selectedId === stack.id ? ' is-selected' : selectedId ? ' is-dimmed' : ''}`} style={{ stroke: colors[index] }} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />)}
     </svg>
   </div>;
 }
@@ -212,7 +216,7 @@ function StackJumpBar({ stacks, active, linesByStackId, colors, selectedId, onSe
     <span className="stack-jump-label" id="photo-jump-label">Jump to stack</span>
     <div className="stack-jump-bar" role="group" aria-labelledby="photo-jump-label">
       {stacks.map((stack, index) => {
-        const uncertain = stack.confidence !== 'high';
+        const uncertain = flaggedStack(stack);
         const available = active.has(stack.id);
         const selected = selectedId === stack.id;
         return <button key={stack.id} type="button" ref={index === 0 ? badgeRef : undefined} className={`stack-badge stack-badge-pill${uncertain ? ' is-uncertain' : ''}${available ? '' : ' is-removed'}${selected ? ' is-selected' : ''}`} style={{ borderColor: colors[index] }} tabIndex={available ? 0 : -1} aria-disabled={!available} aria-pressed={selected} aria-label={badgeLabel(stack, linesByStackId.get(stack.id))} data-testid={`stack-badge-${index + 1}`} onFocus={() => onSelect(stack.id)} onClick={available ? () => { onSelect(stack.id); onFocus(stack.id); } : undefined}>#{index + 1}{uncertain ? ' !' : ''}</button>;

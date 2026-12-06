@@ -567,7 +567,7 @@ select:disabled { opacity: 1; color: var(--muted); background-color: var(--subtl
 .stack-tag:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .stack-tag:disabled { cursor: default; }
 .stack-tag.is-removed { opacity: .45; }
-.stack-tag.is-uncertain { background: var(--warning); color: var(--surface); }
+.stack-tag.is-uncertain { width: auto; min-width: 22px; padding: 0 5px; white-space: nowrap; background: var(--warning); color: var(--surface); }
 .photo-review-top { display: flex; flex-direction: column; gap: var(--space-2); }
 .photo-review-controls { display: flex; flex-direction: column; gap: var(--space-2); }
 .stack-jump { display: flex; flex-flow: row wrap; align-items: center; gap: var(--space-1); }

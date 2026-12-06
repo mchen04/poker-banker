@@ -51,11 +51,6 @@ export default async function (context: RecipeContext) {
   await expect(page.getByTestId('stack-badge-1')).toBeVisible();
   await expect(page.getByTestId('photo-line-1')).toBeVisible();
   await expect(page.getByTestId('photo-estimate-note')).toContainText('Photo counts are estimates');
-  const tagCount = await page.locator('[data-testid^="stack-tag-"]').count();
-  expect(tagCount).toBeGreaterThan(1);
-  await page.locator('[data-testid^="stack-tag-"]').nth(1).click();
-  await expect(page.locator('.photo-stage .stack-box.is-selected')).toHaveCount(1);
-
   await expect(page.getByTestId('stack-badge-1')).toBeFocused();
   const reviewView = await page.evaluate(() => {
     const fields = document.querySelector('.photo-fields') as HTMLElement;
@@ -67,6 +62,10 @@ export default async function (context: RecipeContext) {
   expect(reviewView.scrollTop).toBe(0);
   expect(reviewView.stageBottom).toBeLessThanOrEqual(reviewView.height + 1);
   expect(reviewView.hintBottom).toBeLessThanOrEqual(reviewView.height + 1);
+  const tagCount = await page.locator('[data-testid^="stack-tag-"]').count();
+  expect(tagCount).toBeGreaterThan(1);
+  await page.locator('[data-testid^="stack-tag-"]').nth(1).click();
+  await expect(page.locator('.photo-stage .stack-box.is-selected')).toHaveCount(1);
   await page.getByTestId('stack-badge-1').press('Enter');
   await expect(page.getByTestId('photo-line-count-1')).toBeFocused();
   await step('photo-annotated-clear');
