@@ -615,13 +615,17 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-cashout-open').click();
     await attachStackPhoto(page);
     await page.getByTestId('photo-line-count-1').focus();
-    const reached: string[] = [];
-    for (let index = 0; index < 4; index++) {
+    let reachedDenomination = false;
+    for (let index = 0; index < 4 && !reachedDenomination; index++) {
       await page.keyboard.press('Tab');
-      reached.push(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? document.activeElement?.getAttribute('aria-label') ?? ''));
+      const active = await page.evaluate(() => ({
+        target: document.activeElement?.getAttribute('data-testid') ?? document.activeElement?.getAttribute('aria-label') ?? '',
+        inSheet: Boolean(document.activeElement?.closest('.sheet')),
+      }));
+      expect(active.inSheet, `tab stop ${index + 1}`).toBe(true);
+      reachedDenomination = active.target === 'photo-line-denomination-1';
     }
-    expect(reached).toContain('photo-line-denomination-1');
-    expect(await page.evaluate(() => Boolean(document.activeElement?.closest('.sheet')))).toBe(true);
+    expect(reachedDenomination).toBe(true);
     await verifyEveryStack(page);
     await expect(page.getByTestId('photo-review')).toBeEnabled();
     for (const [width, height] of [[320, 568], [568, 320]] as const) {
