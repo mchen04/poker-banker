@@ -3,6 +3,8 @@ import type { DetectedStack } from '../../domain/photo-cashout';
 export type StageSize = { width: number; height: number };
 export type BadgePlacement = { id: string; x: number; y: number; anchorX: number; anchorY: number; nudged: boolean };
 export type BadgePlan = { size: number; compact: boolean; placements: BadgePlacement[] };
+type Rect = { x: number; y: number; width: number; height: number };
+type Point = { x: number; y: number };
 
 export function initialStageSize(photo?: { width: number; height: number }, viewport?: { width: number; height: number }): StageSize {
   const ratio = photo && photo.width > 0 && photo.height > 0 ? photo.width / photo.height : 1;
@@ -14,10 +16,24 @@ export function initialStageSize(photo?: { width: number; height: number }, view
   return { width, height: width / ratio };
 }
 
+function overlapArea(point: Point, size: number, boxes: readonly Rect[]) {
+  let total = 0;
+  for (const box of boxes) {
+    const width = Math.max(0, Math.min(point.x + size, box.x + box.width) - Math.max(point.x, box.x));
+    const height = Math.max(0, Math.min(point.y + size, box.y + box.height) - Math.max(point.y, box.y));
+    total += width * height;
+  }
+  return total;
+}
+
+function overlaps(a: Point, b: Point, size: number, gap: number) {
+  return Math.abs(a.x - b.x) < size + gap - 0.01 && Math.abs(a.y - b.y) < size + gap - 0.01;
+}
+
 function gridSlots(stage: StageSize, size: number, gap: number) {
   const columns = Math.max(0, Math.floor((stage.width - 8 + gap) / (size + gap)));
   const rows = Math.max(0, Math.floor((stage.height - 8 + gap) / (size + gap)));
-  const slots: { x: number; y: number }[] = [];
+  const slots: Point[] = [];
   for (let row = 0; row < rows; row++) for (let column = 0; column < columns; column++) slots.push({ x: 4 + column * (size + gap), y: 4 + row * (size + gap) });
   return slots;
 }
@@ -27,36 +43,80 @@ export function planBadges(stacks: readonly DetectedStack[], photo: { width: num
   const stageHeight = Math.max(stage.height, 1);
   const scaleX = stageWidth / Math.max(1, photo.width);
   const scaleY = stageHeight / Math.max(1, photo.height);
-  const anchors = stacks.map(stack => ({
-    id: stack.id,
-    anchorX: Math.max(4, Math.min(stageWidth - 4, (stack.bbox.x + stack.bbox.width / 2) * scaleX)),
-    anchorY: Math.max(4, Math.min(stageHeight - 4, stack.bbox.y * scaleY)),
+  const boxes: Rect[] = stacks.map(stack => ({
+    x: stack.bbox.x * scaleX,
+    y: stack.bbox.y * scaleY,
+    width: stack.bbox.width * scaleX,
+    height: stack.bbox.height * scaleY,
   }));
+  const anchors = stacks.map((stack, index) => {
+    const box = boxes[index]!;
+    return {
+      id: stack.id,
+      anchorX: Math.max(4, Math.min(stageWidth - 4, box.x + box.width / 2)),
+      anchorY: Math.max(4, Math.min(stageHeight - 4, box.y)),
+      leftX: box.x,
+      rightX: box.x + box.width,
+      centerY: box.y + box.height / 2,
+      bottomY: box.y + box.height,
+    };
+  });
 
-  const pack = (size: number, gap: number): BadgePlan | null => {
+  const pack = (size: number, gap: number, allowOverlap: boolean): BadgePlacement[] | null => {
     const maxX = Math.max(4, stageWidth - size - 4);
     const maxY = Math.max(4, stageHeight - size - 4);
+    const clamp = (point: Point): Point => ({ x: Math.max(4, Math.min(maxX, point.x)), y: Math.max(4, Math.min(maxY, point.y)) });
     const slots = gridSlots(stage, size, gap);
-    if (slots.length < anchors.length) return null;
-    const used = new Set<number>();
-    const placements: BadgePlacement[] = [];
-    for (const anchor of anchors) {
-      const desiredX = Math.max(4, Math.min(maxX, anchor.anchorX - size / 2));
-      const desiredY = Math.max(4, Math.min(maxY, anchor.anchorY - size / 2));
-      let bestIndex = -1;
-      let bestDistance = Infinity;
-      slots.forEach((slot, index) => {
-        if (used.has(index)) return;
-        const distance = (slot.x - desiredX) ** 2 + (slot.y - desiredY) ** 2;
-        if (distance < bestDistance) { bestDistance = distance; bestIndex = index; }
-      });
-      if (bestIndex < 0) return null;
-      used.add(bestIndex);
-      const slot = slots[bestIndex]!;
-      placements.push({ ...anchor, x: slot.x, y: slot.y, nudged: Math.abs(slot.x - desiredX) > 2 || Math.abs(slot.y - desiredY) > 2 });
+    const orders = [
+      anchors.map((_, index) => index),
+      anchors.map((_, index) => index).reverse(),
+      [...anchors.keys()].sort((a, b) => anchors[a]!.anchorX - anchors[b]!.anchorX),
+      [...anchors.keys()].sort((a, b) => anchors[b]!.anchorX - anchors[a]!.anchorX),
+      [...anchors.keys()].sort((a, b) => anchors[a]!.anchorY - anchors[b]!.anchorY),
+      [...anchors.keys()].sort((a, b) => anchors[b]!.anchorY - anchors[a]!.anchorY),
+    ];
+    let best: { placements: BadgePlacement[]; cost: number } | null = null;
+    for (const order of orders) {
+      const placements: (BadgePlacement | null)[] = anchors.map(() => null);
+      const placed: Point[] = [];
+      let cost = 0, failed = false;
+      for (const index of order) {
+        const anchor = anchors[index]!;
+        const preferred = clamp({ x: anchor.anchorX - size / 2, y: anchor.anchorY - size - 4 });
+        const candidates = [
+          preferred,
+          clamp({ x: anchor.anchorX - size / 2, y: anchor.bottomY + 4 }),
+          clamp({ x: anchor.leftX - size - 4, y: anchor.centerY - size / 2 }),
+          clamp({ x: anchor.rightX + 4, y: anchor.centerY - size / 2 }),
+          clamp({ x: anchor.leftX, y: anchor.anchorY - size - 4 }),
+          clamp({ x: anchor.rightX - size, y: anchor.anchorY - size - 4 }),
+          clamp({ x: anchor.leftX, y: anchor.bottomY + 4 }),
+          clamp({ x: anchor.rightX - size, y: anchor.bottomY + 4 }),
+          ...slots,
+        ];
+        let bestPoint: Point | null = null;
+        let bestScore = Infinity;
+        for (const candidate of candidates) {
+          if (placed.some(point => overlaps(point, candidate, size, gap))) continue;
+          const area = overlapArea(candidate, size, boxes);
+          if (!allowOverlap && area > 0.5) continue;
+          const distance = (candidate.x - preferred.x) ** 2 + (candidate.y - preferred.y) ** 2;
+          const score = area * 100000 + distance;
+          if (score < bestScore) { bestScore = score; bestPoint = candidate; }
+        }
+        if (!bestPoint) { failed = true; break; }
+        placed.push(bestPoint);
+        placements[index] = { id: anchor.id, x: bestPoint.x, y: bestPoint.y, anchorX: anchor.anchorX, anchorY: anchor.anchorY, nudged: Math.abs(bestPoint.x - preferred.x) > 2 || Math.abs(bestPoint.y - preferred.y) > 2 };
+        cost += bestScore;
+      }
+      if (failed) continue;
+      if (!best || cost < best.cost) best = { placements: placements as BadgePlacement[], cost };
     }
-    return { size, compact: size < 44, placements };
+    return best?.placements ?? null;
   };
 
-  return pack(44, 4) ?? pack(22, 3) ?? { size: 22, compact: true, placements: [] };
+  const full = pack(44, 4, false);
+  if (full) return { size: 44, compact: false, placements: full };
+  const tags = pack(22, 3, false) ?? pack(22, 3, true);
+  return { size: 22, compact: true, placements: tags ?? [] };
 }

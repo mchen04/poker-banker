@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { initialStageSize, planBadges } from '../src/client/photo-cashout/badges';
+import { initialStageSize, planBadges, type BadgePlan } from '../src/client/photo-cashout/badges';
 import type { DetectedStack } from '../src/domain/photo-cashout';
 
 function stack(index: number, x: number, y: number): DetectedStack {
@@ -10,16 +10,29 @@ function overlaps(a: { x: number; y: number }, b: { x: number; y: number }, size
   return Math.abs(a.x - b.x) < size + gap - 0.01 && Math.abs(a.y - b.y) < size + gap - 0.01;
 }
 
-function expectPacked(count: number, stage: { width: number; height: number }, expectedSize: number) {
-  const stacks = Array.from({ length: count }, (_, index) => stack(index + 1, 20 + index * 30, 40 + (index % 3) * 80));
-  const plan = planBadges(stacks, { width: 360, height: 300 }, stage);
+function boxOverlap(plan: BadgePlan, placement: { x: number; y: number }, stacks: DetectedStack[], photo: { width: number; height: number }, stage: { width: number; height: number }) {
+  const scaleX = stage.width / photo.width;
+  const scaleY = stage.height / photo.height;
+  let total = 0;
+  for (const stack of stacks) {
+    const box = { x: stack.bbox.x * scaleX, y: stack.bbox.y * scaleY, width: stack.bbox.width * scaleX, height: stack.bbox.height * scaleY };
+    const width = Math.max(0, Math.min(placement.x + plan.size, box.x + box.width) - Math.max(placement.x, box.x));
+    const height = Math.max(0, Math.min(placement.y + plan.size, box.y + box.height) - Math.max(placement.y, box.y));
+    total += width * height;
+  }
+  return total;
+}
+
+function expectPacked(stacks: DetectedStack[], photo: { width: number; height: number }, stage: { width: number; height: number }, expectedSize: number, expectClear: boolean) {
+  const plan = planBadges(stacks, photo, stage);
   expect(plan.size).toBe(expectedSize);
-  expect(plan.placements).toHaveLength(count);
+  expect(plan.placements).toHaveLength(stacks.length);
   for (const placement of plan.placements) {
     expect(placement.x).toBeGreaterThanOrEqual(4);
     expect(placement.y).toBeGreaterThanOrEqual(4);
     expect(placement.x + plan.size).toBeLessThanOrEqual(stage.width - 4 + 0.01);
     expect(placement.y + plan.size).toBeLessThanOrEqual(stage.height - 4 + 0.01);
+    if (expectClear) expect(boxOverlap(plan, placement, stacks, photo, stage)).toBe(0);
   }
   for (let left = 0; left < plan.placements.length; left++) {
     for (let right = left + 1; right < plan.placements.length; right++) {
@@ -29,19 +42,47 @@ function expectPacked(count: number, stage: { width: number; height: number }, e
   return plan;
 }
 
+const sideView: DetectedStack[] = [
+  { id: 'stack-1', label: 'Stack 1', colorFamily: 'green', swatchHex: '#1e8449', bbox: { x: 57, y: 146, width: 50, height: 45 }, seamYs: [], rawCount: 4, confidence: 'high', flags: [] },
+  { id: 'stack-2', label: 'Stack 2', colorFamily: 'red', swatchHex: '#c0392b', bbox: { x: 107, y: 64, width: 87, height: 133 }, seamYs: [], rawCount: 15, confidence: 'high', flags: [] },
+  { id: 'stack-3', label: 'Stack 3', colorFamily: 'white', swatchHex: '#f1efe9', bbox: { x: 194, y: 39, width: 92, height: 163 }, seamYs: [], rawCount: 20, confidence: 'high', flags: [] },
+];
+
 describe('photo badge layout', () => {
-  it('keeps 44px badges inside a phone stage without overlap', () => {
-    const plan = expectPacked(6, { width: 218, height: 182 }, 44);
+  it('keeps 44px badges clear of the stack boxes when the stage has headroom', () => {
+    const stacks = Array.from({ length: 6 }, (_, index) => stack(index + 1, 20 + index * 40, 90));
+    const plan = expectPacked(stacks, { width: 360, height: 300 }, { width: 218, height: 182 }, 44, true);
     expect(plan.compact).toBe(false);
   });
 
-  it('keeps 44px badges inside a desktop stage without overlap', () => {
-    const plan = expectPacked(6, { width: 640, height: 240 }, 44);
+  it('keeps 44px badges clear of the stack boxes on a desktop stage', () => {
+    const stacks = [stack(1, 20, 90), stack(2, 160, 90), stack(3, 300, 90)];
+    const plan = expectPacked(stacks, { width: 360, height: 300 }, { width: 640, height: 240 }, 44, true);
     expect(plan.compact).toBe(false);
   });
 
-  it('falls back to compact non-overlapping tags when dense stacks cannot fit 44px badges', () => {
-    const plan = expectPacked(14, { width: 200, height: 150 }, 22);
+  it('anchors badges above the side-view stacks without covering any chips', () => {
+    const phone = expectPacked(sideView, { width: 319, height: 228 }, { width: 254, height: 182 }, 44, true);
+    expect(phone.compact).toBe(false);
+    expect(sideView.every((_, index) => phone.placements[index]!.y < sideView[index]!.bbox.y * (182 / 228) + 0.01)).toBe(true);
+    expectPacked(sideView, { width: 319, height: 228 }, { width: 336, height: 240 }, 44, true);
+    expectPacked(sideView, { width: 319, height: 228 }, { width: 640, height: 240 }, 44, true);
+  });
+
+  it('falls back to compact off-chip tags when dense stacks cannot fit 44px badges', () => {
+    const stacks = Array.from({ length: 6 }, (_, index) => stack(index + 1, 20 + index * 30, 40 + (index % 3) * 80));
+    const plan = expectPacked(stacks, { width: 360, height: 300 }, { width: 218, height: 182 }, 22, true);
+    expect(plan.compact).toBe(true);
+  });
+
+  it('falls back to compact tags for a short landscape stage', () => {
+    const plan = expectPacked(sideView, { width: 319, height: 228 }, { width: 175, height: 125 }, 22, true);
+    expect(plan.compact).toBe(true);
+  });
+
+  it('falls back to compact non-overlapping tags when many dense stacks cannot fit 44px badges', () => {
+    const stacks = Array.from({ length: 14 }, (_, index) => stack(index + 1, 20 + index * 30, 40 + (index % 3) * 80));
+    const plan = expectPacked(stacks, { width: 360, height: 300 }, { width: 200, height: 150 }, 22, false);
     expect(plan.compact).toBe(true);
   });
 

@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { expect, test } from './fixtures';
 
 const HARD_PHOTO = process.env.PB_PHOTO_HARD ?? '/Users/michaelchen/.cache/supervise/turns/poker-photo-t_413f7708/photos/heldout/ab5602_poker_chips.jpg';
+const SIDE_PHOTO = process.env.PB_PHOTO_CLEAR ?? '/Users/michaelchen/.cache/supervise/turns/poker-photo-t_413f7708/photos/dev/side_view.jpg';
 const STRICT_PHOTOS = process.env.POKER_REQUIRE_REAL_PHOTOS === '1' || Boolean(process.env.POKER_PHOTO_DIR || process.env.POKER_PHOTO_ROOT || process.env.PB_PHOTO_HARD);
 
 async function attachStackPhoto(page: Page, testId = 'photo-input-upload') {
@@ -1123,6 +1124,7 @@ test.describe('Photo cash out', () => {
       const layout = await page.evaluate(() => {
         const stage = document.querySelector('.photo-stage')!.getBoundingClientRect();
         const badges = [...document.querySelectorAll('.photo-stage .stack-badge')].map(element => element.getBoundingClientRect());
+        const boxes = [...document.querySelectorAll('.photo-stage .stack-box')].map(element => element.getBoundingClientRect());
         let overlap = 0;
         for (let left = 0; left < badges.length; left++) {
           for (let right = left + 1; right < badges.length; right++) {
@@ -1132,18 +1134,147 @@ test.describe('Photo cash out', () => {
             if (overlapX > 0 && overlapY > 0) overlap += overlapX * overlapY;
           }
         }
+        let boxOverlap = 0;
+        for (const badge of badges) {
+          for (const box of boxes) {
+            const overlapX = Math.min(badge.right, box.right) - Math.max(badge.left, box.left);
+            const overlapY = Math.min(badge.bottom, box.bottom) - Math.max(badge.top, box.top);
+            if (overlapX > 0 && overlapY > 0) boxOverlap += overlapX * overlapY;
+          }
+        }
         const contained = badges.every(badge => badge.left >= stage.left - 0.5 && badge.top >= stage.top - 0.5 && badge.right <= stage.right + 0.5 && badge.bottom <= stage.bottom + 0.5);
-        return { overlap, contained, count: badges.length, sizes: badges.map(badge => [badge.width, badge.height]) };
+        return { overlap, boxOverlap, contained, count: badges.length, sizes: badges.map(badge => [badge.width, badge.height]) };
       });
       expect(layout.count, `badges width=${width}`).toBe(2);
       expect(layout.overlap, `overlap width=${width}`).toBe(0);
+      expect(layout.boxOverlap, `chip overlap width=${width}`).toBe(0);
       expect(layout.contained, `containment width=${width}`).toBe(true);
       for (const [badgeWidth = 0, badgeHeight = 0] of layout.sizes) expect(Math.min(badgeWidth, badgeHeight), `badge size width=${width}`).toBeGreaterThanOrEqual(44);
     }
+    await page.setViewportSize({ width: 320, height: 250 });
+    await page.waitForTimeout(150);
+    await expect(page.locator('.stack-jump-bar')).toBeVisible();
+    await expect(page.locator('.photo-stage .stack-badge')).toHaveCount(0);
+    for (const badge of await page.locator('.stack-jump-bar .stack-badge').all()) {
+      const box = await badge.boundingBox();
+      expect(box!.width, 'compact badge width').toBeGreaterThanOrEqual(44);
+      expect(box!.height, 'compact badge height').toBeGreaterThanOrEqual(44);
+    }
     await page.setViewportSize({ width: 320, height: 568 });
+    await page.waitForTimeout(150);
     await page.getByTestId('stack-badge-2').click();
     await expect(page.getByTestId('photo-line-count-2')).toBeFocused();
   });
+
+  test('keeps real side-view badges off the chips at every viewport', async ({ page }) => {
+    test.skip(!existsSync(SIDE_PHOTO), `Missing side-view photo: ${SIDE_PHOTO}`);
+    const { player } = await startTable(page, 'Photo badge clearance');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await page.getByTestId('photo-input-upload').setInputFiles(SIDE_PHOTO);
+    await expect(page.getByTestId('photo-line-3')).toBeVisible();
+    for (const [width, height] of [[320, 568], [393, 852], [844, 390], [1440, 1000]] as const) {
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(200);
+      const layout = await page.evaluate(() => {
+        const stage = document.querySelector('.photo-stage')!.getBoundingClientRect();
+        const boxes = [...document.querySelectorAll('.photo-stage .stack-box')].map(element => element.getBoundingClientRect());
+        const badges = [...document.querySelectorAll('.photo-stage .stack-badge')].map(element => element.getBoundingClientRect());
+        const jump = document.querySelector('.stack-jump-bar');
+        const jumpVisible = Boolean(jump) && jump!.getBoundingClientRect().height > 0;
+        const jumpBadges = [...document.querySelectorAll('.stack-jump-bar .stack-badge')].map(element => element.getBoundingClientRect());
+        let overlap = 0;
+        for (const badge of badges) {
+          for (const box of boxes) {
+            const overlapX = Math.min(badge.right, box.right) - Math.max(badge.left, box.left);
+            const overlapY = Math.min(badge.bottom, box.bottom) - Math.max(badge.top, box.top);
+            if (overlapX > 0 && overlapY > 0) overlap += overlapX * overlapY;
+          }
+        }
+        const jumpOutside = jumpBadges.every(badge => badge.bottom <= stage.top + 0.5 || badge.top >= stage.bottom - 0.5);
+        return { overlap, badges: badges.length, jumpVisible, jumpCount: jumpBadges.length, jumpOutside };
+      });
+      expect(layout.overlap, `chip overlap ${width}x${height}`).toBe(0);
+      if (layout.badges === 0) {
+        expect(layout.jumpVisible, `jump bar ${width}x${height}`).toBe(true);
+        expect(layout.jumpCount, `jump count ${width}x${height}`).toBe(3);
+        expect(layout.jumpOutside, `jump outside ${width}x${height}`).toBe(true);
+      }
+    }
+  });
+
+  test('inspects the raw photo, hides markers, zooms, and escapes without losing edits', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo inspector');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await page.getByTestId('photo-line-count-1').fill('7');
+    const open = page.getByTestId('photo-inspect-open');
+    await expect(open).toBeVisible();
+    await expect(open).toHaveAttribute('aria-haspopup', 'dialog');
+    await expect(open).toHaveAttribute('aria-expanded', 'false');
+    const openBox = await open.boundingBox();
+    expect(openBox!.height).toBeGreaterThanOrEqual(44);
+    await open.click();
+    const dialog = page.getByTestId('photo-inspect');
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAttribute('role', 'dialog');
+    await expect(page.getByTestId('photo-inspect-close')).toBeFocused();
+    await expect(dialog.locator('.stack-box').first()).toBeVisible();
+    await expect(page.getByTestId('photo-inspect-markers')).toHaveText('Hide markers');
+    await page.getByTestId('photo-inspect-markers').click();
+    await expect(page.getByTestId('photo-inspect-markers')).toHaveText('Show markers');
+    await expect(dialog.locator('.stack-box')).toHaveCount(0);
+    await expect(dialog.locator('.stack-tag')).toHaveCount(0);
+    await page.getByTestId('photo-inspect-markers').click();
+    await expect(dialog.locator('.stack-box').first()).toBeVisible();
+    const fit = await dialog.locator('img').boundingBox();
+    await page.getByTestId('photo-inspect-zoom').click();
+    await expect(page.getByTestId('photo-inspect-zoom')).toHaveText('Fit to screen');
+    const zoomed = await dialog.locator('img').boundingBox();
+    expect(zoomed!.width).toBeGreaterThan(fit!.width * 1.5);
+    await page.getByTestId('photo-inspect-zoom').click();
+    await page.getByTestId('photo-inspect-close').click();
+    await expect(dialog).toHaveCount(0);
+    await expect(open).toBeFocused();
+    await expect(page.getByTestId('photo-line-count-1')).toHaveValue('7');
+    await expect(page.locator('.sheet')).toBeVisible();
+    await expect(open).toHaveAttribute('aria-expanded', 'false');
+    await open.click();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(open).toBeFocused();
+    await expect(page.locator('.sheet')).toBeVisible();
+    await expect(page.getByTestId('photo-line-count-1')).toHaveValue('7');
+  });
+
+  test('opens the raw photo inspector for missed and hand-added stacks', async ({ page }) => {
+    test.skip(!existsSync(HARD_PHOTO), `Missing hard photo: ${HARD_PHOTO}`);
+    const { player } = await startTable(page, 'Photo inspector fallback');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await page.getByTestId('photo-input-upload').setInputFiles(HARD_PHOTO);
+    await expect(page.getByRole('alert')).toBeVisible();
+    await expect(page.getByTestId('photo-add-by-hand')).toBeVisible();
+    const open = page.getByTestId('photo-inspect-open');
+    await expect(open).toBeVisible();
+    await open.click();
+    await expect(page.getByTestId('photo-inspect')).toBeVisible();
+    await expect(page.getByTestId('photo-inspect-close')).toBeFocused();
+    await expect(page.getByTestId('photo-inspect-markers')).toHaveCount(0);
+    await page.getByTestId('photo-inspect-close').click();
+    await expect(open).toBeFocused();
+    await page.getByTestId('photo-add-by-hand').click();
+    await expect(page.getByTestId('photo-line-1')).toBeVisible();
+    await expect(open).toBeVisible();
+    await open.click();
+    await expect(page.getByTestId('photo-inspect')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('photo-inspect')).toHaveCount(0);
+    await expect(open).toBeFocused();
+  });
+
 
   test('scrolls the last stack row and completeness check clear of the action footer', async ({ page }) => {
     const { player } = await startTable(page, 'Photo scroll clearance');

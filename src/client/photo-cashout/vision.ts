@@ -458,6 +458,12 @@ function splitSilhouette(mask: Mask, lum: Float32Array, width: number, height: n
     }
     const deepest = valleys.sort((left, right) => right.depth - left.depth)[0];
     if (!deepest) { result.push(segment); continue; }
+    const otherDepths = valleys.slice(1).map(valley => valley.depth);
+    const periodicTexture = valleys.length >= 4 && median(otherDepths) > 0 && deepest.depth < median(otherDepths) * 1.2;
+    const leftSupport = deepest.center - segment.x0;
+    const rightSupport = segment.x1 - deepest.center;
+    const supportedSplit = Math.min(leftSupport, rightSupport) / Math.max(leftSupport, rightSupport) >= 0.3;
+    if (periodicTexture || (!supportedSplit && deepest.depth < median(otherDepths) * 1.6)) { result.push(segment); continue; }
     const rimSegments = splitAt(segment, [deepest.center], minimumWidth);
     if (rimSegments.length > 1) splitByRim = true;
     result.push(...rimSegments);
@@ -927,6 +933,22 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     });
   }
 
+  for (let index = 0; index < found.length; index++) {
+    for (let other = index + 1; other < found.length; other++) {
+      const left = found[index]!.stack.bbox;
+      const right = found[other]!.stack.bbox;
+      const gap = Math.max(right.x, left.x) - Math.min(right.x + right.width, left.x + left.width);
+      const adjacency = Math.max(4, Math.round(Math.min(left.width, right.width) * 0.2));
+      const verticallyAligned = Math.abs(left.y - right.y) <= Math.max(3, Math.round(Math.max(left.height, right.height) * 0.12))
+        && Math.abs(left.y + left.height - (right.y + right.height)) <= Math.max(3, Math.round(Math.max(left.height, right.height) * 0.12));
+      const asymmetric = Math.min(left.width, right.width) / Math.max(left.width, right.width) < 0.5;
+      if (gap > adjacency || gap < -2 || !verticallyAligned || !asymmetric) continue;
+      for (const item of [found[index]!, found[other]!]) {
+        if (!item.stack.flags.includes('unseparated')) item.stack.flags.push('unseparated');
+        if (item.stack.confidence === 'high') item.stack.confidence = 'medium';
+      }
+    }
+  }
   const kept = suppressDuplicates(found);
   kept.sort((a, b) => a.stack.bbox.x - b.stack.bbox.x);
   return kept.map((item, index) => ({ ...item.stack, id: `stack-${index + 1}`, label: `Stack ${index + 1}` }));

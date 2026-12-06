@@ -5,7 +5,17 @@ import { spawnSync } from 'node:child_process';
 import { inflateSync } from 'node:zlib';
 import { afterAll, describe, expect, it } from 'vitest';
 import { analyzeChipPixels, suppressDuplicates, type AnalyzeOptions } from '../src/client/photo-cashout/vision';
-import type { ColorFamily, DetectedStack } from '../src/domain/photo-cashout';
+import { bindPhotoCashout, initialPhotoCashout, photoCashoutReducer, planCashout, type ColorFamily, type DetectedStack } from '../src/domain/photo-cashout';
+import { deriveSession, type SessionSettings } from '../src/domain/session';
+
+const sessionSettings: SessionSettings = {
+  id: 'session-1', name: 'Friday', played_on: '2026-12-05', currency: 'USD', status: 'open', location: null, game: null,
+  big_blind_minor: '200', started_at: '2026-12-05T18:00:00.000Z', ended_at: null, closed_balanced: null, closed_at: null,
+  share_token: null, created_at: '2026-12-05T18:00:00.000Z', updated_at: '2026-12-05T18:00:00.000Z',
+};
+function table() {
+  return deriveSession(sessionSettings, '1', [{ id: 'p1', display_name: 'Ada' }], [], [], '2026-12-05T20:00:00.000Z');
+}
 
 const PHOTO_DIR = process.env.POKER_PHOTO_DIR ?? '/Users/michaelchen/.cache/supervise/turns/poker-photo-t_413f7708/photos/dev';
 const PHOTO_ROOT = process.env.POKER_PHOTO_ROOT ?? '/Users/michaelchen/.cache/supervise/turns/poker-photo-t_413f7708/photos';
@@ -253,6 +263,104 @@ function syntheticScene(width: number, height: number, background: readonly [num
   const rgba = new Uint8ClampedArray(width * height * 4);
   for (let i = 0; i < width * height; i++) { rgba[i * 4] = background[0]; rgba[i * 4 + 1] = background[1]; rgba[i * 4 + 2] = background[2]; rgba[i * 4 + 3] = 255; }
   return { rgba, width, height };
+}
+
+function syntheticWhiteDottedStack(chips: number, width: number, height: number, chipHeight: number, bodyWidth: number) {
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < width * height; i++) { rgba[i * 4] = 24; rgba[i * 4 + 1] = 32; rgba[i * 4 + 2] = 28; rgba[i * 4 + 3] = 255; }
+  const left = Math.round(width * 0.2), right = left + bodyWidth, top = Math.round(height * 0.25);
+  for (let chip = 0; chip < chips; chip++) {
+    const y0 = top + chip * chipHeight;
+    for (let y = y0; y < Math.min(height, y0 + chipHeight - 2); y++) {
+      for (let x = left; x <= right && x < width; x++) {
+        const offset = (y * width + x) * 4;
+        const edge = x < left + 3 || x > right - 3;
+        rgba[offset] = edge ? 241 * 0.7 : 241;
+        rgba[offset + 1] = edge ? 239 * 0.7 : 239;
+        rgba[offset + 2] = edge ? 233 * 0.7 : 233;
+      }
+    }
+    const dotY = y0 + Math.round(chipHeight / 2);
+    for (let x = left + 8; x <= right - 8; x += 14) {
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = 0; dx <= 2; dx++) {
+          const offset = ((dotY + dy) * width + x + dx) * 4;
+          if (offset < 0 || offset + 2 >= rgba.length) continue;
+          rgba[offset] = 70; rgba[offset + 1] = 70; rgba[offset + 2] = 70;
+        }
+      }
+    }
+    for (let x = left; x <= right && x < width; x++) {
+      const offset = ((y0 + chipHeight - 2) * width + x) * 4;
+      if (offset < 0 || offset + 2 >= rgba.length) continue;
+      rgba[offset] = 90; rgba[offset + 1] = 88; rgba[offset + 2] = 84;
+    }
+  }
+  return { rgba, width, height };
+}
+
+function paintWhiteStack(image: { rgba: Uint8ClampedArray; width: number; height: number }, chips: number, left: number, top: number, chipHeight: number, bodyWidth: number) {
+  const right = left + bodyWidth;
+  for (let chip = 0; chip < chips; chip++) {
+    const y0 = top + chip * chipHeight;
+    for (let y = y0; y < Math.min(image.height, y0 + chipHeight - 2); y++) {
+      for (let x = left; x <= right; x++) {
+        const offset = (y * image.width + x) * 4;
+        const edge = x < left + 3 || x > right - 3;
+        image.rgba[offset] = edge ? 241 * 0.7 : 241;
+        image.rgba[offset + 1] = edge ? 239 * 0.7 : 239;
+        image.rgba[offset + 2] = edge ? 233 * 0.7 : 233;
+      }
+    }
+    const dotY = y0 + Math.round(chipHeight / 2);
+    for (let x = left + 8; x <= right - 8; x += 14) {
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = 0; dx <= 2; dx++) {
+          const offset = ((dotY + dy) * image.width + x + dx) * 4;
+          if (offset < 0 || offset + 2 >= image.rgba.length) continue;
+          image.rgba[offset] = 70; image.rgba[offset + 1] = 70; image.rgba[offset + 2] = 70;
+        }
+      }
+    }
+    for (let x = left; x <= right; x++) {
+      const offset = ((y0 + chipHeight - 2) * image.width + x) * 4;
+      if (offset < 0 || offset + 2 >= image.rgba.length) continue;
+      image.rgba[offset] = 90; image.rgba[offset + 1] = 88; image.rgba[offset + 2] = 84;
+    }
+  }
+}
+
+function blurImage(image: { rgba: Uint8ClampedArray; width: number; height: number }) {
+  const out = new Uint8ClampedArray(image.rgba.length);
+  for (let y = 0; y < image.height; y++) {
+    for (let x = 0; x < image.width; x++) {
+      for (let channel = 0; channel < 3; channel++) {
+        let total = 0, count = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const sampleY = y + dy, sampleX = x + dx;
+            if (sampleY < 0 || sampleY >= image.height || sampleX < 0 || sampleX >= image.width) continue;
+            total += image.rgba[(sampleY * image.width + sampleX) * 4 + channel]!;
+            count++;
+          }
+        }
+        out[(y * image.width + x) * 4 + channel] = total / count;
+      }
+      out[(y * image.width + x) * 4 + 3] = 255;
+    }
+  }
+  return { rgba: out, width: image.width, height: image.height };
+}
+
+function jitterImage(image: { rgba: Uint8ClampedArray; width: number; height: number }, amount = 8) {
+  let seed = 7;
+  const out = new Uint8ClampedArray(image.rgba);
+  for (let index = 0; index < out.length; index += 4) {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    const delta = (seed % (amount * 2 + 1)) - amount;
+    for (let channel = 0; channel < 3; channel++) out[index + channel] = Math.max(0, Math.min(255, out[index + channel]! + delta));
+  }
+  return { rgba: out, width: image.width, height: image.height };
 }
 
 function paintStack(image: { rgba: Uint8ClampedArray; width: number }, chips: number, left: number, top: number, chipHeight = 12, bodyWidth = 120) {
@@ -528,6 +636,59 @@ describe('vision on synthetic stacks', () => {
     const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
     expect(stacks.some(stack => stack.confidence === 'high')).toBe(false);
     for (const stack of stacks) expect(stack.bbox.height / stack.bbox.width).toBeLessThanOrEqual(6);
+  });
+
+  it('keeps a white stack with aligned dark edge spots as one stack at every width', () => {
+    const cases: [number, number, number, number, number][] = [
+      [10, 1100, 700, 8, 300], [10, 1100, 700, 8, 340], [10, 1000, 700, 8, 300],
+      [10, 1050, 700, 8, 300], [12, 1050, 700, 8, 300], [12, 1100, 700, 8, 300],
+    ];
+    for (const [chips, width, height, chipHeight, bodyWidth] of cases) {
+      const image = syntheticWhiteDottedStack(chips, width, height, chipHeight, bodyWidth);
+      for (const [variant, input] of [['plain', image], ['blur', blurImage(image)], ['noise', jitterImage(image)]] as const) {
+        const label = `${width}x${height} pitch=${chipHeight} body=${bodyWidth} chips=${chips} ${variant}`;
+        const stacks = analyzeChipPixels(input.rgba, input.width, input.height);
+        expect(stacks, label).toHaveLength(1);
+        expect(stacks[0]!.rawCount, label).toBe(chips);
+        expect(stacks[0]!.confidence, label).toBe('high');
+        expect(stacks[0]!.flags, label).toEqual([]);
+      }
+    }
+  });
+
+  it('prices one white stack once instead of doubling an accidental split', () => {
+    const image = syntheticWhiteDottedStack(10, 1100, 700, 8, 300);
+    const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+    expect(stacks).toHaveLength(1);
+    const session = table();
+    let state = initialPhotoCashout(bindPhotoCashout(session, 'p1', 'op-1'), 'USD');
+    state = photoCashoutReducer(state, { type: 'detections', currency: 'USD', photo: { width: image.width, height: image.height }, detections: stacks });
+    expect(state.lines).toHaveLength(1);
+    const id = state.lines[0]!.id;
+    state = photoCashoutReducer(state, { type: 'count', id, count: '3' });
+    state = photoCashoutReducer(state, { type: 'denomination', id, denomination: '5' });
+    state = photoCashoutReducer(state, { type: 'confirmCount', id });
+    state = photoCashoutReducer(state, { type: 'completeness', confirmed: true });
+    const plan = planCashout(state, session);
+    expect(plan.ok).toBe(true);
+    if (plan.ok) expect(plan.entry.amount_minor).toBe('1500');
+  });
+
+  it('still separates white stacks at a visible rim gap and at a height step', () => {
+    const gap = syntheticScene(700, 400);
+    paintWhiteStack(gap, 10, 120, 100, 8, 200);
+    paintWhiteStack(gap, 10, 324, 100, 8, 200);
+    const gapStacks = analyzeChipPixels(gap.rgba, gap.width, gap.height);
+    expect(gapStacks).toHaveLength(2);
+    expect(gapStacks.map(stack => stack.rawCount).sort((left, right) => left - right)).toEqual([10, 10]);
+    expect(gapStacks.every(stack => stack.confidence !== 'low')).toBe(true);
+    const step = syntheticScene(700, 400);
+    paintWhiteStack(step, 8, 120, 96, 8, 200);
+    paintWhiteStack(step, 12, 320, 64, 8, 200);
+    const stepStacks = analyzeChipPixels(step.rgba, step.width, step.height);
+    expect(stepStacks).toHaveLength(2);
+    expect(stepStacks.map(stack => stack.rawCount).sort((left, right) => left - right)).toEqual([8, 12]);
+    expect(stepStacks.every(stack => stack.confidence !== 'low')).toBe(true);
   });
 });
 

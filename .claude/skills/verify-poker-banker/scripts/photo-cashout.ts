@@ -57,6 +57,36 @@ export default async function (context: RecipeContext) {
   await page.getByTestId('stack-badge-1').press('Enter');
   await expect(page.getByTestId('photo-line-count-1')).toBeFocused();
   await step('photo-annotated-clear');
+  const badgeClearance = await page.evaluate(() => {
+    const boxes = [...document.querySelectorAll('.photo-stage .stack-box')].map(element => element.getBoundingClientRect());
+    const badges = [...document.querySelectorAll('.photo-stage .stack-badge')].map(element => element.getBoundingClientRect());
+    let overlap = 0;
+    for (const badge of badges) {
+      for (const box of boxes) {
+        const overlapX = Math.min(badge.right, box.right) - Math.max(badge.left, box.left);
+        const overlapY = Math.min(badge.bottom, box.bottom) - Math.max(badge.top, box.top);
+        if (overlapX > 0 && overlapY > 0) overlap += overlapX * overlapY;
+      }
+    }
+    return overlap;
+  });
+  expect(badgeClearance).toBe(0);
+  await page.getByTestId('photo-inspect-open').click();
+  await expect(page.getByTestId('photo-inspect')).toBeVisible();
+  await expect(page.getByTestId('photo-inspect-close')).toBeFocused();
+  await page.getByTestId('photo-inspect-markers').click();
+  await expect(page.getByTestId('photo-inspect-markers')).toHaveText('Show markers');
+  await expect(page.locator('.photo-inspect .stack-box')).toHaveCount(0);
+  await page.getByTestId('photo-inspect-markers').click();
+  const fitBox = await page.locator('.photo-inspect img').boundingBox();
+  await page.getByTestId('photo-inspect-zoom').click();
+  const zoomBox = await page.locator('.photo-inspect img').boundingBox();
+  expect(zoomBox!.width).toBeGreaterThan(fitBox!.width * 1.5);
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('photo-inspect')).toHaveCount(0);
+  await expect(page.getByTestId('photo-inspect-open')).toBeFocused();
+  await expect(page.locator('.sheet')).toBeVisible();
+  await step('photo-inspect-and-badge-clearance');
 
   await page.getByTestId('photo-input-upload').setInputFiles(clearPhoto);
   await expect(page.getByTestId('photo-line-count-1')).toHaveValue('4');

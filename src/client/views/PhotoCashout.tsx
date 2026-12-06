@@ -101,13 +101,88 @@ function badgeLabel(stack: DetectedStack, line: PhotoCashoutLine | undefined): s
   return `${prefix}, photo estimate ${stack.rawCount} chips, unconfirmed${suffix}`;
 }
 
+function InspectMarkers({ stacks, photo, stage, plan }: { stacks: DetectedStack[]; photo: { width: number; height: number }; stage: StageSize; plan: BadgePlan }) {
+  const scaleX = stage.width / Math.max(1, photo.width);
+  const scaleY = stage.height / Math.max(1, photo.height);
+  return <div className="stack-overlay" aria-hidden="true">
+    <svg className="stack-boxes" viewBox={`0 0 ${photo.width} ${photo.height}`} preserveAspectRatio="none">
+      {stacks.map(stack => <rect key={stack.id} className={`stack-box${stack.confidence === 'high' ? '' : ' is-uncertain'}`} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />)}
+      {plan.placements.map((placement, index) => placement.nudged ? <line key={placement.id} className="stack-leader" data-testid={`inspect-leader-${index + 1}`} x1={(placement.x + plan.size / 2) / scaleX} y1={(placement.y + plan.size / 2) / scaleY} x2={placement.anchorX / scaleX} y2={placement.anchorY / scaleY} /> : null)}
+    </svg>
+    {plan.placements.map((placement, index) => <span key={placement.id} className={`stack-tag${stacks[index]?.confidence === 'high' ? '' : ' is-uncertain'}`} style={{ left: placement.x, top: placement.y }} data-testid={`inspect-tag-${index + 1}`}>#{index + 1}</span>)}
+  </div>;
+}
+
+function PhotoInspector({ imageUrl, photo, stacks, markers, zoomed, onToggleMarkers, onToggleZoom, onClose }: { imageUrl: string; photo: { width: number; height: number }; stacks: DetectedStack[]; markers: boolean; zoomed: boolean; onToggleMarkers: () => void; onToggleZoom: () => void; onClose: () => void }) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeRef = useRef<HTMLButtonElement | null>(null);
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const [stage, setStage] = useState<StageSize>({ width: 1, height: 1 });
+  const plan = useMemo(() => planBadges(stacks, photo, stage), [stacks, photo, stage]);
+
+  useLayoutEffect(() => {
+    const element = frameRef.current;
+    if (!element) return;
+    const measure = () => {
+      const rect = element.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      setStage(current => Math.abs(current.width - rect.width) < 0.5 && Math.abs(current.height - rect.height) < 0.5 ? current : { width: rect.width, height: rect.height });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [zoomed]);
+
+  useEffect(() => {
+    closeRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  useEffect(() => {
+    const handler = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); onClose(); return; }
+      if (event.key !== 'Tab') return;
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const focusable = [...dialog.querySelectorAll<HTMLElement>('button,[tabindex]')].filter(element => element.tabIndex >= 0 && element.getClientRects().length > 0);
+      if (!focusable.length) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const index = focusable.indexOf(document.activeElement as HTMLElement);
+      const next = event.shiftKey
+        ? index <= 0 ? focusable[focusable.length - 1]! : focusable[index - 1]!
+        : index < 0 || index === focusable.length - 1 ? focusable[0]! : focusable[index + 1]!;
+      next.focus();
+    };
+    document.addEventListener('keydown', handler, true);
+    return () => document.removeEventListener('keydown', handler, true);
+  }, [onClose]);
+
+  return <div className="photo-inspect" role="dialog" aria-modal="true" aria-labelledby="photo-inspect-title" data-testid="photo-inspect" ref={dialogRef}>
+    <header className="photo-inspect-header">
+      <h3 id="photo-inspect-title">Inspect photo</h3>
+      <button type="button" className="photo-inspect-close" data-testid="photo-inspect-close" ref={closeRef} onClick={onClose}>Close</button>
+    </header>
+    <div className="photo-inspect-toolbar">
+      {stacks.length > 0 && <button type="button" aria-pressed={markers} data-testid="photo-inspect-markers" onClick={onToggleMarkers}>{markers ? 'Hide markers' : 'Show markers'}</button>}
+      <button type="button" aria-pressed={zoomed} data-testid="photo-inspect-zoom" onClick={onToggleZoom}>{zoomed ? 'Fit to screen' : 'Zoom 2×'}</button>
+    </div>
+    <div className="photo-inspect-scroll" tabIndex={0}>
+      <div className={`photo-inspect-frame${zoomed ? ' is-zoomed' : ''}`} ref={frameRef} style={{ aspectRatio: `${photo.width} / ${photo.height}` }}>
+        <img className="photo-frame" src={imageUrl} alt={markers && stacks.length > 0 ? 'Chip stacks with numbered detections' : 'Chip stack photo'} decoding="sync" />
+        {markers && stacks.length > 0 && <InspectMarkers stacks={stacks} photo={photo} stage={stage} plan={plan} />}
+      </div>
+    </div>
+  </div>;
+}
+
 function StackOverlay({ stacks, photo, stage, plan, active, linesByStackId, onFocus, badgeRef }: { stacks: DetectedStack[]; photo: { width: number; height: number }; stage: StageSize; plan: BadgePlan; active: Set<string>; linesByStackId: Map<string, PhotoCashoutLine>; onFocus: (stackId: string) => void; badgeRef: RefObject<HTMLButtonElement | null> }) {
   const scaleX = stage.width / Math.max(1, photo.width);
   const scaleY = stage.height / Math.max(1, photo.height);
   return <div className="stack-overlay" role="group" aria-label={`${stacks.length} detected chip stacks`}>
     <svg className="stack-boxes" viewBox={`0 0 ${photo.width} ${photo.height}`} preserveAspectRatio="none" aria-hidden="true">
       {stacks.map(stack => <rect key={stack.id} className={`stack-box${stack.confidence === 'high' ? '' : ' is-uncertain'}${active.has(stack.id) ? '' : ' is-removed'}`} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />)}
-      {plan.compact ? null : plan.placements.map((placement, index) => placement.nudged ? <line key={placement.id} className="stack-leader" data-testid={`stack-leader-${index + 1}`} x1={(placement.x + plan.size / 2) / scaleX} y1={(placement.y + plan.size / 2) / scaleY} x2={placement.anchorX / scaleX} y2={placement.anchorY / scaleY} /> : null)}
+      {plan.placements.map((placement, index) => placement.nudged ? <line key={placement.id} className="stack-leader" data-testid={`stack-leader-${index + 1}`} x1={(placement.x + plan.size / 2) / scaleX} y1={(placement.y + plan.size / 2) / scaleY} x2={placement.anchorX / scaleX} y2={placement.anchorY / scaleY} /> : null)}
     </svg>
     {plan.compact ? plan.placements.map((placement, index) => <span key={placement.id} className={`stack-tag${stacks[index]?.confidence === 'high' ? '' : ' is-uncertain'}`} style={{ left: placement.x, top: placement.y }} aria-hidden="true" data-testid={`stack-tag-${index + 1}`}>#{index + 1}</span>) : stacks.map((stack, index) => {
       const placement = plan.placements[index];
@@ -219,6 +294,10 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   const fieldsRef = useRef<HTMLDivElement | null>(null);
   const firstBadgeRef = useRef<HTMLButtonElement | null>(null);
   const [stage, setStage] = useState<StageSize>(() => initialStageSize(photo.photo ?? undefined));
+  const [inspecting, setInspecting] = useState(false);
+  const [inspectMarkers, setInspectMarkers] = useState(true);
+  const [inspectZoom, setInspectZoom] = useState(false);
+  const inspectOpenRef = useRef<HTMLButtonElement | null>(null);
   const key = draftKey(banker!.id, state!.session.id, 'photo_cash_out', playerId);
   const initialDraft = useMemo<PhotoDraft>(() => ({ op_id: starting.binding.opId, amount_minor: '0', paid_now: false, method: null, note: '', occurred_at: '', lines_sig: '', completeness: false }), []);
   const draft = useDraft<PhotoDraft>(key, initialDraft, { requireConflictReview: true });
@@ -229,6 +308,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   const placeholders = quickDenominations(currency, state!.session.big_blind_minor);
 
   useEffect(() => () => { if (imageUrl) URL.revokeObjectURL(imageUrl); }, [imageUrl]);
+  useEffect(() => { setInspecting(false); setInspectMarkers(true); setInspectZoom(false); }, [photo.phase, imageUrl]);
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; photoRequestRef.current += 1; };
@@ -299,6 +379,17 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
     photoRequestRef.current += 1;
     dispatch({ type: 'thaw' });
     open(null);
+  }
+
+  function openInspector() {
+    setInspectMarkers(true);
+    setInspectZoom(false);
+    setInspecting(true);
+  }
+
+  function closeInspector() {
+    setInspecting(false);
+    requestAnimationFrame(() => inspectOpenRef.current?.focus({ preventScroll: true }));
   }
 
   function continueDraft() {
@@ -451,8 +542,9 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
         {photo.photo && <button type="button" className="wide" data-testid="photo-add-by-hand" onClick={() => dispatch({ type: 'hand' })}>Add stacks by hand</button>}
         <button type="button" className="wide" data-testid="photo-manual-back" onClick={() => open({ kind: 'cash_out', player: playerId })}>Back to manual cash-out</button>
         <p className="hint">Line the camera up level with the stacks for an exact count. Unclear or hidden stacks always need a check.</p>
-        {imageUrl && photo.detections.length === 0 && <img className="photo-preview" src={imageUrl} alt="Selected chip stacks" />}
+        {imageUrl && photo.detections.length === 0 && <><img className="photo-preview" src={imageUrl} alt="Selected chip stacks" onClick={openInspector} /><div className="photo-stage-tools"><button type="button" className="photo-inspect-open" data-testid="photo-inspect-open" ref={inspectOpenRef} aria-haspopup="dialog" aria-expanded={inspecting} onClick={openInspector}>Inspect photo</button></div></>}
       </div>
+      {inspecting && imageUrl && <PhotoInspector imageUrl={imageUrl} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} stacks={photo.detections} markers={inspectMarkers} zoomed={inspectZoom} onToggleMarkers={() => setInspectMarkers(value => !value)} onToggleZoom={() => setInspectZoom(value => !value)} onClose={closeInspector} />}
     </Sheet>;
   }
 
@@ -462,9 +554,10 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
         <div className="photo-fields money-fields" ref={fieldsRef}>
           <p className="money-player" data-testid="photo-player">{player.display_name}</p>
           <div className="photo-stage" ref={stageRef} style={{ aspectRatio: `${photo.photo?.width ?? 1} / ${photo.photo?.height ?? 1}`, width: `min(100%, calc(var(--photo-stage-height) * ${(photo.photo?.width ?? 1) / (photo.photo?.height ?? 1)}))` }}>
-            <img className="photo-frame" src={imageUrl} alt="Chip stacks with numbered detections" decoding="sync" />
+            <img className="photo-frame" src={imageUrl} alt="Chip stacks with numbered detections" decoding="sync" onClick={openInspector} />
             <StackOverlay stacks={photo.detections} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} stage={stage} plan={badgePlan} active={activeStackIds} linesByStackId={linesByStackId} onFocus={focusLine} badgeRef={firstBadgeRef} />
           </div>
+          <div className="photo-stage-tools"><button type="button" className="photo-inspect-open" data-testid="photo-inspect-open" ref={inspectOpenRef} aria-haspopup="dialog" aria-expanded={inspecting} onClick={openInspector}>Inspect photo</button></div>
           {badgePlan.compact && photo.detections.length > 0 && <StackJumpBar stacks={photo.detections} active={activeStackIds} linesByStackId={linesByStackId} onFocus={focusLine} badgeRef={firstBadgeRef} />}
           {photo.detections.length > 0 && <p className="hint photo-badge-hint">Numbered boxes mark detected stacks. Tap a badge to jump to its row.</p>}
           <div className="photo-mode segmented" role="radiogroup" aria-label="Denomination assignment">
@@ -492,6 +585,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
           <button className="primary wide" data-testid="photo-review" ref={reviewRef} disabled={!readyToReview}>Review cash-out</button>
         </footer>
       </form>
+      {inspecting && imageUrl && <PhotoInspector imageUrl={imageUrl} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} stacks={photo.detections} markers={inspectMarkers} zoomed={inspectZoom} onToggleMarkers={() => setInspectMarkers(value => !value)} onToggleZoom={() => setInspectZoom(value => !value)} onClose={closeInspector} />}
     </Sheet>;
   }
 
@@ -516,5 +610,6 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
         <button type="button" className="primary wide" data-testid="photo-confirm" disabled={saving || !draft.ready || overflow || draft.reviewRequired || draftConflict || unverifiedCount > 0 || countIssues > 0 || invalidCount > 0 || !photo.completenessConfirmed} onClick={() => { void submit(); }}>{saving ? 'Confirming…' : 'Confirm cash-out'}</button>
       </footer>
     </div>
+    {inspecting && imageUrl && <PhotoInspector imageUrl={imageUrl} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} stacks={photo.detections} markers={inspectMarkers} zoomed={inspectZoom} onToggleMarkers={() => setInspectMarkers(value => !value)} onToggleZoom={() => setInspectZoom(value => !value)} onClose={closeInspector} />}
   </Sheet>;
 }
