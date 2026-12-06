@@ -51,6 +51,7 @@ export default async function (context: RecipeContext) {
   await expect(page.getByTestId('stack-badge-1')).toBeVisible();
   await expect(page.getByTestId('photo-line-1')).toBeVisible();
   await expect(page.getByTestId('photo-estimate-note')).toContainText('Photo counts are estimates');
+  expect(await page.evaluate(() => Boolean((document.querySelector('.app-background') as HTMLElement | null)?.inert))).toBe(true);
   await expect(page.getByTestId('stack-badge-1')).toBeFocused();
   const reviewView = await page.evaluate(() => {
     const fields = document.querySelector('.photo-fields') as HTMLElement;
@@ -84,6 +85,19 @@ export default async function (context: RecipeContext) {
   });
   expect(railClearance.tag).toBe(0);
   expect(railClearance.badge).toBe(0);
+  const railEdges = await page.evaluate(() => {
+    const rail = document.querySelector('[data-testid="stack-rail"]')!.getBoundingClientRect();
+    const tags = [...document.querySelectorAll('[data-testid^="stack-tag-"]')].map(element => element.getBoundingClientRect());
+    let overlap = 0;
+    for (let first = 0; first < tags.length; first++) {
+      for (let second = first + 1; second < tags.length; second++) {
+        overlap += Math.max(0, Math.min(tags[first]!.right, tags[second]!.right) - Math.max(tags[first]!.left, tags[second]!.left)) * Math.max(0, Math.min(tags[first]!.bottom, tags[second]!.bottom) - Math.max(tags[first]!.top, tags[second]!.top));
+      }
+    }
+    return { overlap, clipped: tags.filter(tag => tag.left < rail.left - 0.5 || tag.right > rail.right + 0.5).length };
+  });
+  expect(railEdges.overlap).toBe(0);
+  expect(railEdges.clipped).toBe(0);
   await expect(page.locator('.stack-jump-label')).toHaveText('Jump to stack');
   await expect(page.locator('.stack-jump-bar')).toBeVisible();
   await expect(page.locator('.photo-badge-hint')).toHaveText('Numbered tags above the photo match the outlines. Use Jump to stack to open a row.');
@@ -105,6 +119,12 @@ export default async function (context: RecipeContext) {
     }, 0);
   });
   expect(inspectClearance).toBe(0);
+  const inspectFit = await page.evaluate(() => {
+    const scroll = document.querySelector('.photo-inspect-scroll') as HTMLElement;
+    return { scrollWidth: scroll.scrollWidth, clientWidth: scroll.clientWidth };
+  });
+  expect(inspectFit.scrollWidth).toBeLessThanOrEqual(inspectFit.clientWidth + 1);
+  expect(await page.evaluate(() => Boolean(document.querySelector('.sheet-controls')?.querySelector(':scope > :not(.photo-inspect)[inert]')))).toBe(true);
   await page.getByTestId('photo-inspect-markers').click();
   await expect(page.getByTestId('photo-inspect-markers')).toHaveText('Show markers');
   await expect(page.locator('.photo-inspect .stack-box')).toHaveCount(0);

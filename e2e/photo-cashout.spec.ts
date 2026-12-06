@@ -1301,7 +1301,28 @@ test.describe('Photo cash out', () => {
       expect(layout.tagOverlap, `tag overlap ${width}x${height}`).toBe(0);
       expect(layout.badgeOverlap, `badge overlap ${width}x${height}`).toBe(0);
       expect(layout.railAbove, `rail above photo ${width}x${height}`).toBe(true);
+      const railFit = await page.evaluate(() => {
+        const rail = document.querySelector('[data-testid="stack-rail"]')!.getBoundingClientRect();
+        const tags = [...document.querySelectorAll('[data-testid^="stack-tag-"]')].map(element => element.getBoundingClientRect());
+        let overlap = 0;
+        for (let first = 0; first < tags.length; first++) {
+          for (let second = first + 1; second < tags.length; second++) {
+            overlap += Math.max(0, Math.min(tags[first]!.right, tags[second]!.right) - Math.max(tags[first]!.left, tags[second]!.left)) * Math.max(0, Math.min(tags[first]!.bottom, tags[second]!.bottom) - Math.max(tags[first]!.top, tags[second]!.top));
+          }
+        }
+        return { overlap, clipped: tags.filter(tag => tag.left < rail.left - 0.5 || tag.right > rail.right + 0.5).length };
+      });
+      expect(railFit.overlap, `tag overlap ${width}x${height}`).toBe(0);
+      expect(railFit.clipped, `tag clipping ${width}x${height}`).toBe(0);
     }
+    await page.getByTestId('photo-inspect-open').click();
+    await expect(page.getByTestId('photo-inspect')).toBeVisible();
+    const inspectFit = await page.evaluate(() => {
+      const scroll = document.querySelector('.photo-inspect-scroll') as HTMLElement;
+      return { scrollWidth: scroll.scrollWidth, clientWidth: scroll.clientWidth };
+    });
+    expect(inspectFit.scrollWidth).toBeLessThanOrEqual(inspectFit.clientWidth + 1);
+    await page.keyboard.press('Escape');
   });
 
   test('keeps portrait and unclear photos free of opaque tags over the image', async ({ page }) => {
@@ -1358,6 +1379,8 @@ test.describe('Photo cash out', () => {
     const dialog = page.getByTestId('photo-inspect');
     await expect(dialog).toBeVisible();
     await expect(dialog).toHaveAttribute('role', 'dialog');
+    expect(await page.evaluate(() => Boolean((document.querySelector('.app-background') as HTMLElement | null)?.inert))).toBe(true);
+    expect(await page.evaluate(() => Boolean(document.querySelector('.sheet-controls')?.querySelector(':scope > :not(.photo-inspect)[inert]')))).toBe(true);
     await expect(page.getByTestId('photo-inspect-close')).toBeFocused();
     await page.keyboard.press('Shift+Tab');
     expect(await page.evaluate(() => Boolean(document.activeElement?.closest('[data-testid="photo-inspect"]')))).toBe(true);
@@ -1375,6 +1398,11 @@ test.describe('Photo cash out', () => {
       }, 0);
     });
     expect(await inspectOverlap()).toBe(0);
+    const fitScroll = await dialog.evaluate(element => {
+      const scroll = element.querySelector('.photo-inspect-scroll') as HTMLElement;
+      return { scrollWidth: scroll.scrollWidth, clientWidth: scroll.clientWidth };
+    });
+    expect(fitScroll.scrollWidth).toBeLessThanOrEqual(fitScroll.clientWidth + 1);
     await expect(page.getByTestId('photo-inspect-markers')).toHaveText('Hide markers');
     await page.getByTestId('photo-inspect-markers').click();
     await expect(page.getByTestId('photo-inspect-markers')).toHaveText('Show markers');
@@ -1394,6 +1422,7 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-inspect-close').click();
     await expect(dialog).toHaveCount(0);
     await expect(open).toBeFocused();
+    expect(await page.evaluate(() => Boolean(document.querySelector('.sheet-controls')?.querySelector(':scope > [inert]')))).toBe(false);
     await expect(page.getByTestId('photo-line-count-1')).toHaveValue('7');
     await expect(page.locator('.sheet')).toBeVisible();
     await expect(open).toHaveAttribute('aria-expanded', 'false');
@@ -1619,6 +1648,16 @@ test.describe('Photo cash out', () => {
     await openMoney(page, player.id, 'Cash out');
     await page.getByTestId('photo-cashout-open').click();
     await expect(page.getByTestId('photo-input-upload')).toBeVisible();
+    await expect.poll(() => page.evaluate(() => Boolean((document.querySelector('.app-background') as HTMLElement | null)?.inert))).toBe(true);
+    await page.setViewportSize({ width: 320, height: 568 });
+    for (let index = 0; index < 6; index++) {
+      await page.keyboard.press('Tab');
+      expect(await page.evaluate(() => Boolean(document.activeElement?.closest('.sheet'))), `tab ${index}`).toBe(true);
+      expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+    }
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => Boolean((document.querySelector('.app-background') as HTMLElement | null)?.inert))).toBe(false);
     await page.unroute('**/PhotoCashout-*.js');
   });
 

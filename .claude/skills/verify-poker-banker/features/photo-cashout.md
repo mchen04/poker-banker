@@ -68,3 +68,4 @@ Run the built-in recipe across all three owned contexts:
 
 - Browser emulation (`iphone-webkit`, `iphone-standalone`, `desktop-webkit`) exercises file-input upload and capture attributes, not physical iOS camera hardware.
 - Home Screen installation requires a real iOS device or an owned iOS Simulator; label emulated, simulator, and physical evidence separately.
+- `photo-cashout-rail-fit` keeps the numbered rail above the photo with per-tag widths: 0px tag-to-tag overlap and no tag outside the rail at 320×568, 393×852, 568×320 and desktop; the inspector keeps `scrollWidth <= clientWidth` in Fit mode, and the app background (`.app-background`) is `inert` while the sheet or inspector is open.

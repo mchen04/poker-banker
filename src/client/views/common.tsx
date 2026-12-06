@@ -475,17 +475,19 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
     function keyboard(event: KeyboardEvent) {
       if (event.key === 'Escape') { event.preventDefault(); if (!busyRef.current) closeRef.current(); }
       if (event.key !== 'Tab' || !panel) return;
-      const fields = [...panel.querySelectorAll<HTMLElement>('button,input,select,textarea,a[href],summary,[tabindex]')].filter(element => element.tabIndex >= 0 && available(element));
-      const first = fields[0], last = fields.at(-1);
-      if (!first) { event.preventDefault(); panel.focus(); return; }
-      if (!panel.contains(document.activeElement)) { event.preventDefault(); first.focus(); return; }
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-      if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+      event.preventDefault();
+      const fields = [...panel.querySelectorAll<HTMLElement>('button,input,select,textarea,a[href],summary,[tabindex]')].filter(element => element.tabIndex >= 0 && available(element) && !element.matches('[aria-disabled="true"]') && !element.closest('[inert]'));
+      if (!fields.length) { panel.focus(); return; }
+      const index = fields.indexOf(document.activeElement as HTMLElement);
+      const next = event.shiftKey
+        ? index <= 0 ? fields[fields.length - 1]! : fields[index - 1]!
+        : index < 0 || index === fields.length - 1 ? fields[0]! : fields[index + 1]!;
+      next.focus();
     }
     document.addEventListener('keydown', keyboard);
     const oldOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-    return () => { observer.disconnect(); document.removeEventListener('keydown', keyboard); document.body.style.overflow = oldOverflow; const fallback = document.querySelector<HTMLElement>('.notice button') ?? document.querySelector<HTMLElement>('main'); if (previous?.isConnected) previous.focus(); else if (fallback) { if (fallback.tagName === 'MAIN') fallback.tabIndex = -1; fallback.focus(); } };
+    return () => { observer.disconnect(); document.removeEventListener('keydown', keyboard); document.body.style.overflow = oldOverflow; const fallback = document.querySelector<HTMLElement>('.notice button') ?? document.querySelector<HTMLElement>('main'); const restore = () => { if (previous?.isConnected) previous.focus(); else if (fallback) { if (fallback.tagName === 'MAIN') fallback.tabIndex = -1; fallback.focus(); } }; if (previous?.closest('[inert]') || fallback?.closest('[inert]')) requestAnimationFrame(restore); else restore(); };
   }, []);
   useLayoutEffect(() => {
     const panel = ref.current;
