@@ -280,7 +280,7 @@ test.describe('Photo cash out', () => {
     expect(state.entries[0]!.amount_minor).toBe('1250');
   });
 
-  test('syncs denominations by color and returns to the manual cash out sheet', async ({ page }) => {
+  test('syncs detected colors while leaving hand-added stacks independent', async ({ page }) => {
     const { player } = await startTable(page, 'Photo color sync');
     await openMoney(page, player.id, 'Cash out');
     await page.getByTestId('photo-cashout-open').click();
@@ -293,10 +293,14 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-add-missed').click();
     await page.getByTestId('photo-add-missed').click();
     await page.getByTestId('photo-mode-color').click();
+    await expect(page.getByTestId('photo-line-1')).toContainText('by color');
+    await expect(page.getByTestId('photo-line-3')).not.toContainText('by color');
+    await expect(page.getByTestId('photo-line-4')).not.toContainText('by color');
     await page.getByTestId('photo-line-denomination-3').fill('5');
-    await expect(page.getByTestId('photo-line-denomination-4')).toHaveValue('5');
+    await expect(page.getByTestId('photo-line-denomination-4')).toHaveValue('');
+    await expect(page.getByTestId('photo-line-denomination-3')).toHaveValue('5');
     await page.getByTestId('photo-line-4').getByRole('button', { name: '$5.00', exact: true }).click();
-    await expect(page.getByTestId('photo-line-denomination-3')).toHaveValue('5.00');
+    await expect(page.getByTestId('photo-line-denomination-3')).toHaveValue('5');
     await expect(page.getByTestId('photo-line-denomination-4')).toHaveValue('5.00');
   });
 

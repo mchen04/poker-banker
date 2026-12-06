@@ -9,6 +9,7 @@ import {
   invalidCountCount,
   invalidValueCount,
   lineCountInvalid,
+  lineFollowsColor,
   lineNeedsAction,
   lineValueInvalid,
   lineProvenance,
@@ -36,7 +37,7 @@ const FLAG_LABELS: Record<string, string> = {
   mixed_colors: 'mixed colors',
   low_contrast: 'low contrast',
   tilted: 'tilted view',
-  reflection: 'table reflection',
+  reflection: 'glare or reflection',
   pitch_mismatch: 'uneven layer spacing',
   edge_cut: 'cut off by the frame',
   top_down: 'top-down view',
@@ -133,7 +134,7 @@ function LineRow({ line, index, currency, colorMode, onChangeDenomination, onCou
     <div className="chip-line-head">
       <span className={`stack-swatch color-${line.colorFamily}`} aria-hidden="true" />
       <strong id={`photo-line-label-${index + 1}`}>{line.label}</strong>
-      <span className="hint">{COLOR_LABELS[line.colorFamily]} · <span className="line-source" data-testid={`photo-line-source-${index + 1}`}>{provenance}</span>{colorMode ? ' · by color' : ''}</span>
+      <span className="hint">{COLOR_LABELS[line.colorFamily]} · <span className="line-source" data-testid={`photo-line-source-${index + 1}`}>{provenance}</span>{colorMode && lineFollowsColor(line) ? ' · by color' : ''}</span>
       <button type="button" className="text-button chip-remove" aria-label={`Remove ${line.label}`} data-testid={`photo-line-remove-${index + 1}`} onClick={onRemove}>Remove</button>
     </div>
     <div className={line.needsVerification ? 'line-verification' : 'line-confirmation'} data-testid={`photo-line-verification-${index + 1}`}>
@@ -234,12 +235,12 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   }
 
   function setText(line: PhotoCashoutLine, value: string) {
-    if (photo.mode === 'color') dispatch({ type: 'colorDenomination', color: line.colorFamily, denomination: value });
+    if (photo.mode === 'color' && lineFollowsColor(line)) dispatch({ type: 'colorDenomination', color: line.colorFamily, denomination: value });
     else dispatch({ type: 'denomination', id: line.id, denomination: value });
   }
   function applyQuick(line: PhotoCashoutLine, value: string) {
     const text = decimal(value, currency);
-    if (photo.mode === 'color') dispatch({ type: 'colorDenomination', color: line.colorFamily, denomination: text });
+    if (photo.mode === 'color' && lineFollowsColor(line)) dispatch({ type: 'colorDenomination', color: line.colorFamily, denomination: text });
     else dispatch({ type: 'denomination', id: line.id, denomination: text });
   }
   const activeStackIds = useMemo(() => new Set(photo.lines.map(line => line.stackId).filter((id): id is string => Boolean(id))), [photo.lines]);
@@ -339,7 +340,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
             <button type="button" role="radio" aria-checked={photo.mode === 'stack'} aria-pressed={photo.mode === 'stack'} data-testid="photo-mode-stack" onClick={() => dispatch({ type: 'mode', mode: 'stack' })}>By stack</button>
             <button type="button" role="radio" aria-checked={photo.mode === 'color'} aria-pressed={photo.mode === 'color'} data-testid="photo-mode-color" onClick={() => dispatch({ type: 'mode', mode: 'color' })}>By color</button>
           </div>
-          <p className="hint">{photo.mode === 'stack' ? 'Each stack keeps its own chip value.' : 'Changing one stack sets the same value for every stack of its color.'}</p>
+          <p className="hint">{photo.mode === 'stack' ? 'Each stack keeps its own chip value.' : 'Changing one stack sets the same value for every stack of its color. Hand-added and unclear-color stacks keep their own value.'}</p>
           <ul className="chip-lines" aria-label="Detected chip stacks">
             {photo.lines.map((line, index) => <LineRow key={line.id} line={line} index={index} currency={currency} colorMode={photo.mode === 'color'} quick={placeholders} onChangeDenomination={value => setText(line, value)} onQuick={value => applyQuick(line, value)} onCount={count => dispatch({ type: 'count', id: line.id, count })} onConfirmCount={() => dispatch({ type: 'confirmCount', id: line.id })} onRemove={() => dispatch({ type: 'remove', id: line.id })} onFocusRef={element => { if (element) lineRefs.current[line.id] = element; else delete lineRefs.current[line.id]; }} />)}
           </ul>

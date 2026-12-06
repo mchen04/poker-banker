@@ -332,6 +332,222 @@ function peaksOf(signal: Float32Array, from: number, to: number, radius: number,
   return peaks;
 }
 
+type Span = { top: number; bottom: number };
+
+function median(values: number[]): number {
+  if (!values.length) return 0;
+  return [...values].sort((left, right) => left - right)[Math.floor(values.length / 2)]!;
+}
+
+function columnSpan(mask: Mask, width: number, height: number, x: number): Span | null {
+  const holesAllowed = Math.max(3, Math.round(height * 0.02));
+  let bestTop = -1, bestBottom = -1, bestLength = 0, runTop = -1, hole = 0;
+  for (let y = 0; y < height; y++) {
+    const i = y * width + x;
+    if (mask.surfaces[i]) {
+      if (runTop < 0) runTop = y;
+      hole = 0;
+      if (y - runTop + 1 > bestLength) { bestLength = y - runTop + 1; bestTop = runTop; bestBottom = y; }
+    } else if (runTop >= 0) {
+      hole++;
+      if (hole > holesAllowed) runTop = -1;
+    }
+  }
+  return bestLength >= 10 ? { top: bestTop, bottom: bestBottom } : null;
+}
+
+function splitAt(piece: { x0: number; x1: number; family: Family; forceLow: boolean }, cuts: number[], minimumWidth: number) {
+  const ordered = [...new Set(cuts)].filter(cut => cut > piece.x0 + minimumWidth - 1 && cut < piece.x1 - minimumWidth + 1).sort((left, right) => left - right);
+  const pieces: (typeof piece)[] = [];
+  let start = piece.x0;
+  for (const cut of ordered) {
+    if (cut - start < minimumWidth || piece.x1 - cut + 1 < minimumWidth) continue;
+    pieces.push({ x0: start, x1: cut - 1, family: piece.family, forceLow: piece.forceLow });
+    start = cut;
+  }
+  pieces.push({ x0: start, x1: piece.x1, family: piece.family, forceLow: piece.forceLow });
+  return pieces;
+}
+
+function splitSilhouette(mask: Mask, lum: Float32Array, width: number, height: number, piece: { x0: number; x1: number; family: Family; forceLow: boolean }, minimumWidth: number) {
+  const spans: (Span | null)[] = [];
+  const tops: number[] = [], bottoms: number[] = [];
+  for (let x = piece.x0; x <= piece.x1; x++) {
+    const span = columnSpan(mask, width, height, x);
+    spans.push(span);
+    if (span) { tops.push(span.top); bottoms.push(span.bottom); }
+  }
+  if (tops.length < minimumWidth) return [piece];
+  const observedHeight = median(bottoms) - median(tops) + 1;
+  const step = Math.max(8, Math.round(observedHeight * 0.25));
+  const minSegment = Math.max(minimumWidth, Math.round((piece.x1 - piece.x0 + 1) * 0.25));
+  let stepCut = -1, bestStep = 0;
+  const tolerance = Math.max(3, Math.round(step * 0.25));
+  const purity = (values: number[], center: number) => values.filter(value => Math.abs(value - center) <= tolerance).length / values.length;
+  for (let cut = piece.x0 + minSegment; cut <= piece.x1 - minSegment + 1; cut++) {
+    const leftTops: number[] = [], rightTops: number[] = [], leftBottoms: number[] = [], rightBottoms: number[] = [];
+    for (let x = piece.x0; x <= piece.x1; x++) {
+      const span = spans[x - piece.x0];
+      if (!span) continue;
+      if (x < cut) { leftTops.push(span.top); leftBottoms.push(span.bottom); }
+      else { rightTops.push(span.top); rightBottoms.push(span.bottom); }
+    }
+    if (leftTops.length < minSegment || rightTops.length < minSegment) continue;
+    const leftTop = median(leftTops), rightTop = median(rightTops);
+    const leftBottom = median(leftBottoms), rightBottom = median(rightBottoms);
+    const agreement = Math.min(purity(leftTops, leftTop), purity(rightTops, rightTop), purity(leftBottoms, leftBottom), purity(rightBottoms, rightBottom));
+    if (agreement < 0.8) continue;
+    const difference = Math.max(
+      Math.abs(leftTop - rightTop),
+      Math.abs(leftBottom - rightBottom),
+    );
+    const score = difference * agreement;
+    if (score > bestStep) { bestStep = score; stepCut = cut; }
+  }
+  const grouped = bestStep >= step * 0.8 ? [stepCut] : [];
+  const segments = splitAt(piece, grouped, minSegment);
+  const result: (typeof segments) = [];
+  for (const segment of segments) {
+    const segmentWidth = segment.x1 - segment.x0 + 1;
+    if (segmentWidth < minimumWidth * 2) { result.push(segment); continue; }
+    const segmentTops: number[] = [], segmentBottoms: number[] = [];
+    for (let x = segment.x0; x <= segment.x1; x++) {
+      const span = spans[x - piece.x0];
+      if (span) { segmentTops.push(span.top); segmentBottoms.push(span.bottom); }
+    }
+    if (segmentTops.length < minimumWidth) { result.push(segment); continue; }
+    const top = median(segmentTops), bottom = median(segmentBottoms);
+    if (bottom - top + 1 > segmentWidth * 0.8) { result.push(segment); continue; }
+    const margin = Math.max(1, Math.round((bottom - top) * 0.08));
+    const profile = new Float32Array(segmentWidth);
+    const dark = new Float32Array(segmentWidth);
+    for (let x = segment.x0; x <= segment.x1; x++) {
+      const values: number[] = [];
+      for (let y = Math.max(0, top + margin); y <= Math.min(height - 1, bottom - margin); y++) values.push(lum[y * width + x]!);
+      profile[x - segment.x0] = median(values);
+    }
+    const smoothed = smoothProfile(profile, 1);
+    const baseline = median([...smoothed].filter(value => value > 0));
+    if (baseline <= 0) { result.push(segment); continue; }
+    const threshold = Math.max(12, baseline * 0.2);
+    for (let index = 0; index < segmentWidth; index++) {
+      const x = segment.x0 + index;
+      let count = 0, total = 0;
+      for (let y = Math.max(0, top + margin); y <= Math.min(height - 1, bottom - margin); y++) {
+        total++;
+        if (lum[y * width + x]! < baseline - threshold) count++;
+      }
+      dark[index] = total ? count / total : 0;
+    }
+    const minSide = Math.max(minimumWidth, Math.round(segmentWidth * 0.2));
+    const valleys: { center: number; depth: number }[] = [];
+    let valleyStart = -1;
+    for (let index = 0; index <= segmentWidth; index++) {
+      const low = index < segmentWidth && smoothed[index]! < baseline - threshold && smoothed[index]! > 0 && dark[index]! >= 0.7;
+      if (low) { if (valleyStart < 0) valleyStart = index; continue; }
+      if (valleyStart < 0) continue;
+      const valleyEnd = index - 1;
+      if (valleyEnd - valleyStart + 1 <= Math.max(5, Math.round(segmentWidth * 0.05))) {
+        const centerIndex = Math.round((valleyStart + valleyEnd) / 2);
+        const center = segment.x0 + centerIndex;
+        if (center - segment.x0 >= minSide && segment.x1 - center >= minSide) valleys.push({ center, depth: baseline - smoothed[centerIndex]! });
+      }
+      valleyStart = -1;
+    }
+    const deepest = valleys.sort((left, right) => right.depth - left.depth)[0];
+    if (!deepest) { result.push(segment); continue; }
+    result.push(...splitAt(segment, [deepest.center], minimumWidth));
+  }
+  return result;
+}
+
+function averageColor(pixels: Uint8ClampedArray, width: number, height: number, x0: number, x1: number, y0: number, y1: number) {
+  const left = Math.max(0, x0), right = Math.min(width - 1, x1), top = Math.max(0, y0), bottom = Math.min(height - 1, y1);
+  if (right < left || bottom < top) return null;
+  let r = 0, g = 0, b = 0, n = 0;
+  for (let y = top; y <= bottom; y++) {
+    for (let x = left; x <= right; x++) {
+      const offset = (y * width + x) * 4;
+      r += pixels[offset]!; g += pixels[offset + 1]!; b += pixels[offset + 2]!;
+      n++;
+    }
+  }
+  if (!n) return null;
+  r /= n; g /= n; b /= n;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  return { r, g, b, lum: 0.2126 * r + 0.7152 * g + 0.0722 * b, sat: max > 0 ? (max - min) / max : 0, hue: hueOf(r, g, b, max, max - min) };
+}
+
+function boundaryOcclusion(pixels: Uint8ClampedArray, width: number, height: number, innerLeft: number, innerRight: number, fromY: number, direction: number, depth: number, farGap: number) {
+  const nearFrom = direction > 0 ? fromY + 1 : fromY - depth;
+  const nearTo = direction > 0 ? fromY + depth : fromY - 1;
+  const farFrom = direction > 0 ? fromY + farGap : fromY - farGap - 7;
+  const farTo = direction > 0 ? fromY + farGap + 7 : fromY - farGap;
+  const near = averageColor(pixels, width, height, innerLeft, innerRight, nearFrom, nearTo);
+  if (!near) return null;
+  const far = (direction > 0 ? farFrom < height : farTo >= 0) ? averageColor(pixels, width, height, innerLeft, innerRight, farFrom, farTo) : null;
+  const sideSpan = Math.max(6, Math.round((innerRight - innerLeft) * 0.12));
+  const leftSide = averageColor(pixels, width, height, innerLeft - sideSpan - 12, innerLeft - 12, nearFrom, nearTo);
+  const rightSide = averageColor(pixels, width, height, innerRight + 12, innerRight + sideSpan + 12, nearFrom, nearTo);
+  const references = [far, leftSide, rightSide].filter((sample): sample is NonNullable<typeof sample> => Boolean(sample));
+  if (!references.length) return null;
+  let reference = references[0]!;
+  let distance = Math.abs(near.r - reference.r) + Math.abs(near.g - reference.g) + Math.abs(near.b - reference.b);
+  for (const candidate of references.slice(1)) {
+    const candidateDistance = Math.abs(near.r - candidate.r) + Math.abs(near.g - candidate.g) + Math.abs(near.b - candidate.b);
+    if (candidateDistance < distance) { reference = candidate; distance = candidateDistance; }
+  }
+  const referenceLum = 0.2126 * reference.r + 0.7152 * reference.g + 0.0722 * reference.b;
+  const referenceMax = Math.max(reference.r, reference.g, reference.b), referenceMin = Math.min(reference.r, reference.g, reference.b);
+  const referenceSat = referenceMax > 0 ? (referenceMax - referenceMin) / referenceMax : 0;
+  const referenceHue = hueOf(reference.r, reference.g, reference.b, referenceMax, referenceMax - referenceMin);
+  const hueGap = Math.abs(((near.hue - referenceHue + 540) % 360) - 180);
+  const shadow = near.lum < referenceLum && hueGap < 40 && near.sat <= referenceSat + 0.12;
+  const occluder = distance >= 45 && !shadow;
+  const bright = near.lum > 200 && near.sat < 0.16 && near.lum > referenceLum + 50;
+  return { occluder, bright };
+}
+
+function adjacentOffset(pixels: Uint8ClampedArray, mask: Mask, width: number, height: number, x0: number, x1: number, family: Family, top: number, bottom: number, pitch: number, signature: [number, number, number], claimed: Uint8Array) {
+  const target = FAMILIES.indexOf(family);
+  const step = Math.max(6, Math.round(pitch * 1.5));
+  const limit = Math.max(6, Math.round((x1 - x0 + 1) * 0.35));
+  const shareOf = (x: number, span: Span) => {
+    let same = 0, total = 0;
+    let r = 0, g = 0, b = 0;
+    for (let y = span.top; y <= span.bottom; y++) {
+      const i = y * width + x;
+      if (!mask.values[i]) continue;
+      total++;
+      if (mask.families[i] === target) same++;
+      const offset = i * 4;
+      r += pixels[offset]!; g += pixels[offset + 1]!; b += pixels[offset + 2]!;
+    }
+    if (!total) return { share: 0, distance: 255 * 3 };
+    return { share: same / total, distance: Math.abs(r / total - signature[0]) + Math.abs(g / total - signature[1]) + Math.abs(b / total - signature[2]) };
+  };
+  const inspect = (from: number, direction: number) => {
+    let seen = 0, differ = 0, gap = 0;
+    for (let k = 1; k <= limit; k++) {
+      const x = from + direction * k;
+      if (x < 1 || x >= width - 1) break;
+      if (claimed[x]) break;
+      const span = columnSpan(mask, width, height, x);
+      if (!span) { gap++; if (gap > 2) break; continue; }
+      gap = 0;
+      const sample = shareOf(x, span);
+      if (sample.share < 0.4 || sample.distance > 70) continue;
+      const overlap = Math.min(bottom, span.bottom) - Math.max(top, span.top);
+      const smaller = Math.min(bottom - top + 1, span.bottom - span.top + 1);
+      if (overlap < smaller * 0.25) continue;
+      seen++;
+      if (Math.abs(span.top - top) >= step || Math.abs(span.bottom - bottom) >= step) differ++;
+    }
+    return seen >= 5 && differ >= Math.max(5, Math.round(seen * 0.6));
+  };
+  return inspect(x0 - 1, -1) || inspect(x1 + 1, 1);
+}
+
 export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], width: number, height: number, options: AnalyzeOptions = {}): DetectedStack[] {
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 8 || height < 8) throw new Error('Unsupported image dimensions');
   if (input.length < width * height * 4) throw new Error('Image data is incomplete');
@@ -437,9 +653,13 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     }
     expanded.push({ x0: start, x1: piece.x1, family: piece.family, forceLow: true });
   }
-  const found: { stack: DetectedStack; area: number; aspect: number; mixed: boolean }[] = [];
   const minimumWidth = Math.max(7, Math.round(workWidth * 0.02));
-  for (const run of expanded) {
+  const separated: { x0: number; x1: number; family: Family; forceLow: boolean }[] = [];
+  for (const piece of expanded) separated.push(...(piece.forceLow ? [piece] : splitSilhouette(mask, lum, workWidth, workHeight, piece, minimumWidth)));
+  const claimed = new Uint8Array(workWidth);
+  for (const piece of separated) for (let x = piece.x0; x <= piece.x1; x++) claimed[x] = 1;
+  const found: { stack: DetectedStack; area: number; aspect: number; mixed: boolean }[] = [];
+  for (const run of separated) {
     const stackWidth = run.x1 - run.x0 + 1;
     if (stackWidth < minimumWidth) continue;
     const innerLeft = run.x0 + Math.round(stackWidth * 0.08);
@@ -574,6 +794,14 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (!repeatedSeams) flags.push('no_layers');
     if (disagreement > 2) flags.push('pitch_mismatch');
     if (nearEdge || top <= 1 || bottom >= workHeight - 2) flags.push('edge_cut');
+    const boundaryDepth = Math.max(2, Math.round(workHeight * 0.008));
+    const farGap = Math.max(20, Math.round(workHeight * 0.1));
+    const topBoundary = top > boundaryDepth ? boundaryOcclusion(pixels, workWidth, workHeight, innerLeft, innerRight, top, -1, boundaryDepth, farGap) : null;
+    const bottomBoundary = bottom < workHeight - 2 ? boundaryOcclusion(pixels, workWidth, workHeight, innerLeft, innerRight, bottom, 1, boundaryDepth, farGap) : null;
+    if (topBoundary?.bright) flags.push('reflection');
+    if (bottomBoundary?.occluder) flags.push(bottomBoundary.bright ? 'reflection' : 'occluded');
+    const adjacency = adjacentOffset(pixels, mask, workWidth, workHeight, run.x0, run.x1, run.family, top, bottom, weak ? Math.max(6, stackWidth * 0.09) : pitch, signature.rgb, claimed);
+    if (adjacency) flags.push('occluded');
 
     const centroids: number[] = [];
     const step = Math.max(1, Math.round(stackHeight / 24));
@@ -618,6 +846,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (!repeatedSeams) confidence = 'low';
     if (darkStripes) confidence = 'low';
     if (strength < 0.16) confidence = 'low';
+    if (flags.includes('occluded') || flags.includes('reflection')) confidence = 'low';
     if (run.forceLow) { confidence = 'low'; flags.push('top_down', 'mixed_colors', 'occluded'); }
 
     const edgeFragment = run.forceLow && flags.includes('edge_cut') && stackWidth < workWidth * 0.1;

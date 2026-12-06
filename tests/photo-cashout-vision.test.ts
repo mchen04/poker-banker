@@ -210,6 +210,50 @@ function syntheticSliver(chips = 24, width = 260, chipHeight = 10) {
   return { rgba, width, height };
 }
 
+function syntheticScene(width: number, height: number) {
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < width * height; i++) { rgba[i * 4] = 24; rgba[i * 4 + 1] = 32; rgba[i * 4 + 2] = 28; rgba[i * 4 + 3] = 255; }
+  return { rgba, width, height };
+}
+
+function paintStack(image: { rgba: Uint8ClampedArray; width: number }, chips: number, left: number, top: number, chipHeight = 12, bodyWidth = 120) {
+  const right = left + bodyWidth;
+  for (let chip = 0; chip < chips; chip++) {
+    const y0 = top + chip * chipHeight;
+    for (let y = y0; y < y0 + chipHeight - 2; y++) {
+      for (let x = left; x <= right; x++) {
+        const offset = (y * image.width + x) * 4;
+        const edge = x < left + 3 || x > right - 3;
+        image.rgba[offset] = edge ? 196 * 0.7 : 196;
+        image.rgba[offset + 1] = edge ? 46 * 0.7 : 46;
+        image.rgba[offset + 2] = edge ? 58 * 0.7 : 58;
+      }
+    }
+    const dotY = y0 + Math.round(chipHeight / 2);
+    for (let x = left + 8; x <= right - 8; x += 14) {
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = 0; dx <= 2; dx++) {
+          const offset = ((dotY + dy) * image.width + x + dx) * 4;
+          image.rgba[offset] = 246; image.rgba[offset + 1] = 244; image.rgba[offset + 2] = 236;
+        }
+      }
+    }
+    for (let x = left; x <= right; x++) {
+      const offset = ((y0 + chipHeight - 2) * image.width + x) * 4;
+      image.rgba[offset] = 70; image.rgba[offset + 1] = 20; image.rgba[offset + 2] = 26;
+    }
+  }
+}
+
+function paintBand(image: { rgba: Uint8ClampedArray; width: number; height: number }, x0: number, x1: number, y0: number, y1: number, rgb: readonly [number, number, number]) {
+  for (let y = Math.max(0, y0); y <= Math.min(image.height - 1, y1); y++) {
+    for (let x = Math.max(0, x0); x <= Math.min(image.width - 1, x1); x++) {
+      const offset = (y * image.width + x) * 4;
+      image.rgba[offset] = rgb[0]; image.rgba[offset + 1] = rgb[1]; image.rgba[offset + 2] = rgb[2];
+    }
+  }
+}
+
 function candidate(area: number, rawCount: number, bbox: DetectedStack['bbox']) {
   return { area, rawCount, stack: { bbox } };
 }
@@ -367,5 +411,61 @@ describe('vision on synthetic stacks', () => {
     const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
     expect(stacks.some(stack => stack.confidence === 'high')).toBe(false);
     for (const stack of stacks) expect(stack.bbox.height / stack.bbox.width).toBeLessThanOrEqual(6);
+  });
+});
+
+describe('vision on obscured and touching stacks', () => {
+  it('flags a stack whose lower layers are hidden behind felt, a card or a hand', () => {
+    for (const occluder of [[28, 72, 48], [82, 84, 88], [214, 164, 132]] as const) {
+      const image = syntheticScene(420, 500);
+      paintStack(image, 12, 150, 60);
+      paintBand(image, 148, 272, 60 + Math.round(9.5 * 12), 200, occluder);
+      const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+      expect(stacks, `${occluder.join(',')}`).toHaveLength(1);
+      expect(stacks[0]!.confidence, `${occluder.join(',')}`).toBe('low');
+      expect(stacks[0]!.flags, `${occluder.join(',')}`).toContain('occluded');
+    }
+  });
+
+  it('flags glare across the top or the middle of a stack as a reflection', () => {
+    for (const [from, span] of [[0, 3], [5, 4]] as const) {
+      const image = syntheticScene(420, 500);
+      paintStack(image, 15, 150, 60);
+      paintBand(image, 148, 272, 60 + from * 12, 60 + (from + span) * 12 - 1, [248, 248, 246]);
+      const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+      expect(stacks.length, `from=${from}`).toBeGreaterThan(0);
+      expect(stacks.some(stack => stack.flags.includes('reflection') && stack.confidence === 'low'), `from=${from}`).toBe(true);
+      expect(stacks.some(stack => stack.confidence === 'high' && !stack.flags.includes('reflection')), `from=${from}`).toBe(false);
+    }
+  });
+
+  it('does not present a stack overlapped by a foreground stack as a clean count', () => {
+    const image = syntheticScene(420, 500);
+    paintStack(image, 20, 120, 40);
+    paintStack(image, 6, 145, 40 + Math.round(14 * 12));
+    const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+    expect(stacks.length).toBeGreaterThan(0);
+    expect(stacks.some(stack => stack.confidence === 'high')).toBe(false);
+    expect(stacks.some(stack => stack.flags.includes('occluded') && stack.confidence === 'low')).toBe(true);
+  });
+
+  it('separates two touching same-color stacks at their rim shading', () => {
+    const image = syntheticScene(400, 320);
+    paintStack(image, 5, 70, 120);
+    paintStack(image, 5, 190, 120);
+    const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+    expect(stacks).toHaveLength(2);
+    expect(stacks.map(stack => stack.rawCount).sort((left, right) => left - right)).toEqual([5, 5]);
+    expect(stacks.every(stack => stack.confidence !== 'low')).toBe(true);
+  });
+
+  it('separates touching same-color stacks at their height step', () => {
+    const image = syntheticScene(400, 320);
+    paintStack(image, 8, 70, 90);
+    paintStack(image, 12, 190, 90);
+    const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+    expect(stacks).toHaveLength(2);
+    expect(stacks.map(stack => stack.rawCount).sort((left, right) => left - right)).toEqual([8, 12]);
+    expect(stacks.every(stack => stack.confidence !== 'low')).toBe(true);
   });
 });

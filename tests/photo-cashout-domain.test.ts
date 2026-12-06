@@ -11,6 +11,7 @@ import {
   invalidCountCount,
   invalidValueCount,
   lineCountInvalid,
+  lineFollowsColor,
   lineNeedsAction,
   lineProvenance,
   lineTotal,
@@ -164,6 +165,42 @@ describe('photo cash-out assignment', () => {
     const colorMode = photoCashoutReducer(review(), { type: 'mode', mode: 'color' });
     const assigned = photoCashoutReducer(colorMode, { type: 'colorDenomination', color: 'red', denomination: '50' });
     expect(assigned.lines.filter(line => line.colorFamily === 'red').every(line => line.denomination === '5000')).toBe(true);
+  });
+
+  it('keeps hand-added and unknown-color stacks independent in by-color mode', () => {
+    let state = photoCashoutReducer(review(), { type: 'mode', mode: 'color' });
+    state = photoCashoutReducer(state, { type: 'add' });
+    state = photoCashoutReducer(state, { type: 'add' });
+    const first = state.lines[3]!, second = state.lines[4]!;
+    expect(first.source).toBe('manual');
+    expect(second.source).toBe('manual');
+    expect(first.colorFamily).toBe('unknown');
+    expect(lineFollowsColor(first)).toBe(false);
+    expect(lineFollowsColor(second)).toBe(false);
+    expect(lineFollowsColor(state.lines[0]!)).toBe(true);
+    const changed = photoCashoutReducer(state, { type: 'denomination', id: first.id, denomination: '25' });
+    expect(changed.lines[3]!.denomination).toBe('2500');
+    expect(changed.lines[4]!.denomination).toBe('0');
+    const grouped = photoCashoutReducer(changed, { type: 'colorDenomination', color: 'unknown', denomination: '100' });
+    expect(grouped.lines[3]!.denomination).toBe('2500');
+    expect(grouped.lines[4]!.denomination).toBe('0');
+    const red = photoCashoutReducer(grouped, { type: 'colorDenomination', color: 'red', denomination: '10' });
+    expect(red.lines.filter(line => line.colorFamily === 'red').every(line => line.denomination === '1000')).toBe(true);
+    expect(red.lines[3]!.denomination).toBe('2500');
+    expect(red.lines[4]!.denomination).toBe('0');
+  });
+
+  it('leaves detected unknown-color stacks out of color grouping', () => {
+    const state = photoCashoutReducer(initialPhotoCashout(bindPhotoCashout(table(), 'p1', 'op-1'), currency), {
+      type: 'detections',
+      currency,
+      photo: { width: 300, height: 200 },
+      detections: [stack('a', 'unknown', { x: 10, y: 10, width: 40, height: 80 }, 10), stack('b', 'unknown', { x: 60, y: 20, width: 40, height: 60 }, 8)],
+    });
+    const grouped = photoCashoutReducer(photoCashoutReducer(state, { type: 'mode', mode: 'color' }), { type: 'colorDenomination', color: 'unknown', denomination: '25' });
+    expect(grouped.lines.map(line => line.denomination)).toEqual(['0', '0']);
+    const single = photoCashoutReducer(grouped, { type: 'denomination', id: 'detected-1', denomination: '25' });
+    expect(single.lines.map(line => line.denomination)).toEqual(['2500', '0']);
   });
 
   it('offers standard and big-blind quick denominations sorted ascending', () => {

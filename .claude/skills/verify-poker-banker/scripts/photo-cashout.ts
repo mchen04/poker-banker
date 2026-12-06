@@ -56,6 +56,11 @@ export default async function (context: RecipeContext) {
   await expect(page.getByTestId('photo-mode-color')).toHaveAttribute('aria-checked', 'true');
   await page.getByTestId('photo-line-count-1').fill('5');
   await page.getByTestId('photo-add-missed').click();
+  await expect(page.getByTestId('photo-line-4')).not.toContainText('by color');
+  await page.getByTestId('photo-line-denomination-4').fill('1');
+  await expect(page.getByTestId('photo-line-denomination-1')).toHaveValue('');
+  await page.getByTestId('photo-line-denomination-1').fill('2');
+  await expect(page.getByTestId('photo-line-denomination-4')).toHaveValue('1');
   await step('photo-edited-and-missed-added');
 
   await page.getByRole('button', { name: 'Close sheet', exact: true }).click();

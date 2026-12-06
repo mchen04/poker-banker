@@ -282,6 +282,10 @@ export function lineProvenance(line: PhotoCashoutLine): 'Photo estimate' | 'Veri
   return 'Photo estimate';
 }
 
+export function lineFollowsColor(line: PhotoCashoutLine): boolean {
+  return line.source !== 'manual' && line.colorFamily !== 'unknown';
+}
+
 export function detectedState(state: PhotoCashoutState, detections: readonly DetectedStack[], currency: string, photo: { width: number; height: number }): PhotoCashoutState {
   return {
     ...state,
@@ -326,7 +330,7 @@ function applyCountText(line: PhotoCashoutLine, text: string): PhotoCashoutLine 
 }
 
 function applyColor(state: PhotoCashoutState, color: ColorFamily, text: string): PhotoCashoutLine[] {
-  return state.lines.map(line => (line.colorFamily === color ? {
+  return state.lines.map(line => (lineFollowsColor(line) && line.colorFamily === color ? {
     ...applyDenominationText(line, text, state.currency),
   } : line));
 }
@@ -430,7 +434,7 @@ export function photoCashoutReducer(state: PhotoCashoutState, action: PhotoCasho
     case 'assign': {
       if (!state.lines.length) return state;
       const target = state.lines[0]!;
-      const lines = state.mode === 'color' ? applyColor(state, target.colorFamily, action.denomination) : applyLine(state.lines, target.id, line => applyDenominationText(line, action.denomination, state.currency));
+      const lines = state.mode === 'color' && lineFollowsColor(target) ? applyColor(state, target.colorFamily, action.denomination) : applyLine(state.lines, target.id, line => applyDenominationText(line, action.denomination, state.currency));
       return { ...state, lines, error: null };
     }
     case 'completeness':
