@@ -545,6 +545,10 @@ test.describe('Photo cash out', () => {
     await expect(camera).toHaveAttribute('capture', 'environment');
     await expect(camera).toBeEnabled();
     await expect(page.getByTestId('photo-input-upload')).toBeEnabled();
+    await expect(page.getByLabel('Retake photo of the chip stacks')).toHaveAttribute('data-testid', 'photo-input-camera');
+    await expect(page.getByLabel('Choose another chip stack photo')).toHaveAttribute('data-testid', 'photo-input-upload');
+    await expect(page.locator('.photo-actions label').first()).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(page.locator('.photo-actions label').nth(1)).not.toHaveAttribute('aria-disabled', 'true');
     await expect(page.getByText('Retake photo', { exact: true })).toBeVisible();
     await expect(page.getByText('Choose another photo', { exact: true })).toBeVisible();
     await expect(page.getByText('Retake or choose another photo')).toHaveCount(0);
@@ -808,10 +812,18 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-completeness').check();
     await page.getByTestId('photo-review').click();
     await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
+    await expect(page.locator('footer.photo-confirm-actions')).toBeVisible();
+    await expect(page.getByTestId('photo-confirm-step').locator('.photo-confirm-actions')).toHaveCount(0);
     for (const [width, height] of [[320, 568], [393, 852], [1440, 1000]] as const) {
       await page.setViewportSize({ width, height });
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `document width=${width}`).toBe(true);
       await page.getByTestId('photo-confirm-step').evaluate(element => { element.scrollTop = element.scrollHeight; });
+      const geometry = await page.evaluate(() => {
+        const fields = document.querySelector('.photo-confirm')!.getBoundingClientRect();
+        const footer = document.querySelector('footer.photo-confirm-actions')!.getBoundingClientRect();
+        return { fieldsBottom: fields.bottom, footerTop: footer.top };
+      });
+      expect(geometry.footerTop, `confirm footer width=${width}`).toBeGreaterThanOrEqual(geometry.fieldsBottom - 0.5);
       await expect(page.getByTestId('photo-back')).toBeInViewport();
       await expect(page.getByTestId('photo-confirm')).toBeInViewport();
       await expect(page.getByTestId('photo-note')).toBeAttached();

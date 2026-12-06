@@ -321,8 +321,8 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
             : null;
   const badgePlan = useMemo(() => planBadges(photo.detections, { width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }, stage), [photo.detections, photo.photo, stage]);
   const captureLabel = photo.loadingPhoto ? 'Reading photo…' : 'Take photo';
-  const captureInput = <input data-testid="photo-input-camera" className="sr-only" type="file" accept="image/*" capture="environment" aria-label="Take photo of the chip stacks" disabled={!draft.ready || saving} onChange={event => { void choose(event); }} />;
-  const uploadInput = <input data-testid="photo-input-upload" className="sr-only" type="file" accept="image/*" aria-label="Attach an existing chip stack photo" disabled={!draft.ready || saving} onChange={event => { void choose(event); }} />;
+  const captureInput = <input data-testid="photo-input-camera" className="sr-only" type="file" accept="image/*" capture="environment" aria-label={photo.phase === 'capture' ? 'Take photo of the chip stacks' : 'Retake photo of the chip stacks'} disabled={!draft.ready || saving} onChange={event => { void choose(event); }} />;
+  const uploadInput = <input data-testid="photo-input-upload" className="sr-only" type="file" accept="image/*" aria-label={photo.phase === 'capture' ? 'Attach existing chip stack photo' : 'Choose another chip stack photo'} disabled={!draft.ready || saving} onChange={event => { void choose(event); }} />;
 
   if (!player) return <Sheet title={title} close={close} leadingClose><p>The selected player is no longer at this table.</p></Sheet>;
 
@@ -367,8 +367,8 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
           <button type="button" className="wide" data-testid="photo-add-missed" onClick={() => dispatch({ type: 'add' })}>Add missed stack</button>
           <label className="photo-completeness"><input type="checkbox" data-testid="photo-completeness" checked={photo.completenessConfirmed} onChange={event => dispatch({ type: 'completeness', confirmed: event.target.checked })} /><span><strong>Every stack is accounted for</strong><span className="hint">Check the photo for hidden or missed stacks. Detection alone cannot prove the stacks are complete.</span></span></label>
           <div className="photo-actions">
-            <label className="button-like">Retake photo{captureInput}</label>
-            <label className="button-like">Choose another photo{uploadInput}</label>
+            <label className="button-like" aria-disabled={!draft.ready || saving || undefined}>Retake photo{captureInput}</label>
+            <label className="button-like" aria-disabled={!draft.ready || saving || undefined}>Choose another photo{uploadInput}</label>
             <button type="button" className="wide photo-manual" data-testid="photo-manual-back" onClick={() => open({ kind: 'cash_out', player: playerId })}>Manual cash-out</button>
           </div>
           {photo.lines.some(line => line.needsVerification) && <div className="uncertain-note warning" role="status" data-testid="photo-uncertain"><strong>Check the flagged stacks</strong><span>{photo.lines.filter(line => line.needsVerification).map(line => `${line.label}: ${[...new Set(line.flags)].map(flag => FLAG_LABELS[flag] ?? flag).join(', ') || (line.source === 'manual' ? 'added by hand' : 'needs a check')}`).join(' · ')}</span></div>}
@@ -397,11 +397,11 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
         <label className="photo-note">Note<input data-testid="photo-note" value={photo.note} maxLength={500} onChange={event => dispatch({ type: 'note', note: event.target.value })} /></label>
         <label className="photo-note">Entry time<input type="datetime-local" step="1" data-testid="photo-time" value={photo.occurredAt} onChange={event => dispatch({ type: 'occurredAt', occurredAt: event.target.value })} /></label>
         {error && <ErrorText text={error} />}
-        <div className="photo-confirm-actions">
-          <button type="button" className="wide" data-testid="photo-back" disabled={saving} onClick={() => dispatch({ type: 'back' })}>Back to stacks</button>
-          <button type="button" className="primary wide" data-testid="photo-confirm" disabled={saving || !draft.ready || unverifiedCount > 0 || countIssues > 0 || invalidCount > 0 || !photo.completenessConfirmed} onClick={() => { void submit(); }}>{saving ? 'Confirming…' : 'Confirm cash-out'}</button>
-        </div>
       </div>
+      <footer className="photo-confirm-actions money-actions">
+        <button type="button" className="wide" data-testid="photo-back" disabled={saving} onClick={() => dispatch({ type: 'back' })}>Back to stacks</button>
+        <button type="button" className="primary wide" data-testid="photo-confirm" disabled={saving || !draft.ready || unverifiedCount > 0 || countIssues > 0 || invalidCount > 0 || !photo.completenessConfirmed} onClick={() => { void submit(); }}>{saving ? 'Confirming…' : 'Confirm cash-out'}</button>
+      </footer>
     </div>
   </Sheet>;
 }

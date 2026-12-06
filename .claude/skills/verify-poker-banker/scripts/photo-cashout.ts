@@ -120,6 +120,15 @@ export default async function (context: RecipeContext) {
   await expect(page.getByTestId('photo-completeness')).not.toBeChecked();
   await page.getByTestId('photo-completeness').check();
   await expect(page.getByTestId('photo-review')).toBeEnabled();
+  await page.getByText('Retake photo', { exact: true }).scrollIntoViewIfNeeded();
+  await expect(page.getByTestId('photo-input-camera')).toHaveAttribute('capture', 'environment');
+  await expect(page.getByTestId('photo-input-upload')).toBeAttached();
+  await expect(page.getByText('Retake photo', { exact: true })).toBeVisible();
+  await expect(page.getByText('Choose another photo', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('photo-manual-back')).toBeVisible();
+  await expect(page.getByLabel('Retake photo of the chip stacks')).toHaveAttribute('data-testid', 'photo-input-camera');
+  await expect(page.getByLabel('Choose another chip stack photo')).toHaveAttribute('data-testid', 'photo-input-upload');
+  await step('photo-review-retake-actions');
   await page.getByTestId('photo-review').click();
   await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
   await expect(page.getByTestId('photo-player')).toHaveText(alice.display_name);
@@ -127,14 +136,6 @@ export default async function (context: RecipeContext) {
   await expect(confirmHint).toContainText(`Review the chips counted for ${alice.display_name} and confirm the $195.00 cash-out payout.`);
   await expect(confirmHint).not.toContainText('chips returned to');
   await step('photo-confirm-review');
-
-  await page.getByTestId('photo-input-camera').scrollIntoViewIfNeeded();
-  await expect(page.getByTestId('photo-input-camera')).toHaveAttribute('capture', 'environment');
-  await expect(page.getByTestId('photo-input-upload')).toBeAttached();
-  await expect(page.getByText('Retake photo', { exact: true })).toBeVisible();
-  await expect(page.getByText('Choose another photo', { exact: true })).toBeVisible();
-  await expect(page.getByTestId('photo-manual-back')).toBeVisible();
-  await step('photo-review-retake-actions');
 
   await page.getByTestId('photo-confirm').click();
   await expect(page.getByTestId('saved-confirmation')).toContainText(/Saved cash-out/i);
