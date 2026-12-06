@@ -228,7 +228,7 @@ function StackJumpBar({ stacks, active, linesByStackId, colors, selectedId, onSe
         const uncertain = flaggedStack(stack);
         const available = active.has(stack.id);
         const selected = selectedId === stack.id;
-        return <button key={stack.id} type="button" ref={index === 0 ? badgeRef : undefined} className={`stack-badge stack-badge-pill${uncertain ? ' is-uncertain' : ''}${available ? '' : ' is-removed'}${selected ? ' is-selected' : ''}`} style={{ borderColor: colors[index] }} tabIndex={available ? 0 : -1} aria-disabled={!available} aria-pressed={selected} aria-label={badgeLabel(stack, linesByStackId.get(stack.id))} data-testid={`stack-badge-${index + 1}`} onFocus={() => onSelect(stack.id)} onClick={available ? () => { onSelect(stack.id); onFocus(stack.id); } : undefined}>#{index + 1}{uncertain ? ' !' : ''}</button>;
+        return <button key={stack.id} type="button" ref={index === 0 ? badgeRef : undefined} className={`stack-badge stack-badge-pill${uncertain ? ' is-uncertain' : ''}${available ? '' : ' is-removed'}${selected ? ' is-selected' : ''}`} style={{ backgroundColor: colors[index], color: '#ffffff', borderColor: uncertain ? 'var(--warning)' : colors[index], borderStyle: uncertain ? 'dashed' : 'solid' }} tabIndex={available ? 0 : -1} aria-disabled={!available} aria-pressed={selected} aria-label={badgeLabel(stack, linesByStackId.get(stack.id))} data-testid={`stack-badge-${index + 1}`} onFocus={() => onSelect(stack.id)} onClick={available ? () => { onSelect(stack.id); onFocus(stack.id); } : undefined}>#{index + 1}{uncertain ? ' !' : ''}</button>;
       })}
     </div>
   </div>;
@@ -271,8 +271,10 @@ function LineRow({ line, index, currency, colorMode, rawCount, marker, selected,
           : 'Photo estimate · confirm the count';
   return <li className={`chip-line${lineNeedsAction(line) || lineValueInvalid(line) || countInvalid ? ' needs-verification' : ''}${selected ? ' is-selected' : ''}`} data-testid={`photo-line-${index + 1}`} onFocusCapture={onSelect}>
     <div className="chip-line-head">
-      <span className="line-marker" style={{ background: marker }} aria-hidden="true" />
-      <span className={`stack-swatch color-${line.colorFamily}`} aria-hidden="true" />
+      <span className="line-swatches" aria-hidden="true">
+        {line.stackId && <span className="line-marker" style={{ background: marker }} />}
+        <span className={`stack-swatch color-${line.colorFamily}`} />
+      </span>
       <strong id={`photo-line-label-${index + 1}`}>{line.label}</strong>
       <span className="hint">{COLOR_LABELS[line.colorFamily]} · <span className="line-source" data-testid={`photo-line-source-${index + 1}`}>{provenance}</span>{colorMode && lineFollowsColor(line) ? ' · by color' : ''}</span>
       <button type="button" className="text-button chip-remove" aria-label={`Remove ${line.label}`} data-testid={`photo-line-remove-${index + 1}`} onClick={onRemove}>Remove</button>
