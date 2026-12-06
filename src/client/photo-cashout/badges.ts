@@ -61,9 +61,6 @@ export function planBadges(stacks: readonly DetectedStack[], photo: { width: num
       bottomY: box.y + box.height,
     };
   });
-  const minTop = boxes.length ? Math.min(...boxes.map(box => box.y)) : 0;
-  const maxBottom = boxes.length ? Math.max(...boxes.map(box => box.y + box.height)) : stageHeight;
-
   const pack = (size: number, gap: number, allowOverlap: boolean): BadgePlacement[] | null => {
     if (anchors.length > 0 && (stageWidth < size + 8 || stageHeight < size + 8)) return null;
     const maxX = Math.max(4, stageWidth - size - 4);
@@ -86,15 +83,7 @@ export function planBadges(stacks: readonly DetectedStack[], photo: { width: num
       for (const index of order) {
         const anchor = anchors[index]!;
         const preferred = clamp({ x: anchor.anchorX - size / 2, y: anchor.anchorY - size - 4 });
-        const candidates = size >= 44 ? [
-          preferred,
-          clamp({ x: anchor.anchorX - size / 2, y: anchor.bottomY + 4 }),
-          clamp({ x: anchor.leftX, y: anchor.anchorY - size - 4 }),
-          clamp({ x: anchor.rightX - size, y: anchor.anchorY - size - 4 }),
-          clamp({ x: anchor.leftX, y: anchor.bottomY + 4 }),
-          clamp({ x: anchor.rightX - size, y: anchor.bottomY + 4 }),
-          ...slots.filter(slot => slot.y + size <= minTop + 0.5 || slot.y >= maxBottom - 0.5),
-        ] : [
+        const candidates = [
           preferred,
           clamp({ x: anchor.anchorX - size / 2, y: anchor.bottomY + 4 }),
           clamp({ x: anchor.leftX - size - 4, y: anchor.centerY - size / 2 }),
@@ -126,12 +115,7 @@ export function planBadges(stacks: readonly DetectedStack[], photo: { width: num
     return best?.placements ?? null;
   };
 
-  const maxSize = Math.min(44, options?.maxSize ?? 44);
-  if (maxSize >= 44) {
-    const full = pack(44, 4, false);
-    if (full) return { size: 44, compact: false, placements: full };
-  }
-  const tagSize = Math.min(22, maxSize);
+  const tagSize = Math.min(22, options?.maxSize ?? 22);
   const tags = pack(tagSize, 3, false) ?? pack(tagSize, 3, true);
   return { size: tagSize, compact: true, placements: tags ?? [] };
 }

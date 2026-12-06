@@ -49,16 +49,17 @@ const sideView: DetectedStack[] = [
 ];
 
 describe('photo badge layout', () => {
-  it('keeps 44px badges clear of the stack boxes when the stage has headroom', () => {
+  it('never plans 44px overlay badges even when the stage has headroom', () => {
     const stacks = Array.from({ length: 4 }, (_, index) => stack(index + 1, 20 + index * 70, 90));
-    const plan = expectPacked(stacks, { width: 360, height: 300 }, { width: 218, height: 182 }, 44, true);
-    expect(plan.compact).toBe(false);
+    const plan = expectPacked(stacks, { width: 360, height: 300 }, { width: 218, height: 182 }, 22, true);
+    expect(plan.compact).toBe(true);
+    expect(plan.size).toBe(22);
   });
 
-  it('keeps 44px badges clear of the stack boxes on a desktop stage', () => {
+  it('keeps desktop photo markers clear of the stack boxes at 22px', () => {
     const stacks = [stack(1, 20, 90), stack(2, 160, 90), stack(3, 300, 90)];
-    const plan = expectPacked(stacks, { width: 360, height: 300 }, { width: 640, height: 240 }, 44, true);
-    expect(plan.compact).toBe(false);
+    const plan = expectPacked(stacks, { width: 360, height: 300 }, { width: 640, height: 240 }, 22, true);
+    expect(plan.compact).toBe(true);
   });
 
   it('falls back to compact tags when tightly cropped side-view stacks leave no 44px headroom', () => {

@@ -332,6 +332,24 @@ function peaksOf(signal: Float32Array, from: number, to: number, radius: number,
   return peaks;
 }
 
+function interiorSeam(lum: Float32Array, width: number, x0: number, x1: number, top: number, bottom: number, bodyLum: number) {
+  const start = Math.round(x0 + (x1 - x0) * 0.2);
+  const end = Math.round(x1 - (x1 - x0) * 0.2);
+  const threshold = bodyLum - Math.max(6, bodyLum * 0.08);
+  const rows = Math.max(1, bottom - top + 1);
+  const runs: number[] = [];
+  let run = 0;
+  for (let x = start; x <= end + 1; x++) {
+    let dark = 0;
+    if (x <= end) for (let y = top; y <= bottom; y++) if (lum[y * width + x]! < threshold) dark++;
+    const share = x <= end ? dark / rows : 0;
+    if (share >= 0.85) { run++; continue; }
+    if (run >= 1 && run <= 8) runs.push(run);
+    run = 0;
+  }
+  return runs.length === 1;
+}
+
 type Span = { top: number; bottom: number };
 
 function median(values: number[]): number {
@@ -781,6 +799,23 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     const strength = weak ? 0 : estimate.strength;
     const minPeakDistance = Math.max(2, Math.round(pitch * 0.5));
     const rawPeaks = peaksOf(signal, top, bottom, minPeakDistance, Math.max(0.05, 0.12));
+    const seamSignal = new Float32Array(workHeight);
+    let seamAmplitude = 0;
+    if (run.family !== 'black') {
+      for (let y = top; y <= bottom; y++) {
+        const above = lumProfile[Math.max(top, y - 2)]!;
+        const below = lumProfile[Math.min(bottom, y + 2)]!;
+        const value = Math.max(0, (above + below) / 2 - lumProfile[y]!);
+        seamSignal[y] = value;
+        if (value > seamAmplitude) seamAmplitude = value;
+      }
+      if (seamAmplitude > 0) for (let y = top; y <= bottom; y++) seamSignal[y] = seamSignal[y]! / seamAmplitude;
+    }
+    const seamEstimate = seamAmplitude > 0 ? autocorrelationPitch(seamSignal, top, bottom, minPitch, maxPitch) : { pitch: 0, strength: 0 };
+    const seamPitch = seamEstimate.pitch;
+    const seamPeaks = seamPitch >= 2 ? peaksOf(smoothProfile(seamSignal, 1), top, bottom, Math.max(2, Math.round(seamPitch * 0.5)), 0.2) : [];
+    const harmonicSeam = !weak && run.family !== 'black' && seamPitch >= 2 && seamEstimate.strength >= 0.3
+      && pitch >= seamPitch * 1.6 && pitch <= seamPitch * 3.6 && seamPeaks.length >= 3 && seamPeaks.length >= rawPeaks.length + 1;
     let peakRows = rawPeaks;
     const edgeTolerance = Math.max(1, pitch * 0.15);
     peakRows = peakRows.filter(y => y >= top + pitch * 0.45 && (y <= bottom - minPeakDistance || y >= bottom - edgeTolerance));
@@ -810,6 +845,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     const colors = { family: mixed ? 'mixed' as Family : family, share: votes.total ? (votes.sorted[0]?.[1] ?? 0) / votes.total : 0 };
     const boundaryDepth = Math.max(2, Math.round(workHeight * 0.008));
     const bodyLum = median(Array.from(lumProfile.slice(top, bottom + 1)).filter(value => value > 0));
+    const joinedSeam = interiorSeam(lum, workWidth, run.x0, run.x1, top, bottom, bodyLum);
     const gapBelow = interruptedBeyond(pixels, workWidth, workHeight, innerLeft, innerRight, bottom, 1, signature.rgb, pitch);
     const gapAbove = interruptedBeyond(pixels, workWidth, workHeight, innerLeft, innerRight, top, -1, signature.rgb, pitch);
     const returnsBelow = bottom < workHeight - 2 && bandReturnsToBackground(pixels, workWidth, workHeight, innerLeft, innerRight, bottom, pitch);
@@ -826,7 +862,8 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     const boundaryRecovery = run.family !== 'white' && !occludedBoundary && detectedPeaks >= 2 && droppedPeaks.length === 1 && droppedPeak !== undefined && fromPitch === detectedPeaks + 1 && droppedPeak > bottom - pitch * 0.75 && droppedPeak < bottom - edgeTolerance && signal[droppedPeak]! >= peakCeiling * 0.9;
     const fromPeaks = detectedPeaks + (boundaryRecovery ? 1 : 0);
     const repeatedSeams = fromPeaks >= 2;
-    const count = Math.max(1, Math.min(999, weak ? fromPitch : run.family === 'black' ? Math.max(fromPitch, fromPeaks + (repeatedSeams ? 1 : 0)) : repeatedSeams ? fromPeaks : fromPitch));
+    let count = Math.max(1, Math.min(999, weak ? fromPitch : run.family === 'black' ? Math.max(fromPitch, fromPeaks + (repeatedSeams ? 1 : 0)) : repeatedSeams ? fromPeaks : fromPitch));
+    if (harmonicSeam) count = Math.max(1, Math.min(999, seamPeaks.length));
     const disagreement = repeatedSeams ? Math.abs(fromPeaks - fromPitch) : Math.abs(fromPitch - Math.max(1, fromPeaks));
 
     const flags: StackFlag[] = [];
@@ -836,6 +873,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (strength < 0.22 || maxLum - minLum < 24) flags.push('low_contrast');
     if (!repeatedSeams) flags.push('no_layers');
     if (disagreement > 2 || (repeatedSeams && disagreement >= 1 && scaled.scale < 1)) flags.push('pitch_mismatch');
+    if (harmonicSeam && !flags.includes('pitch_mismatch')) flags.push('pitch_mismatch');
     if (nearEdge || top <= 1 || bottom >= workHeight - 2) flags.push('edge_cut');
     if (top > boundaryDepth && brightBoundary(pixels, workWidth, workHeight, innerLeft, innerRight, top, -1, boundaryDepth, bodyLum, clues.bgLum)) flags.push('reflection');
     if (bottom + boundaryDepth < workHeight && brightBoundary(pixels, workWidth, workHeight, innerLeft, innerRight, bottom, 1, boundaryDepth, bodyLum, clues.bgLum)) flags.push('reflection');
@@ -845,6 +883,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (boundaryPhase !== null && boundaryPhase < 0.3 && bottom - top > pitch * 2 && bottom < workHeight - 2) flags.push('occluded');
     if (adjacency) flags.push('occluded');
     if (run.occluded) flags.push('occluded');
+    if (joinedSeam) flags.push('unseparated');
 
     const centroids: number[] = [];
     const step = Math.max(1, Math.round(stackHeight / 24));
@@ -886,6 +925,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (mixed && (disagreement > 2 || flags.includes('low_contrast') || flags.includes('tilted'))) confidence = 'low';
     if (flags.includes('top_down') || (flags.includes('reflection') && mixed)) confidence = 'low';
     if (flags.includes('reflection') || flags.includes('edge_cut') || flags.includes('unseparated') || sparseFill) confidence = confidence === 'high' ? 'medium' : confidence;
+    if (harmonicSeam) confidence = confidence === 'low' ? 'low' : 'medium';
     if (!repeatedSeams) confidence = 'low';
     if (darkStripes) confidence = 'low';
     if (strength < 0.16) confidence = 'low';

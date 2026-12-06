@@ -161,6 +161,46 @@ async function attachEmptyPhoto(page: Page) {
   });
 }
 
+async function attachPaintedStackPhoto(page: Page, variant: 'alternating' | 'subtle-seam') {
+  const input = page.getByTestId('photo-input-upload');
+  await expect(input).toBeEnabled();
+  await input.evaluate(async (element, kind) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = kind === 'subtle-seam' ? 420 : 400;
+    canvas.height = 300;
+    const context = canvas.getContext('2d')!;
+    context.fillStyle = 'rgb(24,32,28)';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    const body = 'rgb(196,46,58)', seam = 'rgb(70,20,26)', dot = 'rgb(246,244,236)';
+    const stack = (left: number, right: number, dotEvery: number) => {
+      for (let chip = 0; chip < (kind === 'subtle-seam' ? 10 : 12); chip++) {
+        const y = 60 + chip * 10;
+        context.fillStyle = body;
+        context.fillRect(left, y, right - left + 1, 9);
+        context.fillStyle = seam;
+        context.fillRect(left, y + 9, right - left + 1, 1);
+        if (chip % dotEvery === 0) {
+          context.fillStyle = dot;
+          for (let x = left + 8; x <= right - 8; x += 14) context.fillRect(x, y + 3, 3, 5);
+        }
+      }
+    };
+    if (kind === 'subtle-seam') {
+      stack(60, 179, 1);
+      stack(180, 299, 1);
+      context.fillStyle = 'rgb(170,40,50)';
+      context.fillRect(178, 60, 4, 100);
+    } else {
+      stack(80, 320, 2);
+    }
+    const blob = await new Promise<Blob>(resolve => canvas.toBlob(value => resolve(value!), 'image/png'));
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([blob], `${kind}.png`, { type: 'image/png' }));
+    (element as HTMLInputElement).files = transfer.files;
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+  }, variant);
+}
+
 async function startTable(page: Page, name: string) {
   await createAccount(page);
   const session = await newSession(page, name);
@@ -1042,10 +1082,10 @@ test.describe('Photo cash out', () => {
     await expect(badge(2)).toHaveAttribute('tabindex', '-1');
     await page.setViewportSize({ width: 393, height: 852 });
     await page.waitForTimeout(150);
-    const overlay = (index: number) => page.locator('.photo-stage').getByTestId(`stack-badge-${index}`);
-    await expect(overlay(1)).toHaveAttribute('aria-label', /^Jump to Stack 1, [a-z ]+, count needs fix \(photo estimate \d+ chips\)(, needs review)?$/);
-    await expect(overlay(2)).toHaveAttribute('aria-label', /^Stack 2, [a-z ]+, photo estimate \d+ chips(, needs review)?, removed from this cash-out$/);
-    await expect(overlay(2)).toHaveAttribute('aria-disabled', 'true');
+    await expect(page.locator('.photo-stage .stack-badge')).toHaveCount(0);
+    await expect(badge(1)).toHaveAttribute('aria-label', /^Jump to Stack 1, [a-z ]+, count needs fix \(photo estimate \d+ chips\)(, needs review)?$/);
+    await expect(badge(2)).toHaveAttribute('aria-label', /^Stack 2, [a-z ]+, photo estimate \d+ chips(, needs review)?, removed from this cash-out$/);
+    await expect(badge(2)).toHaveAttribute('aria-disabled', 'true');
   });
 
   test('keeps badges, controls and contrast usable at narrow widths and in dark mode', async ({ page }) => {
@@ -1111,59 +1151,78 @@ test.describe('Photo cash out', () => {
     }
   });
 
-  test('keeps every badge inside the photo without overlap and explains the tap action', async ({ page }) => {
+  test('keeps interactive stack buttons outside the photo and explains the markers', async ({ page }) => {
     const { player } = await startTable(page, 'Photo badge layout');
     await openMoney(page, player.id, 'Cash out');
     await page.getByTestId('photo-cashout-open').click();
     await attachStackPhoto(page);
-    await expect(page.getByText('Numbered boxes mark detected stacks. Tap a badge to jump to its row.')).toBeVisible();
+    await expect(page.getByText('Numbered tags mark stacks. Use Jump to stack to open a row.')).toBeVisible();
+    await expect(page.locator('.stack-jump-label')).toHaveText('Jump to stack');
     await expect(page.getByTestId('stack-badge-1')).toHaveAttribute('aria-label', /^Jump to Stack 1/);
     for (const [width, height] of [[320, 568], [393, 852], [1440, 1000]] as const) {
       await page.setViewportSize({ width, height });
       await page.waitForTimeout(150);
+      await expect(page.locator('.photo-stage .stack-badge'), `stage badges width=${width}`).toHaveCount(0);
+      await expect(page.locator('.stack-jump-bar'), `jump bar width=${width}`).toBeVisible();
       const layout = await page.evaluate(() => {
         const stage = document.querySelector('.photo-stage')!.getBoundingClientRect();
-        const badges = [...document.querySelectorAll('.photo-stage .stack-badge')].map(element => element.getBoundingClientRect());
-        const boxes = [...document.querySelectorAll('.photo-stage .stack-box')].map(element => element.getBoundingClientRect());
-        let overlap = 0;
-        for (let left = 0; left < badges.length; left++) {
-          for (let right = left + 1; right < badges.length; right++) {
-            const a = badges[left]!, b = badges[right]!;
-            const overlapX = Math.min(a.right, b.right) - Math.max(a.left, b.left);
-            const overlapY = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-            if (overlapX > 0 && overlapY > 0) overlap += overlapX * overlapY;
-          }
-        }
-        let boxOverlap = 0;
-        for (const badge of badges) {
-          for (const box of boxes) {
-            const overlapX = Math.min(badge.right, box.right) - Math.max(badge.left, box.left);
-            const overlapY = Math.min(badge.bottom, box.bottom) - Math.max(badge.top, box.top);
-            if (overlapX > 0 && overlapY > 0) boxOverlap += overlapX * overlapY;
-          }
-        }
-        const contained = badges.every(badge => badge.left >= stage.left - 0.5 && badge.top >= stage.top - 0.5 && badge.right <= stage.right + 0.5 && badge.bottom <= stage.bottom + 0.5);
-        return { overlap, boxOverlap, contained, count: badges.length, sizes: badges.map(badge => [badge.width, badge.height]) };
+        const jump = document.querySelector('.stack-jump-bar')!;
+        const jumpBounds = jump.getBoundingClientRect();
+        const buttons = [...document.querySelectorAll('.stack-jump-bar .stack-badge')].map(element => element.getBoundingClientRect());
+        return { count: buttons.length, outside: jumpBounds.top >= stage.bottom - 0.5 || jumpBounds.bottom <= stage.top + 0.5, sizes: buttons.map(button => [button.width, button.height]) };
       });
-      expect(layout.count, `badges width=${width}`).toBe(2);
-      expect(layout.overlap, `overlap width=${width}`).toBe(0);
-      expect(layout.boxOverlap, `chip overlap width=${width}`).toBe(0);
-      expect(layout.contained, `containment width=${width}`).toBe(true);
+      expect(layout.count, `jump count width=${width}`).toBe(2);
+      expect(layout.outside, `jump outside width=${width}`).toBe(true);
       for (const [badgeWidth = 0, badgeHeight = 0] of layout.sizes) expect(Math.min(badgeWidth, badgeHeight), `badge size width=${width}`).toBeGreaterThanOrEqual(44);
     }
-    await page.setViewportSize({ width: 320, height: 250 });
-    await page.waitForTimeout(150);
-    await expect(page.locator('.stack-jump-bar')).toBeVisible();
-    await expect(page.locator('.photo-stage .stack-badge')).toHaveCount(0);
-    for (const badge of await page.locator('.stack-jump-bar .stack-badge').all()) {
-      const box = await badge.boundingBox();
-      expect(box!.width, 'compact badge width').toBeGreaterThanOrEqual(44);
-      expect(box!.height, 'compact badge height').toBeGreaterThanOrEqual(44);
-    }
-    await page.setViewportSize({ width: 320, height: 568 });
-    await page.waitForTimeout(150);
     await page.getByTestId('stack-badge-2').click();
     await expect(page.getByTestId('photo-line-count-2')).toBeFocused();
+  });
+
+  test('keeps the whole photo and both controls visible at 568x320', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo short landscape');
+    await openMoney(page, player.id, 'Cash out');
+    await page.setViewportSize({ width: 568, height: 320 });
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await page.evaluate(() => { const fields = document.querySelector('.photo-fields') as HTMLElement | null; if (fields) fields.scrollTop = 0; });
+    await page.waitForTimeout(150);
+    const layout = await page.evaluate(() => {
+      const fields = document.querySelector('.photo-fields')!.getBoundingClientRect();
+      const stage = document.querySelector('.photo-stage')!.getBoundingClientRect();
+      const frame = document.querySelector('.photo-stage .photo-frame')!.getBoundingClientRect();
+      const inspect = document.querySelector('[data-testid="photo-inspect-open"]')!.getBoundingClientRect();
+      const jump = document.querySelector('.stack-jump-bar')!.getBoundingClientRect();
+      const footer = document.querySelector('.photo-actions-footer')!.getBoundingClientRect();
+      return { fieldsTop: fields.top, fieldsBottom: fields.bottom, stage, frame, inspectBottom: inspect.bottom, jumpBottom: jump.bottom, footerTop: footer.top, height: window.innerHeight };
+    });
+    expect(layout.stage.top).toBeGreaterThanOrEqual(layout.fieldsTop - 1);
+    expect(layout.stage.bottom).toBeLessThanOrEqual(layout.fieldsBottom + 1);
+    expect(layout.frame.top).toBeGreaterThanOrEqual(layout.fieldsTop - 1);
+    expect(layout.frame.bottom).toBeLessThanOrEqual(layout.fieldsBottom + 1);
+    expect(layout.stage.bottom).toBeLessThanOrEqual(layout.height);
+    await expect(page.getByTestId('photo-inspect-open')).toBeInViewport();
+    await expect(page.locator('.stack-jump-bar')).toBeInViewport();
+    expect(layout.inspectBottom).toBeLessThanOrEqual(layout.footerTop + 1);
+    expect(layout.jumpBottom).toBeLessThanOrEqual(layout.footerTop + 1);
+  });
+
+  test('warns on harmonic dots and subtle joined seams and lets the banker correct them', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo ambiguous counts');
+    for (const [variant, label, count] of [['alternating', 'uneven layer spacing', '12'], ['subtle-seam', 'touching another stack', '20']] as const) {
+      await openMoney(page, player.id, 'Cash out');
+      await page.getByTestId('photo-cashout-open').click();
+      await attachPaintedStackPhoto(page, variant);
+      await expect(page.getByTestId('photo-line-1')).toBeVisible();
+      await expect(page.getByTestId('photo-uncertain')).toContainText(label);
+      await page.getByTestId('photo-line-count-1').fill('');
+      await page.getByTestId('photo-line-count-1').fill(count);
+      await page.getByTestId('photo-line-denomination-1').fill('5');
+      await page.getByTestId('photo-completeness').check();
+      await expect(page.getByTestId('photo-review')).toBeEnabled();
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+    }
   });
 
   test('keeps real side-view badges off the chips at every viewport', async ({ page }) => {
@@ -1181,7 +1240,8 @@ test.describe('Photo cash out', () => {
         const boxes = [...document.querySelectorAll('.photo-stage .stack-box')].map(element => element.getBoundingClientRect());
         const badges = [...document.querySelectorAll('.photo-stage .stack-badge')].map(element => element.getBoundingClientRect());
         const jump = document.querySelector('.stack-jump-bar');
-        const jumpVisible = Boolean(jump) && jump!.getBoundingClientRect().height > 0;
+        const jumpBounds = jump!.getBoundingClientRect();
+        const jumpVisible = Boolean(jump) && jumpBounds.height > 0;
         const jumpBadges = [...document.querySelectorAll('.stack-jump-bar .stack-badge')].map(element => element.getBoundingClientRect());
         let overlap = 0;
         for (const badge of badges) {
@@ -1191,7 +1251,7 @@ test.describe('Photo cash out', () => {
             if (overlapX > 0 && overlapY > 0) overlap += overlapX * overlapY;
           }
         }
-        const jumpOutside = jumpBadges.every(badge => badge.bottom <= stage.top + 0.5 || badge.top >= stage.bottom - 0.5);
+        const jumpOutside = jumpBounds.right <= stage.left + 0.5 || jumpBounds.left >= stage.right - 0.5 || jumpBounds.bottom <= stage.top + 0.5 || jumpBounds.top >= stage.bottom - 0.5;
         return { overlap, badges: badges.length, jumpVisible, jumpCount: jumpBadges.length, jumpOutside };
       });
       expect(layout.overlap, `chip overlap ${width}x${height}`).toBe(0);
@@ -1261,8 +1321,15 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-input-upload').setInputFiles(HARD_PHOTO);
     await expect(page.getByRole('alert')).toBeVisible();
     await expect(page.getByTestId('photo-add-by-hand')).toBeVisible();
+    await expect(page.getByTestId('photo-no-detection-hint')).toContainText('Inspect the photo');
     const open = page.getByTestId('photo-inspect-open');
     await expect(open).toBeVisible();
+    await expect(open).toBeInViewport();
+    expect(await page.evaluate(() => {
+      const inspect = document.querySelector('[data-testid="photo-inspect-open"]');
+      const preview = document.querySelector('.photo-preview');
+      return Boolean(inspect && preview && (inspect.compareDocumentPosition(preview) & Node.DOCUMENT_POSITION_FOLLOWING));
+    })).toBe(true);
     await open.click();
     await expect(page.getByTestId('photo-inspect')).toBeVisible();
     await expect(page.getByTestId('photo-inspect-close')).toBeFocused();

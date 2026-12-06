@@ -37,6 +37,13 @@ export default async function (context: RecipeContext) {
     await page.getByTestId('photo-input-upload').setInputFiles(noChipPhoto);
     await expect(page.getByRole('alert')).toContainText(/could not read clear stacks/i);
     await expect(page.getByTestId('photo-add-by-hand')).toBeVisible();
+    await expect(page.getByTestId('photo-no-detection-hint')).toContainText('Inspect the photo');
+    const inspectBeforePreview = await page.evaluate(() => {
+      const inspect = document.querySelector('[data-testid="photo-inspect-open"]');
+      const preview = document.querySelector('.photo-preview');
+      return Boolean(inspect && preview && (inspect.compareDocumentPosition(preview) & Node.DOCUMENT_POSITION_FOLLOWING));
+    });
+    expect(inspectBeforePreview).toBe(true);
     await step('photo-no-chips-fallback');
   }
 
@@ -71,6 +78,10 @@ export default async function (context: RecipeContext) {
     return overlap;
   });
   expect(badgeClearance).toBe(0);
+  await expect(page.locator('.photo-stage .stack-badge')).toHaveCount(0);
+  await expect(page.locator('.stack-jump-label')).toHaveText('Jump to stack');
+  await expect(page.locator('.stack-jump-bar')).toBeVisible();
+  await expect(page.locator('.photo-badge-hint')).toHaveText('Numbered tags mark stacks. Use Jump to stack to open a row.');
   await page.getByTestId('photo-inspect-open').click();
   await expect(page.getByTestId('photo-inspect')).toBeVisible();
   await expect(page.getByTestId('photo-inspect-close')).toBeFocused();
@@ -86,6 +97,23 @@ export default async function (context: RecipeContext) {
   await expect(page.getByTestId('photo-inspect')).toHaveCount(0);
   await expect(page.getByTestId('photo-inspect-open')).toBeFocused();
   await expect(page.locator('.sheet')).toBeVisible();
+  const previousViewport = page.viewportSize();
+  await page.setViewportSize({ width: 568, height: 320 });
+  await page.evaluate(() => { const fields = document.querySelector('.photo-fields') as HTMLElement | null; if (fields) fields.scrollTop = 0; });
+  const landscape = await page.evaluate(() => {
+    const stage = document.querySelector('.photo-stage')!.getBoundingClientRect();
+    const inspect = document.querySelector('[data-testid="photo-inspect-open"]')!.getBoundingClientRect();
+    const jump = document.querySelector('.stack-jump-bar')!.getBoundingClientRect();
+    const footer = document.querySelector('.photo-actions-footer')!.getBoundingClientRect();
+    return { stageBottom: stage.bottom, stageTop: stage.top, inspectBottom: inspect.bottom, jumpBottom: jump.bottom, footerTop: footer.top, height: window.innerHeight };
+  });
+  expect(landscape.stageTop).toBeGreaterThanOrEqual(0);
+  expect(landscape.stageBottom).toBeLessThanOrEqual(landscape.height);
+  expect(landscape.inspectBottom).toBeLessThanOrEqual(landscape.height);
+  expect(landscape.jumpBottom).toBeLessThanOrEqual(landscape.height);
+  expect(landscape.inspectBottom).toBeLessThanOrEqual(landscape.footerTop + 1);
+  expect(landscape.jumpBottom).toBeLessThanOrEqual(landscape.footerTop + 1);
+  if (previousViewport) await page.setViewportSize(previousViewport);
   await step('photo-inspect-and-badge-clearance');
 
   await page.getByTestId('photo-input-upload').setInputFiles(clearPhoto);
