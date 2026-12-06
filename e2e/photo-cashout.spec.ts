@@ -182,6 +182,38 @@ async function attachUncertainStackPhoto(page: Page) {
   });
 }
 
+async function attachAmbiguousStackPhoto(page: Page) {
+  const input = page.getByTestId('photo-input-upload');
+  await expect(input).toBeEnabled();
+  await input.evaluate(async element => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1100;
+    canvas.height = 760;
+    const context = canvas.getContext('2d')!;
+    context.fillStyle = 'rgb(24, 32, 28)';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    const left = 260, top = 152, width = 200, pitch = 10;
+    for (let chip = 0; chip < 10; chip++) {
+      const y0 = top + chip * pitch;
+      context.fillStyle = 'rgb(196, 46, 58)';
+      context.fillRect(left, y0, width, pitch - 2);
+      context.fillStyle = 'rgb(246, 244, 236)';
+      for (let x = left + 8; x <= left + width - 8; x += 14) context.fillRect(x, y0 + Math.round(pitch / 2) - 2, 3, 5);
+      context.fillStyle = 'rgb(69, 16, 20)';
+      context.fillRect(left, y0 + pitch - 2, width, 2);
+      context.fillStyle = 'rgb(241, 239, 233)';
+      context.fillRect(left + 90, y0, 12, pitch - 2);
+      context.fillRect(left + 110, y0, 12, pitch - 2);
+    }
+    const blob = await new Promise<Blob>(resolve => canvas.toBlob(value => resolve(value!), 'image/png'));
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([blob], 'ambiguous.png', { type: 'image/png' }));
+    const upload = element as HTMLInputElement;
+    upload.files = transfer.files;
+    upload.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
 async function attachEmptyPhoto(page: Page) {
   const input = page.getByTestId('photo-input-upload');
   await expect(input).toBeEnabled();
@@ -1629,6 +1661,32 @@ test.describe('Photo cash out', () => {
     expect(state.players.find(candidate => candidate.id === other.id)!.cashed_out_minor).toBe('0');
   });
 
+
+  test('keeps an undecidable stack boundary out of the payout until the count is entered', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo ambiguous boundary');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachAmbiguousStackPhoto(page);
+    await expect(page.locator('.chip-line')).toHaveCount(1);
+    const count = page.getByTestId('photo-line-count-1');
+    await expect(count).toHaveValue('');
+    await expect(page.getByTestId('photo-line-confirm-count-1')).toBeDisabled();
+    await expect(page.getByTestId('photo-total')).toContainText('—');
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+    await expect(page.getByTestId('photo-count-error')).toContainText('Undecidable stack boundary');
+    await count.fill('10');
+    await page.getByTestId('photo-line-denomination-1').fill('5');
+    await expect(page.getByTestId('photo-line-total-1')).toContainText('50');
+    await expect(page.getByTestId('photo-total')).toContainText('50');
+    await page.getByTestId('photo-completeness').check();
+    await expect(page.getByTestId('photo-review')).toBeEnabled();
+    await page.getByTestId('photo-review').click();
+    await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
+    await expect(page.getByTestId('photo-confirm-step')).toContainText('50');
+    await page.getByTestId('photo-confirm').click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect.poll(async () => (await current(page)).entries.filter(entry => entry.kind === 'cash_out').map(entry => entry.amount_minor)).toEqual(['5000']);
+  });
 
   test('keeps the cash-out sheet modal while the photo chunk loads', async ({ page }) => {
     const { player } = await startTable(page, 'Photo lazy guard');

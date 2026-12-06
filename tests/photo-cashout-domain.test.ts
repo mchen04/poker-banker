@@ -332,6 +332,38 @@ describe('photo cash-out impossible detection counts', () => {
     }
   });
 
+  it('starts an undecidable boundary line non-payable until the banker reconciles it', () => {
+    const ambiguous = (): DetectedStack => ({ ...stack('a', 'red', { x: 0, y: 0, width: 60, height: 80 }, 12), confidence: 'low', flags: ['unseparated'] });
+    const [line] = linesFromDetections([ambiguous()], currency);
+    expect(line!.count).toBe(0);
+    expect(line!.countText).toBe('');
+    expect(line!.countError).toContain('Undecidable');
+    expect(line!.countConfirmed).toBe(false);
+    expect(lineTotal(line!)).toBe(0n);
+    let state = photoCashoutReducer(initialPhotoCashout(bindPhotoCashout(table(), 'p1', 'op-1'), currency), { type: 'detections', currency, photo: { width: 300, height: 200 }, detections: [ambiguous()] });
+    const attempted = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-1' });
+    expect(attempted.lines[0]!.countConfirmed).toBe(false);
+    expect(attempted.error).toContain('undecidable stack boundary');
+    const blockedReview = photoCashoutReducer(attempted, { type: 'review' });
+    expect(blockedReview.phase).toBe('review');
+    expect(blockedReview.error).toContain('undecidable');
+    state = photoCashoutReducer(attempted, { type: 'count', id: 'detected-1', count: '12' });
+    expect(state.lines[0]!.count).toBe(12);
+    expect(state.lines[0]!.countError).toBeNull();
+    state = photoCashoutReducer(state, { type: 'denomination', id: 'detected-1', denomination: '5' });
+    const minor = BigInt(state.lines[0]!.denomination);
+    expect(lineTotal(state.lines[0]!)).toBe(12n * minor);
+    expect(planCashout(state, table()).ok).toBe(false);
+    state = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-1' });
+    expect(state.lines[0]!.countConfirmed).toBe(true);
+    state = complete(state);
+    const reviewed = photoCashoutReducer(state, { type: 'review' });
+    expect(reviewed.phase).toBe('confirm');
+    const plan = planCashout(reviewed, table());
+    expect(plan.ok).toBe(true);
+    if (plan.ok) expect(plan.entry.amount_minor).toBe(String(12n * minor));
+  });
+
   it('keeps valid photo counts as estimates that always need verification', () => {
     for (const rawCount of [1, 25, MAX_STACK_COUNT]) {
       const [line] = linesFromDetections([stack('a', 'red', { x: 0, y: 0, width: 10, height: 10 }, rawCount)], currency);

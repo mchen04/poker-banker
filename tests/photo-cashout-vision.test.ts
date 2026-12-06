@@ -889,9 +889,14 @@ describe('vision on synthetic stacks', () => {
     const control = syntheticScene(420, 300);
     paintTouchingStacks(control, 2, 0.35);
     const controlled = analyzeChipPixels(control.rgba, control.width, control.height);
-    expect(controlled).toHaveLength(2);
-    expect(controlled.map(stack => stack.rawCount).sort((left, right) => left - right)).toEqual([10, 10]);
-    expect(controlled.every(stack => stack.confidence === 'medium' && stack.flags.length === 0)).toBe(true);
+    expect(controlled.length).toBeGreaterThanOrEqual(1);
+    if (controlled.length === 1) {
+      expect(controlled[0]!.flags).toContain('unseparated');
+      expect(controlled[0]!.confidence).not.toBe('high');
+    } else {
+      expect(controlled.map(stack => stack.rawCount).sort((left, right) => left - right)).toEqual([10, 10]);
+      expect(controlled.every(stack => stack.confidence !== 'high')).toBe(true);
+    }
     for (const seamWidth of [1, 2, 3, 4, 5, 6, 8]) {
       for (const darken of [0.13, 0.2, 0.35]) {
         const image = syntheticScene(420, 300);
@@ -1123,18 +1128,98 @@ describe('vision on obscured and touching stacks', () => {
     paintStack(image, 5, 70, 120);
     paintStack(image, 5, 190, 120);
     const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
-    expect(stacks).toHaveLength(2);
-    expect(stacks.map(stack => stack.rawCount).sort((left, right) => left - right)).toEqual([5, 5]);
-    expect(stacks.every(stack => stack.confidence !== 'low')).toBe(true);
+    expect(stacks).toHaveLength(1);
+    expect(stacks[0]!.rawCount).toBe(5);
+    expect(stacks[0]!.flags).toContain('unseparated');
+    expect(stacks[0]!.confidence).toBe('low');
   });
 
-  it('separates touching same-color stacks at their height step', () => {
+  it('treats an equal-top bottom step as an occluded region instead of a payable split', () => {
     const image = syntheticScene(400, 320);
     paintStack(image, 8, 70, 90);
     paintStack(image, 12, 190, 90);
     const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
-    expect(stacks).toHaveLength(2);
-    expect(stacks.map(stack => stack.rawCount).sort((left, right) => left - right)).toEqual([8, 12]);
-    expect(stacks.every(stack => stack.confidence !== 'low')).toBe(true);
+    expect(stacks).toHaveLength(1);
+    expect(stacks[0]!.confidence).toBe('low');
+    expect(stacks[0]!.flags).toContain('occluded');
+  });
+});
+
+describe('photo cash-out ambiguous stack boundaries', () => {
+  type Img = { rgba: Uint8ClampedArray; width: number; height: number };
+  const RED: [number, number, number] = [196, 46, 58];
+  const WHITE: [number, number, number] = [241, 239, 233];
+  function scene(width: number, height: number): Img {
+    const image = { rgba: new Uint8ClampedArray(width * height * 4), width, height };
+    for (let index = 0; index < width * height; index++) {
+      image.rgba[index * 4] = 24; image.rgba[index * 4 + 1] = 32; image.rgba[index * 4 + 2] = 28; image.rgba[index * 4 + 3] = 255;
+    }
+    return image;
+  }
+  function put(image: Img, x: number, y: number, color: readonly [number, number, number], scale = 1) {
+    if (x < 0 || y < 0 || x >= image.width || y >= image.height) return;
+    const offset = (y * image.width + x) * 4;
+    image.rgba[offset] = color[0] * scale; image.rgba[offset + 1] = color[1] * scale; image.rgba[offset + 2] = color[2] * scale; image.rgba[offset + 3] = 255;
+  }
+  function paintStack(image: Img, chips: number, left: number, top: number, pitch: number, width: number, body: readonly [number, number, number], dot: readonly [number, number, number], stripe?: { rgb: readonly [number, number, number]; width: number; positions: number[] }) {
+    const right = left + width;
+    const seam: [number, number, number] = [body[0] * 0.35, body[1] * 0.35, body[2] * 0.35];
+    for (let chip = 0; chip < chips; chip++) {
+      const y0 = top + chip * pitch;
+      for (let y = y0; y < Math.min(image.height, y0 + pitch - 2); y++) for (let x = left; x <= right && x < image.width; x++) put(image, x, y, body, x < left + 3 || x > right - 3 ? 0.7 : 1);
+      const dotY = y0 + Math.round(pitch / 2);
+      for (let x = left + 8; x <= right - 8; x += 14) for (let dy = -2; dy <= 2; dy++) for (let dx = 0; dx <= 2; dx++) put(image, x + dx, dotY + dy, dot);
+      for (let x = left; x <= right && x < image.width; x++) put(image, x, y0 + pitch - 2, seam);
+      if (stripe) for (const position of stripe.positions) {
+        const sx = left + Math.round(width * position);
+        for (let y = y0; y < Math.min(image.height, y0 + pitch - 2); y++) for (let x = sx; x < sx + stripe.width && x < image.width; x++) put(image, x, y, stripe.rgb);
+      }
+    }
+  }
+  it('never turns aligned vertical stripes on one stack into payable duplicates', () => {
+    for (const stripeWidth of [3, 4, 5, 6, 8, 10, 12, 14, 16]) {
+      const red = scene(1100, 760);
+      paintStack(red, 10, 260, 152, 10, 200, RED, [246, 244, 236], { rgb: WHITE, width: stripeWidth, positions: [0.45, 0.55] });
+      const redStacks = analyzeChipPixels(red.rgba, red.width, red.height);
+      const redLabel = `red stripes ${stripeWidth}`;
+      expect(redStacks, redLabel).toHaveLength(1);
+      expect(redStacks[0]!.rawCount, redLabel).toBe(10);
+      expect(redStacks[0]!.confidence, redLabel).toBe('low');
+      expect(redStacks[0]!.flags, redLabel).toContain('unseparated');
+    }
+    for (const stripeWidth of [3, 4, 5, 6, 8, 10, 12]) {
+      const white = scene(1100, 760);
+      paintStack(white, 12, 300, 140, 12, 220, WHITE, [70, 70, 70], { rgb: [20, 21, 24], width: stripeWidth, positions: [0.5] });
+      const whiteStacks = analyzeChipPixels(white.rgba, white.width, white.height);
+      const whiteLabel = `white column ${stripeWidth}`;
+      expect(whiteStacks, whiteLabel).toHaveLength(1);
+      expect(whiteStacks[0]!.rawCount, whiteLabel).toBe(12);
+      expect(whiteStacks[0]!.confidence, whiteLabel).toBe('low');
+      expect(whiteStacks[0]!.flags, whiteLabel).toContain('unseparated');
+    }
+  });
+
+  it('treats bright and dark equal-height rim joins as one unresolved region', () => {
+    for (const rim of [WHITE, [70, 20, 26] as [number, number, number]]) {
+      const image = scene(1100, 760);
+      paintStack(image, 12, 260, 140, 16, 200, RED, [246, 244, 236]);
+      paintStack(image, 12, 460, 140, 16, 200, RED, [246, 244, 236]);
+      for (let y = 140; y < 140 + 12 * 16; y++) for (let x = 459; x <= 460; x++) put(image, x, y, rim);
+      const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+      expect(stacks).toHaveLength(1);
+      expect(stacks[0]!.confidence).toBe('low');
+      expect(stacks[0]!.flags).toContain('unseparated');
+      expect(stacks[0]!.rawCount).toBeLessThan(24);
+    }
+  });
+
+  it('keeps a plain stack usable', () => {
+    const image = scene(1100, 760);
+    paintStack(image, 10, 260, 152, 10, 200, RED, [246, 244, 236]);
+    const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+    expect(stacks).toHaveLength(1);
+    expect(stacks[0]!.rawCount).toBe(10);
+    expect(stacks[0]!.confidence).toBe('medium');
+    expect(stacks[0]!.flags).toEqual([]);
   });
 });

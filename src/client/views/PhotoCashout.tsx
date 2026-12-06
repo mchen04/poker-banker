@@ -102,6 +102,7 @@ function loadElement(url: string, draw: (width: number, height: number, image: H
 
 function badgeLabel(stack: DetectedStack, line: PhotoCashoutLine | undefined): string {
   const color = COLOR_LABELS[stack.colorFamily].toLowerCase();
+  if (stack.flags.includes('unseparated')) return line ? `Jump to ${stack.label}, undecidable stack boundary, enter the chip count` : `${stack.label}, undecidable stack boundary, removed from this cash-out`;
   const suffix = stack.confidence === 'high' ? '' : ', needs review';
   if (!line) return `${stack.label}, ${color}, photo estimate ${stack.rawCount} chips${suffix}, removed from this cash-out`;
   const prefix = `Jump to ${stack.label}, ${color}`;
@@ -215,7 +216,7 @@ function PhotoInspector({ imageUrl, photo, stacks, markers, zoomed, colors, sele
       {stacks.length > 0 && <button type="button" aria-pressed={markers} data-testid="photo-inspect-markers" onClick={onToggleMarkers}>{markers ? 'Hide markers' : 'Show markers'}</button>}
       <button type="button" aria-pressed={zoomed} data-testid="photo-inspect-zoom" onClick={onToggleZoom}>{zoomed ? 'Fit to screen' : 'Zoom 2×'}</button>
     </div>
-    {selection && <p className="photo-inspect-selection" role="status" aria-live="polite" data-testid="photo-inspect-selection"><strong>{selection.label}</strong> · {COLOR_LABELS[selection.colorFamily]} · photo estimate {selection.rawCount} chips{selection.confidence !== 'high' ? ' · needs review' : ''}</p>}
+    {selection && <p className="photo-inspect-selection" role="status" aria-live="polite" data-testid="photo-inspect-selection"><strong>{selection.label}</strong> · {COLOR_LABELS[selection.colorFamily]} · {selection.flags.includes('unseparated') ? 'undecidable stack boundary · enter the chip count' : `photo estimate ${selection.rawCount} chips${selection.confidence !== 'high' ? ' · needs review' : ''}`}</p>}
     <div className="photo-inspect-scroll" tabIndex={0} ref={scrollRef}>
       <div className={`photo-inspect-frame${zoomed ? ' is-zoomed' : ''}`}>
         {markers && stacks.length > 0 && <StackTagRail stacks={stacks} photo={photo} stage={stage} prefix="inspect" colors={colors} selectedId={selectedId} onSelect={onSelect} />}
@@ -276,7 +277,8 @@ function LineRow({ line, index, currency, colorMode, rawCount, marker, selected,
   const valueInvalid = lineValueInvalid(line);
   const incomplete = countInvalid || valueInvalid;
   const flagLabels = [...new Set(line.flags)].map(flag => FLAG_LABELS[flag] ?? flag).join(' · ');
-  const status = line.flags.length
+  const ambiguousBoundary = line.flags.includes('unseparated');
+  const status = ambiguousBoundary ? 'Undecidable stack boundary · inspect the photo and enter the chip count, or add separate stacks by hand' : line.flags.length
     ? `${flagLabels}${line.source === 'edited' && !countInvalid ? ` · edited to ${line.count} (photo estimate: ${rawCount})` : line.source === 'verified' ? ' · count verified' : ''}`
     : line.source === 'manual'
       ? 'Added by hand'

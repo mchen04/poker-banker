@@ -238,16 +238,17 @@ export function initialPhotoCashout(binding: PhotoCashoutBinding, currency: stri
 export function linesFromDetections(detections: readonly DetectedStack[], currency: string): PhotoCashoutLine[] {
   return detections.map((stack, index) => {
     const invalidCount = !Number.isFinite(stack.rawCount) || !Number.isInteger(stack.rawCount) || stack.rawCount < 1 || stack.rawCount > MAX_STACK_COUNT;
+    const ambiguous = stack.flags.includes('unseparated');
     const uncertain = true;
-    const count = Math.max(1, normalizeCount(stack.rawCount));
+    const count = ambiguous ? 0 : Math.max(1, normalizeCount(stack.rawCount));
     return {
       id: `detected-${index + 1}`,
       stackId: stack.id,
       label: stack.label || `Stack ${index + 1}`,
       colorFamily: stack.colorFamily,
       count,
-      countText: invalidCount ? '' : String(count),
-      countError: invalidCount ? `Photo count is not a whole number from 1 to ${MAX_STACK_COUNT}. Enter the count.` : null,
+      countText: ambiguous || invalidCount ? '' : String(count),
+      countError: ambiguous ? 'Undecidable stack boundary. Inspect the photo and enter the chip count, or add separate stacks by hand.' : invalidCount ? `Photo count is not a whole number from 1 to ${MAX_STACK_COUNT}. Enter the count.` : null,
       denomination: '0',
       denominationText: '',
       denominationError: parseDenominationInput('', currency).error,
@@ -430,7 +431,7 @@ export function photoCashoutReducer(state: PhotoCashoutState, action: PhotoCasho
     }
     case 'confirmCount': {
       const target = state.lines.find(line => line.id === action.id);
-      if (!target || lineCountInvalid(target)) return { ...state, error: `Enter a whole number of chips from 1 to ${MAX_STACK_COUNT} before confirming the count` };
+      if (!target || lineCountInvalid(target)) return { ...state, error: target?.flags.includes('unseparated') ? 'This region has an undecidable stack boundary. Inspect the photo and enter the chip count, or add separate stacks by hand' : `Enter a whole number of chips from 1 to ${MAX_STACK_COUNT} before confirming the count` };
       const lines = applyLine(state.lines, action.id, line => ({ ...line, countConfirmed: true, source: line.source === 'manual' ? 'manual' : 'verified' }));
       return { ...state, lines, error: null };
     }
@@ -471,7 +472,8 @@ export function photoCashoutReducer(state: PhotoCashoutState, action: PhotoCasho
       const lines = normalizeLines(state.lines);
       if (!lines.length) return { ...state, error: 'Add at least one stack before reviewing' };
       const invalidCount = invalidCountCount(lines);
-      if (invalidCount) return { ...state, lines, error: `${invalidCount === 1 ? 'A stack needs' : `${invalidCount} stacks need`} a whole number of chips from 1 to ${MAX_STACK_COUNT}. Fix the count or remove the stack before review` };
+      const undecided = lines.filter(line => line.flags.includes('unseparated')).length;
+      if (invalidCount) return { ...state, lines, error: undecided ? `${undecided === 1 ? 'A stack has' : `${undecided} stacks have`} an undecidable boundary. Inspect the photo and enter the chip count, or add separate stacks by hand, before review` : `${invalidCount === 1 ? 'A stack needs' : `${invalidCount} stacks need`} a whole number of chips from 1 to ${MAX_STACK_COUNT}. Fix the count or remove the stack before review` };
       const invalid = invalidValueCount(lines);
       if (invalid) return { ...state, lines, error: `${invalid === 1 ? 'A stack needs' : `${invalid} stacks need`} a chip value above zero. Enter a value or remove the stack before review` };
       const pending = unconfirmedCount(lines);

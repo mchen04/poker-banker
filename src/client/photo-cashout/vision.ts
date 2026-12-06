@@ -355,12 +355,15 @@ function interiorSeam(lum: Float32Array, width: number, x0: number, x1: number, 
     let dark = false;
     let share = 0;
     if (x <= end) {
-      let count = 0;
+      let count = 0, bright = 0;
       for (let y = top; y <= bottom; y++) {
         const baseline = baselineAt(x, y);
-        if (baseline > 0 && lum[y * width + x]! < baseline - Math.max(1.2, baseline * 0.012)) count++;
+        if (baseline <= 0) continue;
+        const value = lum[y * width + x]!;
+        if (value < baseline - Math.max(1.2, baseline * 0.012)) count++;
+        else if (value > baseline + Math.max(1.5, baseline * 0.02)) bright++;
       }
-      share = count / rows;
+      share = Math.max(count, bright) / rows;
       dark = share >= 0.65;
     }
     if (dark) {
@@ -412,20 +415,20 @@ function columnSpan(mask: Mask, width: number, height: number, x: number): Span 
   return bestLength >= 10 ? { top: bestTop, bottom: bestBottom } : null;
 }
 
-function splitAt(piece: { x0: number; x1: number; family: Family; forceLow: boolean; occluded?: boolean }, cuts: number[], minimumWidth: number) {
+function splitAt(piece: { x0: number; x1: number; family: Family; forceLow: boolean; occluded?: boolean; ambiguous?: boolean }, cuts: number[], minimumWidth: number) {
   const ordered = [...new Set(cuts)].filter(cut => cut > piece.x0 + minimumWidth - 1 && cut < piece.x1 - minimumWidth + 1).sort((left, right) => left - right);
   const pieces: (typeof piece)[] = [];
   let start = piece.x0;
   for (const cut of ordered) {
     if (cut - start < minimumWidth || piece.x1 - cut + 1 < minimumWidth) continue;
-    pieces.push({ x0: start, x1: cut - 1, family: piece.family, forceLow: piece.forceLow, occluded: piece.occluded });
+    pieces.push({ x0: start, x1: cut - 1, family: piece.family, forceLow: piece.forceLow, occluded: piece.occluded, ambiguous: piece.ambiguous });
     start = cut;
   }
-  pieces.push({ x0: start, x1: piece.x1, family: piece.family, forceLow: piece.forceLow, occluded: piece.occluded });
+  pieces.push({ x0: start, x1: piece.x1, family: piece.family, forceLow: piece.forceLow, occluded: piece.occluded, ambiguous: piece.ambiguous });
   return pieces;
 }
 
-function splitSilhouette(mask: Mask, lum: Float32Array, width: number, height: number, piece: { x0: number; x1: number; family: Family; forceLow: boolean; occluded?: boolean }, minimumWidth: number) {
+function splitSilhouette(mask: Mask, lum: Float32Array, width: number, height: number, piece: { x0: number; x1: number; family: Family; forceLow: boolean; occluded?: boolean; ambiguous?: boolean }, minimumWidth: number) {
   const spans: (Span | null)[] = [];
   const tops: number[] = [], bottoms: number[] = [];
   for (let x = piece.x0; x <= piece.x1; x++) {
@@ -464,7 +467,7 @@ function splitSilhouette(mask: Mask, lum: Float32Array, width: number, height: n
   const grouped = topStep ? [stepCut] : [];
   const segments = splitAt(piece, grouped, minSegment);
   const result: (typeof segments) = [];
-  let splitByRim = false;
+  let ambiguous = piece.ambiguous === true;
   for (const segment of segments) {
     const segmentWidth = segment.x1 - segment.x0 + 1;
     if (segmentWidth < minimumWidth * 2) { result.push(segment); continue; }
@@ -478,7 +481,6 @@ function splitSilhouette(mask: Mask, lum: Float32Array, width: number, height: n
     if (bottom - top + 1 > segmentWidth * 0.8) { result.push(segment); continue; }
     const margin = Math.max(1, Math.round((bottom - top) * 0.08));
     const profile = new Float32Array(segmentWidth);
-    const dark = new Float32Array(segmentWidth);
     for (let x = segment.x0; x <= segment.x1; x++) {
       const values: number[] = [];
       for (let y = Math.max(0, top + margin); y <= Math.min(height - 1, bottom - margin); y++) values.push(lum[y * width + x]!);
@@ -488,43 +490,138 @@ function splitSilhouette(mask: Mask, lum: Float32Array, width: number, height: n
     const baseline = median([...smoothed].filter(value => value > 0));
     if (baseline <= 0) { result.push(segment); continue; }
     const threshold = Math.max(12, baseline * 0.2);
+    const minSide = Math.max(minimumWidth, Math.round(segmentWidth * 0.2));
+    const thresholdBright = Math.max(10, baseline * 0.16);
+    const dark = new Float32Array(segmentWidth);
+    const bright = new Float32Array(segmentWidth);
     for (let index = 0; index < segmentWidth; index++) {
       const x = segment.x0 + index;
-      let count = 0, total = 0;
+      let darkCount = 0, brightCount = 0, total = 0;
       for (let y = Math.max(0, top + margin); y <= Math.min(height - 1, bottom - margin); y++) {
         total++;
-        if (lum[y * width + x]! < baseline - threshold) count++;
+        const value = lum[y * width + x]!;
+        if (value < baseline - threshold) darkCount++;
+        else if (value > baseline + thresholdBright) brightCount++;
       }
-      dark[index] = total ? count / total : 0;
+      dark[index] = total ? darkCount / total : 0;
+      bright[index] = total ? brightCount / total : 0;
     }
-    const minSide = Math.max(minimumWidth, Math.round(segmentWidth * 0.2));
-    const valleys: { center: number; depth: number }[] = [];
-    let valleyStart = -1;
-    for (let index = 0; index <= segmentWidth; index++) {
-      const low = index < segmentWidth && smoothed[index]! < baseline - threshold && smoothed[index]! > 0 && dark[index]! >= 0.7;
-      if (low) { if (valleyStart < 0) valleyStart = index; continue; }
-      if (valleyStart < 0) continue;
-      const valleyEnd = index - 1;
-      if (valleyEnd - valleyStart + 1 <= Math.max(5, Math.round(segmentWidth * 0.05))) {
-        const centerIndex = Math.round((valleyStart + valleyEnd) / 2);
-        const center = segment.x0 + centerIndex;
-        if (center - segment.x0 >= minSide && segment.x1 - center >= minSide) valleys.push({ center, depth: baseline - smoothed[centerIndex]! });
+    const seamCap = Math.max(2, Math.min(14, Math.round(segmentWidth * 0.08)));
+    const hasStripe = (shares: Float32Array, brightPolarity: boolean) => {
+      let start = -1;
+      for (let index = 0; index <= segmentWidth; index++) {
+        const on = index < segmentWidth && shares[index]! >= 0.72;
+        if (on) { if (start < 0) start = index; continue; }
+        if (start < 0) continue;
+        const stripeWidth = index - start;
+        const center = segment.x0 + Math.round((start + index - 1) / 2);
+        if (stripeWidth <= seamCap && center - segment.x0 >= minSide && segment.x1 - center >= minSide) {
+          const band = Math.min(2, Math.max(1, Math.round((bottom - top) * 0.02)));
+          let hits = 0, rows = 0;
+          for (let y = top; y <= Math.min(bottom, top + band); y++) {
+            rows++;
+            const value = lum[y * width + center]!;
+            if (brightPolarity ? value > baseline + thresholdBright : value < baseline - threshold) hits++;
+          }
+          if (hits === rows) return true;
+        }
+        start = -1;
       }
-      valleyStart = -1;
-    }
-    const deepest = valleys.sort((left, right) => right.depth - left.depth)[0];
-    if (!deepest) { result.push(segment); continue; }
-    const otherDepths = valleys.slice(1).map(valley => valley.depth);
-    const periodicTexture = valleys.length >= 2 && median(otherDepths) > 0 && deepest.depth < median(otherDepths) * 1.25;
-    const leftSupport = deepest.center - segment.x0;
-    const rightSupport = segment.x1 - deepest.center;
-    const supportedSplit = Math.min(leftSupport, rightSupport) / Math.max(leftSupport, rightSupport) >= 0.3;
-    if (periodicTexture || (!supportedSplit && deepest.depth < median(otherDepths) * 1.6)) { result.push(segment); continue; }
-    const rimSegments = splitAt(segment, [deepest.center], minimumWidth);
-    if (rimSegments.length > 1) splitByRim = true;
-    result.push(...rimSegments);
+      return false;
+    };
+    if (hasStripe(dark, false) || hasStripe(bright, true)) ambiguous = true;
+    result.push(segment);
   }
-  if (bottomOnlyStep && !splitByRim && !topStep) return [{ ...(result[0] ?? piece), occluded: true }];
+  if (bottomOnlyStep && !topStep) return [{ ...(result[0] ?? piece), occluded: true, ambiguous }];
+  return result.map(segment => ({ ...segment, ambiguous: ambiguous || segment.ambiguous === true }));
+}
+
+
+function mergeFlankedStripes(mask: Mask, pixels: Uint8ClampedArray, width: number, height: number, pieces: { x0: number; x1: number; family: Family; forceLow: boolean; ambiguous?: boolean }[], maximumStripe: number) {
+
+  const luminanceAt = (x: number, y: number) => {
+    const offset = (y * width + x) * 4;
+    return pixels[offset]! * 0.299 + pixels[offset + 1]! * 0.587 + pixels[offset + 2]! * 0.114;
+  };
+  const continuityOf = (x0: number, x1: number, top: number, bottom: number, base: number) => {
+    let total = 0, hits = 0;
+    const threshold = Math.max(10, base * 0.12);
+    for (let y = top; y <= bottom; y++) {
+      for (let x = x0; x <= x1; x++) {
+        total++;
+        if (Math.abs(luminanceAt(x, y) - base) >= threshold) hits++;
+      }
+    }
+    return total ? hits / total : 0;
+  };
+  const bodyTone = (piece: { x0: number; x1: number }, top: number, bottom: number) => {
+    const values: number[] = [];
+    const left = piece.x0 + Math.max(2, Math.round((piece.x1 - piece.x0) * 0.2));
+    const right = piece.x1 - Math.max(2, Math.round((piece.x1 - piece.x0) * 0.2));
+    for (let y = top; y <= bottom; y += Math.max(1, Math.round((bottom - top) / 8))) {
+      for (let x = left; x <= right; x += Math.max(1, Math.round((right - left) / 8))) values.push(luminanceAt(x, y));
+    }
+    return median(values);
+  };
+  const result = [...pieces];
+  let index = 1;
+  while (index < result.length - 1) {
+    const left = result[index - 1]!, middle = result[index]!, right = result[index + 1]!;
+    const adjacent = middle.x0 <= left.x1 + 3 && right.x0 <= middle.x1 + 3 && left.x1 < middle.x0 && middle.x1 < right.x0;
+    const stripeWidth = middle.x1 - middle.x0 + 1;
+    const narrowMiddle = stripeWidth <= maximumStripe || stripeWidth <= Math.min(left.x1 - left.x0 + 1, right.x1 - right.x0 + 1) * 0.8;
+    if (left.family === right.family && middle.family !== left.family && adjacent && narrowMiddle) {
+      const spans = [left, right].map(piece => {
+        const tops: number[] = [], bottoms: number[] = [];
+        for (let x = piece.x0; x <= piece.x1; x++) {
+          const span = columnSpan(mask, width, height, x);
+          if (span) { tops.push(span.top); bottoms.push(span.bottom); }
+        }
+        return tops.length ? { top: median(tops), bottom: median(bottoms) } : null;
+      });
+      const tolerance = Math.max(3, Math.round(height * 0.03));
+      if (spans[0] && spans[1] && Math.abs(spans[0].top - spans[1].top) <= tolerance && Math.abs(spans[0].bottom - spans[1].bottom) <= tolerance) {
+        const base = bodyTone(left, Math.max(spans[0].top, spans[1].top), Math.min(spans[0].bottom, spans[1].bottom));
+        const continuity = continuityOf(middle.x0, middle.x1, Math.max(spans[0].top, spans[1].top), Math.min(spans[0].bottom, spans[1].bottom), base);
+        result.splice(index - 1, 3, { x0: left.x0, x1: right.x1, family: left.family, forceLow: left.forceLow || right.forceLow, ambiguous: continuity >= 0.7 });
+        index = Math.max(1, index - 1);
+        continue;
+      }
+    }
+    index++;
+  }
+  const spanOf = (piece: { x0: number; x1: number }) => {
+    const tops: number[] = [], bottoms: number[] = [];
+    for (let x = piece.x0; x <= piece.x1; x++) {
+      const span = columnSpan(mask, width, height, x);
+      if (span) { tops.push(span.top); bottoms.push(span.bottom); }
+    }
+    return tops.length ? { top: median(tops), bottom: median(bottoms) } : null;
+  };
+  const closeGap = Math.max(6, Math.round(maximumStripe * 0.5));
+  let joined = 0;
+  while (joined < result.length - 1) {
+    const left = result[joined]!, right = result[joined + 1]!;
+    const gap = right.x0 - left.x1 - 1;
+    if (left.family === right.family && gap >= 0 && gap <= closeGap) {
+      const leftSpan = spanOf(left), rightSpan = spanOf(right);
+      const spanTolerance = leftSpan ? Math.max(3, Math.round((leftSpan.bottom - leftSpan.top) * 0.08)) : 3;
+      const row = leftSpan ? Math.round((leftSpan.top + leftSpan.bottom) / 2) : 0;
+      let red = 0, green = 0, blue = 0, count = 0;
+      for (let x = left.x1 + 1; x < right.x0; x++) {
+        const offset = (row * width + x) * 4;
+        red += pixels[offset]!; green += pixels[offset + 1]!; blue += pixels[offset + 2]!; count++;
+      }
+      const bgDistance = count === 0 ? 0 : Math.abs(red / count - pixels[0]!) + Math.abs(green / count - pixels[1]!) + Math.abs(blue / count - pixels[2]!);
+      if (leftSpan && rightSpan && bgDistance > 12 && Math.abs(leftSpan.top - rightSpan.top) <= spanTolerance && Math.abs(leftSpan.bottom - rightSpan.bottom) <= spanTolerance) {
+        const base = bodyTone(left, leftSpan.top, leftSpan.bottom);
+        const continuity = continuityOf(left.x1 + 1, right.x0 - 1, Math.max(leftSpan.top, rightSpan.top), Math.min(leftSpan.bottom, rightSpan.bottom), base);
+        result.splice(joined, 2, { x0: left.x0, x1: right.x1, family: left.family, forceLow: left.forceLow || right.forceLow, ambiguous: continuity >= 0.7 });
+        continue;
+      }
+    }
+    joined++;
+  }
   return result;
 }
 
@@ -719,7 +816,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     }
     if (run.x1 - start >= 6) pieces.push({ x0: start, x1: run.x1 });
   }
-  const split: { x0: number; x1: number; family: Family; forceLow: boolean }[] = [];
+  let split: { x0: number; x1: number; family: Family; forceLow: boolean; ambiguous?: boolean }[] = [];
   for (const run of pieces) {
     let segmentStart = run.x0;
     const runVotes = familyVotes(mask, workWidth, run.x0, run.x1, 0, workHeight - 1);
@@ -748,7 +845,8 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
   }
   const wideCluster = split.some(piece => piece.x1 - piece.x0 > workWidth * 0.35);
   const faces = wideCluster ? detectTopFaces(pixels, mask, lum, clues.bgLum, workWidth, workHeight) : [];
-  const expanded: { x0: number; x1: number; family: Family; forceLow: boolean }[] = [];
+  split = mergeFlankedStripes(mask, pixels, workWidth, workHeight, split, Math.max(24, Math.round(workWidth * 0.03)));
+  const expanded: { x0: number; x1: number; family: Family; forceLow: boolean; ambiguous?: boolean }[] = [];
   for (const piece of split) {
     const width = piece.x1 - piece.x0 + 1;
     if (width <= workWidth * 0.35) { expanded.push(piece); continue; }
@@ -764,7 +862,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     expanded.push({ x0: start, x1: piece.x1, family: piece.family, forceLow: true });
   }
   const minimumWidth = Math.max(7, Math.round(workWidth * 0.02));
-  const separated: { x0: number; x1: number; family: Family; forceLow: boolean; occluded?: boolean }[] = [];
+  const separated: { x0: number; x1: number; family: Family; forceLow: boolean; occluded?: boolean; ambiguous?: boolean }[] = [];
   for (const piece of expanded) separated.push(...(piece.forceLow ? [piece] : splitSilhouette(mask, lum, workWidth, workHeight, piece, minimumWidth)));
   const claimed = new Uint8Array(workWidth);
   for (const piece of separated) for (let x = piece.x0; x <= piece.x1; x++) claimed[x] = 1;
@@ -954,7 +1052,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (adjacency) flags.push('occluded');
     if (occluder) flags.push('occluded');
     if (run.occluded) flags.push('occluded');
-    if (joinedSeam) flags.push('unseparated');
+    if ((run.ambiguous || joinedSeam) && !flags.includes('unseparated')) flags.push('unseparated');
 
     const centroids: number[] = [];
     const step = Math.max(1, Math.round(stackHeight / 24));
@@ -1020,7 +1118,6 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     const unreliable = (flags.includes('reflection') && (mixed || flags.includes('top_down')))
       || (flags.includes('top_down') && !repeatedSeams)
       || (sparseFill && !repeatedSeams)
-      || (flags.includes('unseparated') && !repeatedSeams)
       || ambiguousPitch
       || implausiblePitch;
     if (unreliable) continue;
