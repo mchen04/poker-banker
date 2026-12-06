@@ -6,7 +6,9 @@ The banker can count chip stacks from a photo inside a selected player's Cash ou
 
 - `photo-cashout-entry` opens from a selected player's Cash out sheet while preserving the manual Amount and Save entry path.
 - `photo-cashout-capture-upload` offers both camera capture (`capture="environment"`) and existing photo upload, with clean handling for unsupported files and no-chip images, including an `Add stacks by hand` path that keeps the photo preview.
+- `photo-cashout-review-actions` keeps a dedicated `Retake photo` rear-camera input (`capture="environment"`) and a separate `Choose another photo` upload input alongside a reachable `Manual cash-out` action on the review screen, and selecting either replacement immediately clears the previous preview, stacks, counts, values and completeness while superseded decodes are ignored.
 - `photo-cashout-annotate-edit` renders stable numbered SVG stack boxes over the photo, keeps every 44px badge fully inside the photo stage with at least 4px between hit areas, draws leader lines to nudged badges, falls back to compact tags plus a 44px stack-jump pill bar on dense frames, explains `Tap a numbered badge to jump to that stack`, flags uncertain or occluded stacks, separates touching same-color stacks at rim shading or a height step, starts detected stacks with an explicit unset denomination, supports `By stack` and `By color` denomination assignment and quick chips, lets the banker edit counts/values, and supports adding missed stacks.
+- `photo-cashout-mode-keyboard` exposes `By stack` and `By color` as a proper radiogroup with `aria-checked` and roving `tabIndex`, moves focus and selection with `ArrowRight`, `ArrowDown`, `ArrowLeft`, `ArrowUp`, `Home` and `End`, and keeps an unobstructed focus ring separate from the active segment styling.
 - `photo-cashout-blocker-copy` keeps the review footer to one readable, wrapping blocker line that names the actual next action: fix chip counts, enter chip values, confirm counts, confirm values, or check completeness.
 - `photo-cashout-abstention` reads dark stacks on contrasting backgrounds and abstains with framing/retake guidance instead of warning estimates when localization is unreliable from reflections, steep top-down angles, ambiguous layer pitch, or sparse/unseparated blobs; visibly hidden or cut-off lower layers and glare across a stack are flagged `partly hidden` or `glare or reflection` with low confidence rather than reported as a clean count, and the preview and `Add stacks by hand` stay available.
 - `photo-cashout-by-color-independence` keeps hand-added and unknown-color stacks on their own denominations in `By color` mode, never rewrites one when another changes, and shows the `· by color` hint only on detected known-color rows.
@@ -16,7 +18,7 @@ The banker can count chip stacks from a photo inside a selected player's Cash ou
 - `photo-cashout-completeness` requires an explicit banker confirmation that every physical stack is accounted for, resets the check when a new photo is loaded or a stack is added or removed, and keeps retake, add missed stack and manual cash-out actions at the review decision point.
 - `photo-cashout-replacement-invalidation` clears the previous photo's preview, annotations, counts, values and completeness the moment a replacement is selected, keeps review, confirm and hand entry unavailable while it decodes, ignores late or out-of-order results from superseded decodes, and starts a successful replacement with a fresh unconfirmed review.
 - `photo-cashout-cancel-readonly` guarantees cancelling or closing at any step writes nothing to the ledger or outbox.
-- `photo-cashout-confirm-idempotent` names the selected player and shows every `count × denomination = line total` plus exact session-currency sum before explicit confirm, binding the player/session/op_id so rapid double-tap or retry records one cash-out only.
+- `photo-cashout-confirm-idempotent` names the selected player, shows every `count × denomination = line total` plus exact session-currency sum, and states that the counted chips are for the `$` cash-out payout with `Nothing has been saved yet.` before explicit confirm, binding the player/session/op_id so rapid double-tap or retry records one cash-out only.
 - `photo-cashout-correction` preserves post-confirm auditable adjustments through the existing void-and-replacement Correction sheet.
 
 ## How to get to it (user POV)
@@ -24,7 +26,8 @@ The banker can count chip stacks from a photo inside a selected player's Cash ou
 - Open a playing player's Cash out sheet from the row `Cash out` button or from the player sheet.
 - Choose `Count chips from photo` (or stay in the manual sheet and type an amount directly).
 - Take a photo or attach an existing photo. Review numbered stack boxes and any uncertainty banners.
-- Switch between `By stack` and `By color`, adjust counts or denominations, or add a missed stack.
+- Switch between `By stack` and `By color` by tap or arrow keys, adjust counts or denominations, or add a missed stack.
+- Choose `Retake photo` (rear camera), `Choose another photo` (attachment), or `Manual cash-out` at the review decision point.
 - Choose `Review cash-out`, verify the selected player name, line totals, exact currency total and payment choice, then choose `Confirm cash-out`.
 
 ## Driving it with Playwright

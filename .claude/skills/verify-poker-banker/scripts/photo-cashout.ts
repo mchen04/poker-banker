@@ -52,8 +52,17 @@ export default async function (context: RecipeContext) {
   await expect(page.getByTestId('photo-review')).toBeDisabled();
   await step('photo-replacement-resets-review');
 
-  await page.getByTestId('photo-mode-color').click();
+  await page.getByTestId('photo-mode-stack').focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByTestId('photo-mode-color')).toBeFocused();
   await expect(page.getByTestId('photo-mode-color')).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByTestId('photo-mode-color')).toHaveAttribute('tabindex', '0');
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.getByTestId('photo-mode-stack')).toBeFocused();
+  await expect(page.getByTestId('photo-mode-stack')).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByTestId('photo-mode-color')).toHaveAttribute('aria-checked', 'true');
+  await step('photo-mode-keyboard');
   await page.getByTestId('photo-line-count-1').fill('5');
   await page.getByTestId('photo-add-missed').click();
   await expect(page.getByTestId('photo-line-4')).not.toContainText('by color');
@@ -114,7 +123,18 @@ export default async function (context: RecipeContext) {
   await page.getByTestId('photo-review').click();
   await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
   await expect(page.getByTestId('photo-player')).toHaveText(alice.display_name);
+  const confirmHint = page.getByTestId('photo-confirm-step').locator('.hint').first();
+  await expect(confirmHint).toContainText(`Review the chips counted for ${alice.display_name} and confirm the $195.00 cash-out payout.`);
+  await expect(confirmHint).not.toContainText('chips returned to');
   await step('photo-confirm-review');
+
+  await page.getByTestId('photo-input-camera').scrollIntoViewIfNeeded();
+  await expect(page.getByTestId('photo-input-camera')).toHaveAttribute('capture', 'environment');
+  await expect(page.getByTestId('photo-input-upload')).toBeAttached();
+  await expect(page.getByText('Retake photo', { exact: true })).toBeVisible();
+  await expect(page.getByText('Choose another photo', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('photo-manual-back')).toBeVisible();
+  await step('photo-review-retake-actions');
 
   await page.getByTestId('photo-confirm').click();
   await expect(page.getByTestId('saved-confirmation')).toContainText(/Saved cash-out/i);

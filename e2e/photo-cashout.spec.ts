@@ -5,8 +5,8 @@ import { expect, test } from './fixtures';
 
 const HARD_PHOTO = process.env.PB_PHOTO_HARD ?? '/Users/michaelchen/.cache/supervise/turns/poker-photo-t_413f7708/photos/heldout/ab5602_poker_chips.jpg';
 
-async function attachStackPhoto(page: Page) {
-  const input = page.getByTestId('photo-input-upload');
+async function attachStackPhoto(page: Page, testId = 'photo-input-upload') {
+  const input = page.getByTestId(testId);
   await expect(input).toBeEnabled();
   await input.evaluate(async element => {
     const canvas = document.createElement('canvas');
@@ -236,6 +236,9 @@ test.describe('Photo cash out', () => {
     await expect(page.getByTestId('photo-player')).toHaveText('Photo Player');
     await expect(page.getByTestId('photo-confirm-step')).toContainText('7 × $5.00');
     await expect(page.getByTestId('photo-total')).toContainText('$110.00');
+    const confirmHint = page.getByTestId('photo-confirm-step').locator('.hint').first();
+    await expect(confirmHint).toContainText('Review the chips counted for Photo Player and confirm the $110.00 cash-out payout. Nothing has been saved yet.');
+    await expect(confirmHint).not.toContainText('chips returned to');
     await page.getByRole('dialog').getByRole('button', { name: 'Venmo', exact: true }).click();
     await page.getByTestId('photo-note').fill('counted at the table');
     const confirm = page.getByTestId('photo-confirm');
@@ -532,16 +535,97 @@ test.describe('Photo cash out', () => {
     expect(cashOuts[0]!.amount_minor).toBe('1000');
   });
 
-  test('keeps retake, add missed stack and manual cash-out at the review decision point', async ({ page }) => {
+  test('keeps retake camera, photo attachment and manual cash-out at the review decision point', async ({ page }) => {
     const { player } = await startTable(page, 'Photo decision paths');
     await openMoney(page, player.id, 'Cash out');
     await page.getByTestId('photo-cashout-open').click();
     await attachStackPhoto(page);
     await expect(page.getByTestId('photo-add-missed')).toBeVisible();
-    await expect(page.getByText('Retake or choose another photo')).toBeVisible();
+    const camera = page.getByTestId('photo-input-camera');
+    await expect(camera).toHaveAttribute('capture', 'environment');
+    await expect(camera).toBeEnabled();
+    await expect(page.getByTestId('photo-input-upload')).toBeEnabled();
+    await expect(page.getByText('Retake photo', { exact: true })).toBeVisible();
+    await expect(page.getByText('Choose another photo', { exact: true })).toBeVisible();
+    await expect(page.getByText('Retake or choose another photo')).toHaveCount(0);
+    for (const label of ['Retake photo', 'Choose another photo']) {
+      const box = await page.locator('.photo-actions label').filter({ hasText: label }).boundingBox();
+      expect(box!.height).toBeGreaterThanOrEqual(44);
+    }
+    const manual = await page.getByTestId('photo-manual-back').boundingBox();
+    expect(manual!.height).toBeGreaterThanOrEqual(44);
+    await verifyEveryStack(page);
+    await expect(page.getByTestId('photo-review')).toBeEnabled();
+    await attachStackPhoto(page, 'photo-input-camera');
+    await expect(page.locator('.chip-line')).toHaveCount(2);
+    await expect(page.getByTestId('photo-completeness')).not.toBeChecked();
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+    await expect(page.getByTestId('photo-confirm-step')).toHaveCount(0);
     await page.getByTestId('photo-manual-back').click();
     await expect(page.getByTestId('money-amount')).toBeVisible();
     expect((await current(page)).entries).toEqual([]);
+  });
+
+  test('moves the denomination radio selection with the keyboard and keeps a visible focus ring', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo mode keyboard');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    const stack = page.getByTestId('photo-mode-stack');
+    const color = page.getByTestId('photo-mode-color');
+    expect(await stack.getAttribute('aria-pressed')).toBeNull();
+    expect(await color.getAttribute('aria-pressed')).toBeNull();
+    await expect(stack).toHaveAttribute('aria-checked', 'true');
+    await expect(stack).toHaveAttribute('tabindex', '0');
+    await expect(color).toHaveAttribute('aria-checked', 'false');
+    await expect(color).toHaveAttribute('tabindex', '-1');
+    await stack.focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(color).toBeFocused();
+    await expect(color).toHaveAttribute('aria-checked', 'true');
+    await expect(stack).toHaveAttribute('aria-checked', 'false');
+    await expect(color).toHaveAttribute('tabindex', '0');
+    const ring = await color.evaluate(element => {
+      const style = getComputedStyle(element);
+      return { width: parseFloat(style.outlineWidth), style: style.outlineStyle };
+    });
+    expect(ring.style).not.toBe('none');
+    expect(ring.width).toBeGreaterThanOrEqual(2);
+    await page.keyboard.press('ArrowLeft');
+    await expect(stack).toBeFocused();
+    await expect(stack).toHaveAttribute('aria-checked', 'true');
+    await expect(color).toHaveAttribute('aria-checked', 'false');
+    await page.keyboard.press('End');
+    await expect(color).toBeFocused();
+    await expect(color).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('Home');
+    await expect(stack).toBeFocused();
+    await expect(stack).toHaveAttribute('aria-checked', 'true');
+  });
+
+  test('keeps the first stack header and controls reachable on narrow phones', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo first stack reach');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    for (const [width, height] of [[375, 812], [393, 852]] as const) {
+      await page.setViewportSize({ width, height });
+      await attachStackPhoto(page);
+      await page.waitForTimeout(150);
+      const layout = await page.evaluate(() => {
+        const fields = document.querySelector('.photo-fields')!.getBoundingClientRect();
+        const footer = document.querySelector('.photo-actions-footer')!.getBoundingClientRect();
+        const first = document.querySelector('.chip-line')!.getBoundingClientRect();
+        const count = document.querySelector('[data-testid="photo-line-count-1"]')!.getBoundingClientRect();
+        return { fieldsTop: fields.top, footerTop: footer.top, firstTop: first.top, countBottom: count.bottom };
+      });
+      expect(layout.firstTop, `first stack top width=${width}`).toBeGreaterThanOrEqual(layout.fieldsTop - 0.5);
+      expect(layout.countBottom, `first stack count width=${width}`).toBeLessThanOrEqual(layout.footerTop);
+      await expect(page.getByTestId('photo-line-count-1')).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `document width=${width}`).toBe(true);
+      await page.getByRole('dialog').getByRole('button', { name: /^(Close sheet|Cancel)$/ }).click();
+      await openMoney(page, player.id, 'Cash out');
+      await page.getByTestId('photo-cashout-open').click();
+    }
   });
 
   test('rejects malformed chip counts, resets completeness when rows change, and saves the exact corrected total', async ({ page }) => {

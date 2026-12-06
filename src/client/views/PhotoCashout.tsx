@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import {
   bindingMessage,
   cashoutTotalText,
@@ -173,6 +173,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   const mountedRef = useRef(true);
   const photoRequestRef = useRef(0);
   const lineRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const modeRefs = useRef<Record<'stack' | 'color', HTMLButtonElement | null>>({ stack: null, color: null });
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [stage, setStage] = useState<StageSize>(() => initialStageSize(photo.photo ?? undefined));
   const key = draftKey(banker!.id, state!.session.id, 'photo_cash_out', playerId);
@@ -254,6 +255,24 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
     input?.focus({ preventScroll: true });
   }
 
+  function moveMode(event: KeyboardEvent<HTMLButtonElement>, mode: 'stack' | 'color') {
+    const order = ['stack', 'color'] as const;
+    const index = order.indexOf(mode);
+    const next = event.key === 'ArrowRight' || event.key === 'ArrowDown'
+      ? order[(index + 1) % order.length]
+      : event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+        ? order[(index + order.length - 1) % order.length]
+        : event.key === 'Home'
+          ? order[0]
+          : event.key === 'End'
+            ? order[order.length - 1]
+            : undefined;
+    if (!next) return;
+    event.preventDefault();
+    dispatch({ type: 'mode', mode: next });
+    modeRefs.current[next]?.focus();
+  }
+
   async function submit() {
     if (submitting.current || saving || !draft.ready) return;
     const problem = checkBinding(photo.binding, state!);
@@ -331,15 +350,15 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
       <form className="photo-form money-form" noValidate onSubmit={event => { event.preventDefault(); dispatch({ type: 'review' }); }}>
         <div className="photo-fields money-fields">
           <p className="money-player" data-testid="photo-player">{player.display_name}</p>
-          <div className="photo-stage" ref={stageRef} style={{ aspectRatio: `${photo.photo?.width ?? 1} / ${photo.photo?.height ?? 1}`, width: `min(100%, calc(min(32vh, 240px) * ${(photo.photo?.width ?? 1) / (photo.photo?.height ?? 1)}))` }}>
+          <div className="photo-stage" ref={stageRef} style={{ aspectRatio: `${photo.photo?.width ?? 1} / ${photo.photo?.height ?? 1}`, width: `min(100%, calc(var(--photo-stage-height) * ${(photo.photo?.width ?? 1) / (photo.photo?.height ?? 1)}))` }}>
             <img className="photo-frame" src={imageUrl} alt="Chip stacks with numbered detections" decoding="sync" />
             <StackOverlay stacks={photo.detections} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} stage={stage} plan={badgePlan} active={activeStackIds} onFocus={focusLine} />
           </div>
           {badgePlan.compact && photo.detections.length > 0 && <StackJumpBar stacks={photo.detections} active={activeStackIds} onFocus={focusLine} />}
           {photo.detections.length > 0 && <p className="hint photo-badge-hint">Tap a numbered badge to jump to that stack.</p>}
           <div className="photo-mode segmented" role="radiogroup" aria-label="Denomination assignment">
-            <button type="button" role="radio" aria-checked={photo.mode === 'stack'} aria-pressed={photo.mode === 'stack'} data-testid="photo-mode-stack" onClick={() => dispatch({ type: 'mode', mode: 'stack' })}>By stack</button>
-            <button type="button" role="radio" aria-checked={photo.mode === 'color'} aria-pressed={photo.mode === 'color'} data-testid="photo-mode-color" onClick={() => dispatch({ type: 'mode', mode: 'color' })}>By color</button>
+            <button type="button" role="radio" aria-checked={photo.mode === 'stack'} tabIndex={photo.mode === 'stack' ? 0 : -1} ref={element => { modeRefs.current.stack = element; }} data-testid="photo-mode-stack" onClick={() => dispatch({ type: 'mode', mode: 'stack' })} onKeyDown={event => moveMode(event, 'stack')}>By stack</button>
+            <button type="button" role="radio" aria-checked={photo.mode === 'color'} tabIndex={photo.mode === 'color' ? 0 : -1} ref={element => { modeRefs.current.color = element; }} data-testid="photo-mode-color" onClick={() => dispatch({ type: 'mode', mode: 'color' })} onKeyDown={event => moveMode(event, 'color')}>By color</button>
           </div>
           <p className="hint">{photo.mode === 'stack' ? 'Each stack keeps its own chip value.' : 'Changing one stack sets the same value for every stack of its color. Hand-added and unclear-color stacks keep their own value.'}</p>
           <ul className="chip-lines" aria-label="Detected chip stacks">
@@ -348,8 +367,9 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
           <button type="button" className="wide" data-testid="photo-add-missed" onClick={() => dispatch({ type: 'add' })}>Add missed stack</button>
           <label className="photo-completeness"><input type="checkbox" data-testid="photo-completeness" checked={photo.completenessConfirmed} onChange={event => dispatch({ type: 'completeness', confirmed: event.target.checked })} /><span><strong>Every stack is accounted for</strong><span className="hint">Check the photo for hidden or missed stacks. Detection alone cannot prove the stacks are complete.</span></span></label>
           <div className="photo-actions">
-            <label className="button-like">Retake or choose another photo{uploadInput}</label>
-            <button type="button" className="wide" data-testid="photo-manual-back" onClick={() => open({ kind: 'cash_out', player: playerId })}>Manual cash-out</button>
+            <label className="button-like">Retake photo{captureInput}</label>
+            <label className="button-like">Choose another photo{uploadInput}</label>
+            <button type="button" className="wide photo-manual" data-testid="photo-manual-back" onClick={() => open({ kind: 'cash_out', player: playerId })}>Manual cash-out</button>
           </div>
           {photo.lines.some(line => line.needsVerification) && <div className="uncertain-note warning" role="status" data-testid="photo-uncertain"><strong>Check the flagged stacks</strong><span>{photo.lines.filter(line => line.needsVerification).map(line => `${line.label}: ${[...new Set(line.flags)].map(flag => FLAG_LABELS[flag] ?? flag).join(', ') || (line.source === 'manual' ? 'added by hand' : 'needs a check')}`).join(' · ')}</span></div>}
           {error && <ErrorText text={error} />}
@@ -367,7 +387,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
     <div className="photo-form money-form">
       <div className="photo-fields money-fields photo-confirm" data-testid="photo-confirm-step">
         <p className="money-player" data-testid="photo-player">{player.display_name}</p>
-        <p className="hint">Confirm the exact chips returned to {player.display_name}. Nothing has been saved yet.</p>
+        <p className="hint">Review the chips counted for {player.display_name} and confirm the {confirmedTotalText} cash-out payout. Nothing has been saved yet.</p>
         <ul className="confirm-lines">
           {photo.lines.map(line => <li key={line.id}><span>{line.label} <em className="confirm-source" data-testid={`confirm-source-${line.id}`}>{lineProvenance(line)}{line.needsVerification && line.countConfirmed && line.denominationConfirmed ? ' · flagged stack checked' : ''}</em></span><span data-testid={`confirm-line-${line.id}`}>{line.count} × {money(line.denomination, currency)}</span><strong>= {money(String(lineTotal(line)), currency)}</strong></li>)}
         </ul>
