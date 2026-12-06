@@ -140,6 +140,7 @@ export default async function (context: RecipeContext) {
   await expect(page.getByTestId('photo-completeness')).not.toBeChecked();
   await expect(page.getByTestId('photo-review')).toBeDisabled();
   await page.getByTestId('photo-line-remove-4').click();
+  await expect(page.getByTestId('photo-line-count-3')).toBeFocused();
   await expect(page.getByTestId('photo-completeness')).not.toBeChecked();
   await page.getByTestId('photo-completeness').check();
   await expect(page.getByTestId('photo-review')).toBeEnabled();
@@ -152,6 +153,14 @@ export default async function (context: RecipeContext) {
   await expect(page.getByLabel('Retake photo of the chip stacks')).toHaveAttribute('data-testid', 'photo-input-camera');
   await expect(page.getByLabel('Choose another chip stack photo')).toHaveAttribute('data-testid', 'photo-input-upload');
   await step('photo-review-retake-actions');
+  await page.getByTestId('photo-review').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
+  await expect(page.getByTestId('photo-back')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('photo-review')).toBeFocused();
+  await expect(page.getByTestId('photo-confirm-step')).toHaveCount(0);
+  await step('photo-keyboard-phase-focus');
   await page.getByTestId('photo-review').click();
   await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
   await expect(page.getByTestId('photo-player')).toHaveText(alice.display_name);
@@ -169,6 +178,19 @@ export default async function (context: RecipeContext) {
   expect(aliceCashouts[0]!.amount_minor).toBe('19500');
   expect(bobCashouts).toHaveLength(0);
   await step('photo-confirmed-single-entry');
+
+  await openMoney(page, bob.id, 'Cash out');
+  await page.getByTestId('photo-cashout-open').click();
+  await page.getByTestId('photo-input-upload').setInputFiles(clearPhoto);
+  await expect(page.getByTestId('photo-line-3')).toBeVisible();
+  await page.getByTestId('photo-line-remove-3').click();
+  await expect(page.getByTestId('photo-line-count-2')).toBeFocused();
+  await page.getByTestId('photo-line-remove-2').click();
+  await expect(page.getByTestId('photo-line-count-1')).toBeFocused();
+  await expect(page.getByTestId('photo-total')).toContainText('Subtotal (0 of 1 stack)');
+  await expect(page.getByTestId('photo-total')).toContainText('—');
+  await page.getByRole('dialog').getByRole('button', { name: /^(Close sheet|Cancel)$/ }).click();
+  await step('photo-single-stack-subtotal');
 
   await money(page, bob.id, '80', { kind: 'Cash out', paid: true });
   const afterManual = await checkState();

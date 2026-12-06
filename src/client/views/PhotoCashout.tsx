@@ -198,6 +198,11 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   const photoRequestRef = useRef(0);
   const lineRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const modeRefs = useRef<Record<'stack' | 'color', HTMLButtonElement | null>>({ stack: null, color: null });
+  const reviewRef = useRef<HTMLButtonElement | null>(null);
+  const backRef = useRef<HTMLButtonElement | null>(null);
+  const addMissedRef = useRef<HTMLButtonElement | null>(null);
+  const pendingRowFocus = useRef<number | null>(null);
+  const lastPhase = useRef(photo.phase);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [stage, setStage] = useState<StageSize>(() => initialStageSize(photo.photo ?? undefined));
   const key = draftKey(banker!.id, state!.session.id, 'photo_cash_out', playerId);
@@ -209,6 +214,26 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
     mountedRef.current = true;
     return () => { mountedRef.current = false; photoRequestRef.current += 1; };
   }, []);
+
+  useEffect(() => {
+    const previous = lastPhase.current;
+    lastPhase.current = photo.phase;
+    if (photo.phase === 'confirm' && previous !== 'confirm') { backRef.current?.focus({ preventScroll: true }); return; }
+    if (photo.phase === 'review' && previous === 'confirm') {
+      const target = reviewRef.current && !reviewRef.current.disabled ? reviewRef.current : addMissedRef.current;
+      target?.focus({ preventScroll: true });
+    }
+  }, [photo.phase]);
+
+  useEffect(() => {
+    const removed = pendingRowFocus.current;
+    if (removed === null) return;
+    pendingRowFocus.current = null;
+    if (photo.phase !== 'review') return;
+    if (!photo.lines.length) { addMissedRef.current?.focus({ preventScroll: true }); return; }
+    const target = photo.lines[Math.min(removed, photo.lines.length - 1)]!;
+    lineRefs.current[target.id]?.focus({ preventScroll: true });
+  }, [photo.lines, photo.phase]);
 
   useLayoutEffect(() => {
     const element = stageRef.current;
@@ -391,9 +416,9 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
           </div>
           <p className="hint">{photo.mode === 'stack' ? 'Each stack keeps its own chip value.' : 'Changing one stack sets the same value for every stack of its color. Hand-added and unclear-color stacks keep their own value.'}</p>
           <ul className="chip-lines" aria-label="Detected chip stacks">
-            {photo.lines.map((line, index) => <LineRow key={line.id} line={line} index={index} currency={currency} colorMode={photo.mode === 'color'} rawCount={photo.detections.find(stack => stack.id === line.stackId)?.rawCount ?? line.count} quick={placeholders} onChangeDenomination={value => setText(line, value)} onQuick={value => applyQuick(line, value)} onCount={count => dispatch({ type: 'count', id: line.id, count })} onConfirmCount={() => dispatch({ type: 'confirmCount', id: line.id })} onRemove={() => dispatch({ type: 'remove', id: line.id })} onFocusRef={element => { if (element) lineRefs.current[line.id] = element; else delete lineRefs.current[line.id]; }} />)}
+            {photo.lines.map((line, index) => <LineRow key={line.id} line={line} index={index} currency={currency} colorMode={photo.mode === 'color'} rawCount={photo.detections.find(stack => stack.id === line.stackId)?.rawCount ?? line.count} quick={placeholders} onChangeDenomination={value => setText(line, value)} onQuick={value => applyQuick(line, value)} onCount={count => dispatch({ type: 'count', id: line.id, count })} onConfirmCount={() => dispatch({ type: 'confirmCount', id: line.id })} onRemove={() => { pendingRowFocus.current = index; dispatch({ type: 'remove', id: line.id }); }} onFocusRef={element => { if (element) lineRefs.current[line.id] = element; else delete lineRefs.current[line.id]; }} />)}
           </ul>
-          <button type="button" className="wide" data-testid="photo-add-missed" onClick={() => dispatch({ type: 'add' })}>Add missed stack</button>
+          <button type="button" className="wide" data-testid="photo-add-missed" ref={addMissedRef} onClick={() => dispatch({ type: 'add' })}>Add missed stack</button>
           <label className="photo-completeness"><input type="checkbox" data-testid="photo-completeness" checked={photo.completenessConfirmed} onChange={event => dispatch({ type: 'completeness', confirmed: event.target.checked })} /><span><strong>Every stack is accounted for</strong><span className="hint">Check the photo for hidden or missed stacks. Detection alone cannot prove the stacks are complete.</span></span></label>
           <div className="photo-actions">
             <label className="button-like" aria-disabled={!draft.ready || saving || undefined}>Retake photo{captureInput}</label>
@@ -404,9 +429,9 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
           {error && <ErrorText text={error} />}
         </div>
         <footer className="photo-actions-footer money-actions">
-          <p className="photo-running-total" data-testid="photo-total">{photo.lines.length === 0 ? 'No stacks' : allLinesComplete ? readyToReview ? 'Confirmed total' : 'Unconfirmed total' : `Subtotal (${completeCount} of ${photo.lines.length} stacks)`} <strong>{photo.lines.length === 0 || (!allLinesComplete && completeCount === 0) ? '—' : totalText}</strong></p>
+          <p className="photo-running-total" data-testid="photo-total">{photo.lines.length === 0 ? 'No stacks' : allLinesComplete ? readyToReview ? 'Confirmed total' : 'Unconfirmed total' : `Subtotal (${completeCount} of ${photo.lines.length} ${photo.lines.length === 1 ? 'stack' : 'stacks'})`} <strong>{photo.lines.length === 0 || (!allLinesComplete && completeCount === 0) ? '—' : totalText}</strong></p>
           {blocker && <p className="photo-blocker warning" role="status" data-testid={blocker.testId}>{blocker.text}</p>}
-          <button className="primary wide" data-testid="photo-review" disabled={!readyToReview}>Review cash-out</button>
+          <button className="primary wide" data-testid="photo-review" ref={reviewRef} disabled={!readyToReview}>Review cash-out</button>
         </footer>
       </form>
     </Sheet>;
@@ -428,7 +453,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
         {error && <ErrorText text={error} />}
       </div>
       <footer className="photo-confirm-actions money-actions">
-        <button type="button" className="wide" data-testid="photo-back" disabled={saving} onClick={() => dispatch({ type: 'back' })}>Back to stacks</button>
+        <button type="button" className="wide" data-testid="photo-back" ref={backRef} disabled={saving} onClick={() => dispatch({ type: 'back' })}>Back to stacks</button>
         <button type="button" className="primary wide" data-testid="photo-confirm" disabled={saving || !draft.ready || unverifiedCount > 0 || countIssues > 0 || invalidCount > 0 || !photo.completenessConfirmed} onClick={() => { void submit(); }}>{saving ? 'Confirming…' : 'Confirm cash-out'}</button>
       </footer>
     </div>

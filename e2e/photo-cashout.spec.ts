@@ -609,6 +609,51 @@ test.describe('Photo cash out', () => {
     await expect(stack).toHaveAttribute('aria-checked', 'true');
   });
 
+  test('keeps keyboard focus inside the sheet through phase changes and row removal', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo focus flow');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await page.getByTestId('photo-line-count-1').focus();
+    const reached: string[] = [];
+    for (let index = 0; index < 4; index++) {
+      await page.keyboard.press('Tab');
+      reached.push(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? document.activeElement?.getAttribute('aria-label') ?? ''));
+    }
+    expect(reached).toContain('photo-line-denomination-1');
+    expect(await page.evaluate(() => Boolean(document.activeElement?.closest('.sheet')))).toBe(true);
+    await verifyEveryStack(page);
+    await expect(page.getByTestId('photo-review')).toBeEnabled();
+    for (const [width, height] of [[320, 568], [568, 320]] as const) {
+      await page.setViewportSize({ width, height });
+      const before = await page.evaluate(() => window.scrollY);
+      await page.getByTestId('photo-review').focus();
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
+      await expect(page.getByTestId('photo-back')).toBeFocused();
+      expect(await page.evaluate(() => window.scrollY), `confirm scroll width=${width}`).toBe(before);
+      expect(await page.evaluate(() => Boolean(document.activeElement?.closest('.sheet')))).toBe(true);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('photo-review')).toBeFocused();
+      expect(await page.evaluate(() => window.scrollY), `review scroll width=${width}`).toBe(before);
+      expect(await page.evaluate(() => Boolean(document.activeElement?.closest('.sheet')))).toBe(true);
+    }
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.getByTestId('photo-line-remove-2').click();
+    await expect(page.locator('.chip-line')).toHaveCount(1);
+    await expect(page.getByTestId('photo-line-count-1')).toBeFocused();
+    await page.getByTestId('photo-line-denomination-1').fill('');
+    await expect(page.getByTestId('photo-total')).toContainText('Subtotal (0 of 1 stack)');
+    await expect(page.getByTestId('photo-total')).toContainText('—');
+    await page.getByTestId('photo-line-remove-1').focus();
+    const scrollBeforeRemoval = await page.evaluate(() => window.scrollY);
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.chip-line')).toHaveCount(0);
+    await expect(page.getByTestId('photo-add-missed')).toBeFocused();
+    await expect(page.getByTestId('photo-total')).toContainText('No stacks');
+    expect(await page.evaluate(() => window.scrollY)).toBe(scrollBeforeRemoval);
+  });
+
   test('keeps the first stack header and controls reachable on narrow phones', async ({ page }) => {
     const { player } = await startTable(page, 'Photo first stack reach');
     await openMoney(page, player.id, 'Cash out');
@@ -651,7 +696,7 @@ test.describe('Photo cash out', () => {
       await expect(page.getByTestId('photo-line-count-error-1')).toBeVisible();
       await expect(page.getByTestId('photo-line-total-1')).toHaveText('—');
       await expect(page.getByTestId('photo-line-total-1')).toHaveAttribute('aria-label', 'Stack 1 total incomplete');
-      await expect(page.getByTestId('photo-total')).toContainText('Subtotal (0 of 1 stacks)');
+      await expect(page.getByTestId('photo-total')).toContainText('Subtotal (0 of 1 stack)');
       await expect(page.getByTestId('photo-total')).toContainText('—');
       await expect(page.getByTestId('photo-total')).not.toContainText('$0.00');
       await expect(page.getByTestId('photo-count-error')).toBeVisible();

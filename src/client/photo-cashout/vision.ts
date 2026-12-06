@@ -773,7 +773,8 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     const pitch = weak ? Math.max(4, Math.round(stackWidth * 0.09)) : estimate.pitch;
     const strength = weak ? 0 : estimate.strength;
     const minPeakDistance = Math.max(2, Math.round(pitch * 0.5));
-    let peakRows = peaksOf(signal, top, bottom, minPeakDistance, Math.max(0.05, 0.12));
+    const rawPeaks = peaksOf(signal, top, bottom, minPeakDistance, Math.max(0.05, 0.12));
+    let peakRows = rawPeaks;
     const edgeTolerance = Math.max(1, pitch * 0.15);
     peakRows = peakRows.filter(y => y >= top + pitch * 0.45 && (y <= bottom - minPeakDistance || y >= bottom - edgeTolerance));
     if (run.family === 'white') {
@@ -790,12 +791,6 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
       const seamRows = peaksOf(smoothProfile(seamProfile, 1), top, bottom, minPeakDistance, 0.05);
       if (seamRows.length >= 2) peakRows = seamRows;
     }
-    const fromPitch = Math.max(1, Math.round(stackHeight / pitch));
-    const fromPeaks = peakRows.length;
-    const repeatedSeams = fromPeaks >= 2;
-    const count = Math.max(1, Math.min(999, weak ? fromPitch : run.family === 'black' ? Math.max(fromPitch, fromPeaks + (repeatedSeams ? 1 : 0)) : repeatedSeams ? fromPeaks : fromPitch));
-    const disagreement = repeatedSeams ? Math.abs(fromPeaks - fromPitch) : Math.abs(fromPitch - Math.max(1, fromPeaks));
-
     const votes = familyVotes(mask, workWidth, innerLeft, innerRight, top, bottom);
     const signature = colorSignature(pixels, mask, workWidth, innerLeft, innerRight, top, bottom);
     const signatureFamily = familyOfSignature(signature);
@@ -806,28 +801,41 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     const strongFamilies = votes.sorted.filter(([family, count]) => CHROMA.includes(family) && votes.total > 0 && count / votes.total >= 0.22);
     const mixed = family === 'mixed' || strongFamilies.length >= 2;
     const colors = { family: mixed ? 'mixed' as Family : family, share: votes.total ? (votes.sorted[0]?.[1] ?? 0) / votes.total : 0 };
+    const boundaryDepth = Math.max(2, Math.round(workHeight * 0.008));
+    const bodyLum = median(Array.from(lumProfile.slice(top, bottom + 1)).filter(value => value > 0));
+    const gapBelow = interruptedBeyond(pixels, workWidth, workHeight, innerLeft, innerRight, bottom, 1, signature.rgb, pitch);
+    const gapAbove = interruptedBeyond(pixels, workWidth, workHeight, innerLeft, innerRight, top, -1, signature.rgb, pitch);
+    const returnsBelow = bottom < workHeight - 2 && bandReturnsToBackground(pixels, workWidth, workHeight, innerLeft, innerRight, bottom, pitch);
+    const layerPeaks = peaksOf(signal, top, bottom, Math.max(2, Math.round(pitch * 0.5)), 0.12);
+    const lastLayerPeak = layerPeaks[layerPeaks.length - 1];
+    const boundaryPhase = CHROMA.includes(run.family) && lastLayerPeak !== undefined ? ((bottom - lastLayerPeak) / pitch) % 1 : null;
+    const adjacency = adjacentOffset(pixels, mask, workWidth, workHeight, run.x0, run.x1, run.family, top, bottom, weak ? Math.max(6, stackWidth * 0.09) : pitch, signature.rgb, claimed);
+    const occludedBoundary = Boolean((gapBelow && !gapBelow.bright) || (gapAbove && !gapAbove.bright) || returnsBelow || adjacency || run.occluded || (boundaryPhase !== null && boundaryPhase < 0.3 && bottom - top > pitch * 2 && bottom < workHeight - 2));
+    const fromPitch = Math.max(1, Math.round(stackHeight / pitch));
+    const detectedPeaks = peakRows.length;
+    const droppedPeaks = rawPeaks.filter(y => !peakRows.includes(y));
+    const droppedPeak = droppedPeaks[0];
+    const peakCeiling = Math.max(...peakRows.map(y => signal[y]!));
+    const boundaryRecovery = run.family !== 'white' && !occludedBoundary && detectedPeaks >= 2 && droppedPeaks.length === 1 && droppedPeak !== undefined && fromPitch === detectedPeaks + 1 && droppedPeak > bottom - pitch * 0.75 && droppedPeak < bottom - edgeTolerance && signal[droppedPeak]! >= peakCeiling * 0.9;
+    const fromPeaks = detectedPeaks + (boundaryRecovery ? 1 : 0);
+    const repeatedSeams = fromPeaks >= 2;
+    const count = Math.max(1, Math.min(999, weak ? fromPitch : run.family === 'black' ? Math.max(fromPitch, fromPeaks + (repeatedSeams ? 1 : 0)) : repeatedSeams ? fromPeaks : fromPitch));
+    const disagreement = repeatedSeams ? Math.abs(fromPeaks - fromPitch) : Math.abs(fromPitch - Math.max(1, fromPeaks));
+
     const flags: StackFlag[] = [];
     if (mixed) flags.push('mixed_colors');
     if (darkStripes) flags.push('dark_stripes');
     if (sparseFill) flags.push('sparse_fill');
     if (strength < 0.22 || maxLum - minLum < 24) flags.push('low_contrast');
     if (!repeatedSeams) flags.push('no_layers');
-    if (disagreement > 2) flags.push('pitch_mismatch');
+    if (disagreement > 2 || (repeatedSeams && disagreement === 1)) flags.push('pitch_mismatch');
     if (nearEdge || top <= 1 || bottom >= workHeight - 2) flags.push('edge_cut');
-    const boundaryDepth = Math.max(2, Math.round(workHeight * 0.008));
-    const bodyLum = median(Array.from(lumProfile.slice(top, bottom + 1)).filter(value => value > 0));
     if (top > boundaryDepth && brightBoundary(pixels, workWidth, workHeight, innerLeft, innerRight, top, -1, boundaryDepth, bodyLum, clues.bgLum)) flags.push('reflection');
     if (bottom + boundaryDepth < workHeight && brightBoundary(pixels, workWidth, workHeight, innerLeft, innerRight, bottom, 1, boundaryDepth, bodyLum, clues.bgLum)) flags.push('reflection');
-    const gapBelow = interruptedBeyond(pixels, workWidth, workHeight, innerLeft, innerRight, bottom, 1, signature.rgb, pitch);
     if (gapBelow) flags.push(gapBelow.bright ? 'reflection' : 'occluded');
-    const gapAbove = interruptedBeyond(pixels, workWidth, workHeight, innerLeft, innerRight, top, -1, signature.rgb, pitch);
     if (gapAbove) flags.push(gapAbove.bright ? 'reflection' : 'occluded');
-    if (bottom < workHeight - 2 && bandReturnsToBackground(pixels, workWidth, workHeight, innerLeft, innerRight, bottom, pitch)) flags.push('occluded');
-    const layerPeaks = peaksOf(signal, top, bottom, Math.max(2, Math.round(pitch * 0.5)), 0.12);
-    const lastLayerPeak = layerPeaks[layerPeaks.length - 1];
-    const boundaryPhase = CHROMA.includes(run.family) && lastLayerPeak !== undefined ? ((bottom - lastLayerPeak) / pitch) % 1 : null;
+    if (returnsBelow) flags.push('occluded');
     if (boundaryPhase !== null && boundaryPhase < 0.3 && bottom - top > pitch * 2 && bottom < workHeight - 2) flags.push('occluded');
-    const adjacency = adjacentOffset(pixels, mask, workWidth, workHeight, run.x0, run.x1, run.family, top, bottom, weak ? Math.max(6, stackWidth * 0.09) : pitch, signature.rgb, claimed);
     if (adjacency) flags.push('occluded');
     if (run.occluded) flags.push('occluded');
 
@@ -867,7 +875,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (aspect < 0.8 && strength < 0.32) flags.push('top_down');
 
     let confidence: StackConfidence = 'high';
-    if (mixed || flags.includes('low_contrast') || disagreement > 2 || (disagreement > 1 && fromPeaks < 3) || flags.includes('tilted')) confidence = 'medium';
+    if (mixed || flags.includes('low_contrast') || disagreement > 2 || (disagreement > 1 && fromPeaks < 3) || (repeatedSeams && disagreement === 1) || flags.includes('tilted')) confidence = 'medium';
     if (mixed && (disagreement > 2 || flags.includes('low_contrast') || flags.includes('tilted'))) confidence = 'low';
     if (flags.includes('top_down') || (flags.includes('reflection') && mixed)) confidence = 'low';
     if (flags.includes('reflection') || flags.includes('edge_cut') || flags.includes('unseparated') || sparseFill) confidence = confidence === 'high' ? 'medium' : confidence;
@@ -876,6 +884,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (strength < 0.16) confidence = 'low';
     if (flags.includes('occluded') || flags.includes('reflection')) confidence = 'low';
     if (run.forceLow) { confidence = 'low'; flags.push('top_down', 'mixed_colors', 'occluded'); }
+    if (scaled.scale < 0.7 && confidence === 'high' && ((pitch < 10 && count >= 5) || (pitch > 10 && disagreement > 0))) confidence = 'medium';
 
     const edgeFragment = run.forceLow && flags.includes('edge_cut') && stackWidth < workWidth * 0.1;
     if (edgeFragment) continue;

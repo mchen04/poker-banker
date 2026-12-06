@@ -135,6 +135,41 @@ function syntheticStack(color: 'red' | 'white', chips: number, width = 260, chip
   return { rgba, width, height, chips, top, chipHeight };
 }
 
+function syntheticDownscaledStack(chips: number, width: number, height: number, chipHeight: number) {
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < width * height; i++) { rgba[i * 4] = 24; rgba[i * 4 + 1] = 32; rgba[i * 4 + 2] = 28; rgba[i * 4 + 3] = 255; }
+  const bodyWidth = 164;
+  const left = Math.round(width * 0.2), right = left + bodyWidth, top = Math.round(height * 0.25);
+  for (let chip = 0; chip < chips; chip++) {
+    const y0 = top + chip * chipHeight;
+    for (let y = y0; y < Math.min(height, y0 + chipHeight - 2); y++) {
+      for (let x = left; x <= right && x < width; x++) {
+        const offset = (y * width + x) * 4;
+        const edge = x < left + 3 || x > right - 3;
+        rgba[offset] = edge ? 196 * 0.7 : 196;
+        rgba[offset + 1] = edge ? 46 * 0.7 : 46;
+        rgba[offset + 2] = edge ? 58 * 0.7 : 58;
+      }
+    }
+    const dotY = y0 + Math.round(chipHeight / 2);
+    for (let x = left + 8; x <= right - 8; x += 14) {
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = 0; dx <= 2; dx++) {
+          const offset = ((dotY + dy) * width + x + dx) * 4;
+          if (offset < 0 || offset + 2 >= rgba.length) continue;
+          rgba[offset] = 246; rgba[offset + 1] = 244; rgba[offset + 2] = 236;
+        }
+      }
+    }
+    for (let x = left; x <= right && x < width; x++) {
+      const offset = ((y0 + chipHeight - 2) * width + x) * 4;
+      if (offset < 0 || offset + 2 >= rgba.length) continue;
+      rgba[offset] = 70; rgba[offset + 1] = 20; rgba[offset + 2] = 26;
+    }
+  }
+  return { rgba, width, height, chips };
+}
+
 function syntheticDarkStack(chips: number, width = 260, chipHeight = 12) {
   const height = 60 + chips * chipHeight + 30;
   const rgba = new Uint8ClampedArray(width * height * 4);
@@ -332,6 +367,33 @@ describe('vision on synthetic stacks', () => {
       expect(stacks, `chips=${chips}`).toHaveLength(1);
       expect(stacks[0]!.rawCount, `chips=${chips}`).toBe(chips);
       expect(stacks[0]!.confidence, `chips=${chips}`).toBe('high');
+    }
+  });
+
+  it('recovers exact counts and honest confidence for a clean stack after downscaling', () => {
+    const cases: [number, number, number, number][] = [
+      [1024, 768, 12, 12], [1024, 768, 32, 12], [1024, 768, 10, 12], [1024, 768, 14, 12],
+      [960, 720, 12, 12], [960, 720, 32, 12], [1200, 768, 12, 12], [1024, 768, 20, 12],
+      [1024, 768, 12, 8], [1024, 768, 12, 20],
+    ];
+    for (const [width, height, chipHeight, chips] of cases) {
+      const image = syntheticDownscaledStack(chips, width, height, chipHeight);
+      const stacks = analyzeChipPixels(image.rgba, width, height);
+      const label = `${width}x${height} pitch=${chipHeight} chips=${chips}`;
+      expect(stacks, label).toHaveLength(1);
+      expect(stacks[0]!.rawCount, label).toBe(chips);
+      expect(stacks[0]!.confidence, label).toBe('high');
+      expect(stacks[0]!.flags, label).toEqual([]);
+    }
+  });
+
+  it('never reports a wrong heavily downscaled count as unqualified high confidence', () => {
+    for (const [width, height, chipHeight, chips] of [[1600, 768, 12, 10], [1600, 768, 24, 10], [1600, 720, 14, 12]] as const) {
+      const image = syntheticDownscaledStack(chips, width, height, chipHeight);
+      const stacks = analyzeChipPixels(image.rgba, width, height);
+      if (!stacks.length) continue;
+      const stack = stacks[0]!;
+      if (stack.confidence === 'high' && !stack.flags.length) expect(stack.rawCount, `${width}x${height} pitch=${chipHeight}`).toBe(chips);
     }
   });
 
