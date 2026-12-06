@@ -210,7 +210,7 @@ test.describe('Photo cash out', () => {
     await openMoney(page, player.id, 'Cash out');
     await page.getByTestId('photo-cashout-open').click();
     await attachStackPhoto(page);
-    await expect(page.getByTestId('photo-line-count-1')).toBeFocused();
+    await expect(page.getByTestId('stack-badge-1')).toBeFocused();
     await expect(page.getByTestId('stack-badge-1')).toBeVisible();
     await page.getByTestId('stack-badge-1').click();
     await expect(page.getByTestId('photo-line-count-1')).toBeFocused();
@@ -517,7 +517,7 @@ test.describe('Photo cash out', () => {
     await expect(page.getByTestId('photo-add-by-hand')).toBeVisible();
     await expect(page.locator('.photo-preview')).toBeVisible();
     await page.getByTestId('photo-add-by-hand').click();
-    await expect(page.getByTestId('photo-line-count-1')).toBeFocused();
+    await expect(page.getByTestId('photo-mode-stack')).toBeFocused();
     await expect(page.locator('.photo-frame')).toBeVisible();
     await expect(page.getByTestId('photo-line-1')).toContainText('Missed stack 1');
     await expect(page.getByTestId('photo-line-count-1')).toHaveValue('1');
@@ -706,6 +706,9 @@ test.describe('Photo cash out', () => {
     if (!(await second.getByTestId('photo-confirm').count()) && !(await second.getByTestId('photo-draft-conflict').count())) await second.getByTestId('photo-review').click();
     if (await second.getByTestId('photo-confirm').count()) await second.getByTestId('photo-confirm').click();
     await expect(second.getByTestId('photo-draft-conflict')).toBeVisible();
+    await expect(second.getByTestId('photo-draft-conflict')).toBeInViewport();
+    expect(await second.getByTestId('photo-draft-conflict').evaluate(element => Boolean(element.closest('footer')))).toBe(true);
+    await expect(second.getByRole('button', { name: 'Continue with this draft' })).toBeInViewport();
     await expect(second.getByRole('dialog')).toHaveCount(1);
     const cashOuts = (await current(page)).entries.filter(entry => entry.kind === 'cash_out');
     expect(cashOuts).toHaveLength(1);
@@ -736,6 +739,9 @@ test.describe('Photo cash out', () => {
     await second.getByTestId('photo-review').click();
     await expect(second.getByTestId('photo-confirm')).toBeVisible();
     await expect(second.getByTestId('photo-draft-conflict')).toBeVisible();
+    await expect(second.getByTestId('photo-draft-conflict')).toBeInViewport();
+    expect(await second.getByTestId('photo-draft-conflict').evaluate(element => Boolean(element.closest('footer')))).toBe(true);
+    await expect(second.getByRole('button', { name: 'Continue with this draft' })).toBeInViewport();
     await expect(second.getByTestId('photo-confirm')).toBeDisabled();
     await second.getByRole('button', { name: 'Continue with this draft' }).click();
     await expect(second.getByTestId('photo-draft-conflict')).toHaveCount(0);
@@ -746,6 +752,118 @@ test.describe('Photo cash out', () => {
     await second.close();
   });
 
+  test('keeps the photo visible and focuses the first badge when review opens', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo review focus');
+    await openMoney(page, player.id, 'Cash out');
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await expect(page.getByTestId('stack-badge-1')).toBeFocused();
+    for (const [width, height] of [[320, 568], [393, 852]] as const) {
+      await page.setViewportSize({ width, height });
+      const view = await page.evaluate(() => {
+        const fields = document.querySelector('.photo-fields') as HTMLElement;
+        const stage = document.querySelector('.photo-stage') as HTMLElement;
+        const hint = document.querySelector('.photo-badge-hint') as HTMLElement;
+        const bounds = fields.getBoundingClientRect();
+        const stageBounds = stage.getBoundingClientRect();
+        const hintBounds = hint.getBoundingClientRect();
+        return { scrollTop: fields.scrollTop, stageTop: stageBounds.top - bounds.top, stageBottom: stageBounds.bottom - bounds.bottom, hintBottom: hintBounds.bottom - bounds.bottom, height: bounds.height };
+      });
+      expect(view.scrollTop, `scrollTop ${width}`).toBe(0);
+      expect(view.stageTop, `stage top ${width}`).toBeGreaterThanOrEqual(-1);
+      expect(view.stageBottom, `stage bottom ${width}`).toBeLessThanOrEqual(view.height + 1);
+      expect(view.hintBottom, `hint bottom ${width}`).toBeLessThanOrEqual(view.height + 1);
+      const hit = await page.getByTestId('stack-badge-1').evaluate(element => {
+        const rect = element.getBoundingClientRect();
+        return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) === element;
+      });
+      expect(hit, `badge hit ${width}`).toBe(true);
+    }
+    await page.getByTestId('stack-badge-1').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('photo-line-count-1')).toBeFocused();
+    for (let index = 0; index < 3; index++) {
+      await page.keyboard.press('Tab');
+      expect(await page.evaluate(() => Boolean(document.activeElement?.closest('.sheet')))).toBe(true);
+    }
+  });
+
+  test('keeps the paid-to-player choice visible above the pinned confirm footer', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo confirm payment');
+    await openMoney(page, player.id, 'Cash out');
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await verifyEveryStack(page);
+    await page.getByTestId('photo-review').click();
+    await expect(page.getByTestId('photo-confirm')).toBeVisible();
+    await expect(page.getByTestId('photo-confirm-step')).toContainText('Paid to player');
+    await expect(page.locator('.payment-choice').getByRole('button', { name: 'Unpaid', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    for (const [width, height] of [[320, 568], [393, 659], [667, 375]] as const) {
+      await page.setViewportSize({ width, height });
+      const layout = await page.evaluate(() => ({
+        footerTop: document.querySelector('.photo-confirm-actions')!.getBoundingClientRect().top,
+        paymentBottom: document.querySelector('.payment-choice')!.getBoundingClientRect().bottom,
+        scrollTop: (document.querySelector('.photo-confirm') as HTMLElement).scrollTop,
+      }));
+      expect(layout.scrollTop, `confirm scrollTop ${width}x${height}`).toBe(0);
+      expect(layout.paymentBottom, `payment bottom ${width}x${height}`).toBeLessThanOrEqual(layout.footerTop + 1);
+      for (const name of ['Unpaid', 'Cash', 'Venmo', 'Zelle']) {
+        const button = page.locator('.payment-choice').getByRole('button', { name, exact: true });
+        await expect(button, `${name} ${width}x${height}`).toBeVisible();
+        const hit = await button.evaluate(element => {
+          const rect = element.getBoundingClientRect();
+          return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) === element;
+        });
+        expect(hit, `${name} hit ${width}x${height}`).toBe(true);
+      }
+    }
+  });
+
+  test('places count errors under the stepper, marks out-of-range totals and keeps canonical sizing', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo row error layout');
+    await openMoney(page, player.id, 'Cash out');
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await page.getByTestId('photo-line-count-1').fill('1.5');
+    await expect(page.getByTestId('photo-line-count-1')).toHaveAttribute('aria-describedby', 'photo-line-count-error-1');
+    const gap = await page.evaluate(() => {
+      const stepper = document.querySelector('.count-stepper')!.getBoundingClientRect();
+      const error = document.querySelector('[data-testid="photo-line-count-error-1"]')!.getBoundingClientRect();
+      return error.top - stepper.bottom;
+    });
+    expect(gap).toBeGreaterThanOrEqual(0);
+    expect(gap).toBeLessThanOrEqual(12);
+    const countError = await page.getByTestId('photo-line-count-error-1').textContent();
+    await expect(page.getByTestId('photo-count-error')).toHaveText(`Stack 1: ${countError}`);
+    const sizes = await page.evaluate(() => ({
+      like: getComputedStyle(document.querySelector('.photo-actions .button-like')!).fontSize,
+      wide: getComputedStyle(document.querySelector('[data-testid="photo-add-missed"]')!).fontSize,
+    }));
+    expect(sizes.like).toBe(sizes.wide);
+    await page.getByTestId('photo-line-count-1').fill('4');
+    await page.getByTestId('photo-line-denomination-1').fill('92233720368547758.07');
+    await expect(page.getByTestId('photo-line-total-1')).toHaveText('Too large');
+    await expect(page.getByTestId('photo-line-total-1')).toHaveAttribute('aria-label', 'Stack 1 total too large');
+    expect(await page.getByTestId('photo-line-total-1').evaluate(element => element.getClientRects().length)).toBe(1);
+    await expect(page.getByTestId('photo-total')).toContainText('Total too large');
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+    await page.getByTestId('photo-line-denomination-1').fill('5');
+    await page.getByTestId('photo-line-confirm-count-2').click();
+    await page.getByTestId('photo-line-denomination-2').fill('5');
+    await page.getByTestId('photo-completeness').check();
+    await expect(page.getByTestId('photo-review')).toBeEnabled();
+    await page.getByTestId('photo-review').click();
+    const noteSizes = await page.evaluate(() => ({
+      note: document.querySelector('[data-testid="photo-note"]')!.getBoundingClientRect().height,
+      time: document.querySelector('[data-testid="photo-time"]')!.getBoundingClientRect().height,
+    }));
+    expect(noteSizes.note).toBeGreaterThanOrEqual(48);
+    expect(noteSizes.time).toBeGreaterThanOrEqual(48);
+  });
+
   test('keeps the first stack header and controls reachable on narrow phones', async ({ page }) => {
     const { player } = await startTable(page, 'Photo first stack reach');
     await openMoney(page, player.id, 'Cash out');
@@ -754,15 +872,19 @@ test.describe('Photo cash out', () => {
       await page.setViewportSize({ width, height });
       await attachStackPhoto(page);
       await page.waitForTimeout(150);
+      await page.evaluate(() => { document.querySelector('.chip-line')!.scrollIntoView({ block: 'center' }); });
       const layout = await page.evaluate(() => {
         const fields = document.querySelector('.photo-fields')!.getBoundingClientRect();
         const footer = document.querySelector('.photo-actions-footer')!.getBoundingClientRect();
         const first = document.querySelector('.chip-line')!.getBoundingClientRect();
         const count = document.querySelector('[data-testid="photo-line-count-1"]')!.getBoundingClientRect();
-        return { fieldsTop: fields.top, footerTop: footer.top, firstTop: first.top, countBottom: count.bottom };
+        const head = document.querySelector('.chip-line-head')!.getBoundingClientRect();
+        return { fieldsTop: fields.top, footerTop: footer.top, firstTop: first.top, countBottom: count.bottom, headTop: head.top, headBottom: head.bottom };
       });
       expect(layout.firstTop, `first stack top width=${width}`).toBeGreaterThanOrEqual(layout.fieldsTop - 0.5);
-      expect(layout.countBottom, `first stack count width=${width}`).toBeLessThanOrEqual(layout.footerTop);
+      expect(layout.headTop, `first stack header top width=${width}`).toBeGreaterThanOrEqual(layout.fieldsTop - 0.5);
+      expect(layout.headBottom, `first stack header bottom width=${width}`).toBeLessThanOrEqual(layout.footerTop + 0.5);
+      expect(layout.countBottom, `first stack count width=${width}`).toBeLessThanOrEqual(layout.footerTop + 0.5);
       await expect(page.getByTestId('photo-line-count-1')).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `document width=${width}`).toBe(true);
       await page.getByRole('dialog').getByRole('button', { name: /^(Close sheet|Cancel)$/ }).click();
@@ -792,7 +914,8 @@ test.describe('Photo cash out', () => {
       await expect(page.getByTestId('photo-total')).toContainText('—');
       await expect(page.getByTestId('photo-total')).not.toContainText('$0.00');
       await expect(page.getByTestId('photo-count-error')).toBeVisible();
-      await expect(page.getByTestId('photo-count-error')).toHaveText('Fix the chip count on 1 stack (1–999).');
+      const countError = await page.getByTestId('photo-line-count-error-1').textContent();
+      await expect(page.getByTestId('photo-count-error')).toHaveText(`Stack 1: ${countError}`);
       await expect(page.getByTestId('photo-review')).toBeDisabled();
     }
 
@@ -942,7 +1065,7 @@ test.describe('Photo cash out', () => {
     await expect(page.getByTestId('photo-unverified-count')).toHaveCount(0);
     await expect(page.getByTestId('photo-completeness-hint')).toHaveText('Check “Every stack is accounted for”.');
     await page.getByTestId('photo-line-count-1').fill('1.5');
-    await expect(page.getByTestId('photo-count-error')).toHaveText('Fix the chip count on 1 stack (1–999).');
+    await expect(page.getByTestId('photo-count-error')).toHaveText('Stack 1: Enter a whole number of chips from 1 to 999.');
     for (const width of [320, 393]) {
       await page.setViewportSize({ width, height: 568 });
       const fits = await page.getByTestId('photo-count-error').evaluate(element => element.scrollWidth <= element.clientWidth);

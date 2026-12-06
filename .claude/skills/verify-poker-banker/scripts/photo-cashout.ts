@@ -43,6 +43,18 @@ export default async function (context: RecipeContext) {
   await page.getByTestId('photo-input-upload').setInputFiles(clearPhoto);
   await expect(page.getByTestId('stack-badge-1')).toBeVisible();
   await expect(page.getByTestId('photo-line-1')).toBeVisible();
+  await expect(page.getByTestId('stack-badge-1')).toBeFocused();
+  const reviewView = await page.evaluate(() => {
+    const fields = document.querySelector('.photo-fields') as HTMLElement;
+    const stage = document.querySelector('.photo-stage') as HTMLElement;
+    const hint = document.querySelector('.photo-badge-hint') as HTMLElement;
+    const bounds = fields.getBoundingClientRect();
+    return { scrollTop: fields.scrollTop, stageBottom: stage.getBoundingClientRect().bottom - bounds.bottom, hintBottom: hint.getBoundingClientRect().bottom - bounds.bottom, height: bounds.height };
+  });
+  expect(reviewView.scrollTop).toBe(0);
+  expect(reviewView.stageBottom).toBeLessThanOrEqual(reviewView.height + 1);
+  expect(reviewView.hintBottom).toBeLessThanOrEqual(reviewView.height + 1);
+  await page.getByTestId('stack-badge-1').press('Enter');
   await expect(page.getByTestId('photo-line-count-1')).toBeFocused();
   await step('photo-annotated-clear');
 
@@ -125,6 +137,15 @@ export default async function (context: RecipeContext) {
   await expect(page.getByTestId('photo-total')).toContainText('$195.00');
   await page.getByTestId('photo-line-count-1').fill('1.5');
   await expect(page.getByTestId('photo-line-count-error-1')).toBeVisible();
+  await expect(page.getByTestId('photo-line-count-1')).toHaveAttribute('aria-describedby', 'photo-line-count-error-1');
+  const errorGap = await page.evaluate(() => {
+    const stepper = document.querySelector('.count-stepper')!.getBoundingClientRect();
+    const error = document.querySelector('[data-testid="photo-line-count-error-1"]')!.getBoundingClientRect();
+    return error.top - stepper.bottom;
+  });
+  expect(errorGap).toBeGreaterThanOrEqual(0);
+  expect(errorGap).toBeLessThanOrEqual(12);
+  await expect(page.getByTestId('photo-count-error')).toContainText('whole number');
   await expect(page.getByTestId('photo-line-count-1')).toHaveAttribute('aria-invalid', 'true');
   await expect(page.getByTestId('photo-review')).toBeDisabled();
   await page.getByTestId('photo-line-count-1').fill('4');
@@ -174,6 +195,16 @@ export default async function (context: RecipeContext) {
   const confirmHint = page.getByTestId('photo-confirm-step').locator('.hint').first();
   await expect(confirmHint).toContainText(`Review the chips counted for ${alice.display_name} and confirm the $195.00 cash-out payout.`);
   await expect(confirmHint).not.toContainText('chips returned to');
+  await expect(page.getByTestId('photo-confirm-step')).toContainText('Paid to player');
+  await expect(page.locator('.payment-choice').getByRole('button', { name: 'Unpaid', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  for (const name of ['Unpaid', 'Cash', 'Venmo', 'Zelle']) {
+    await expect(page.locator('.payment-choice').getByRole('button', { name, exact: true })).toBeVisible();
+  }
+  const paymentLayout = await page.evaluate(() => ({
+    footerTop: document.querySelector('.photo-confirm-actions')!.getBoundingClientRect().top,
+    paymentBottom: document.querySelector('.payment-choice')!.getBoundingClientRect().bottom,
+  }));
+  expect(paymentLayout.paymentBottom).toBeLessThanOrEqual(paymentLayout.footerTop + 1);
   await step('photo-confirm-review');
 
   await page.getByTestId('photo-confirm').click();
