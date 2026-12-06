@@ -4,7 +4,7 @@ export type AnalyzeOptions = { maxDimension?: number };
 type Family = ColorFamily;
 type Pixel = { r: number; g: number; b: number; lum: number; sat: number; v: number; hue: number };
 type Clues = { bgLum: number; bg: [number, number, number] };
-type Mask = { values: Uint8Array; families: Uint8Array };
+type Mask = { values: Uint8Array; families: Uint8Array; surfaces: Uint8Array };
 
 const FAMILIES: Family[] = ['white', 'red', 'green', 'blue', 'black', 'yellow', 'mixed', 'unknown'];
 const MAX_DIMENSION = 960;
@@ -50,6 +50,7 @@ function classify(r: number, g: number, b: number): Family {
   const sat = max > 0 ? delta / max : 0;
   const hue = hueOf(r, g, b, max, delta);
   if (v < 0.14) return 'black';
+  if (v < 0.32 && sat < 0.28) return 'black';
   if (sat < 0.17) return v > 0.48 ? 'white' : 'unknown';
   if (hue < 20 || hue >= 342) return sat > 0.32 ? 'red' : 'white';
   if (hue >= 78 && hue < 168) return 'green';
@@ -131,7 +132,9 @@ function buildMask(rgba: Uint8ClampedArray, lum: Float32Array, width: number, he
   const index = new Map<Family, number>(FAMILIES.map((family, f) => [family, f]));
   const values = new Uint8Array(width * height);
   const families = new Uint8Array(width * height);
+  const surfaces = new Uint8Array(width * height);
   const floor = gradientFloor(lum, width, height);
+  const bgFamily = classify(clues.bg[0], clues.bg[1], clues.bg[2]);
   for (let y = 1; y < height - 1; y++) {
     for (let x = 1; x < width - 1; x++) {
       const i = y * width + x;
@@ -140,12 +143,15 @@ function buildMask(rgba: Uint8ClampedArray, lum: Float32Array, width: number, he
       families[i] = index.get(family)!;
       const edge = Math.max(Math.abs(lum[i + width]! - lum[i - width]!), Math.abs(lum[i + 1]! - lum[i - 1]!));
       const chroma = (family === 'red' && sample.sat > 0.42) || (family === 'green' && sample.sat > 0.30) || (family === 'blue' && sample.sat > 0.34);
-      const neutralSurface = sample.sat < 0.20 && ((sample.lum > clues.bgLum + 45 && sample.lum > 115) || (sample.lum < clues.bgLum - 55 && clues.bgLum > 90));
+      const neutralSurface = sample.sat < 0.22 && ((sample.lum > clues.bgLum + 45 && sample.lum > 115) || (sample.lum < clues.bgLum - 55 && clues.bgLum > 90) || (family === 'black' && sample.lum < clues.bgLum - 40 && clues.bgLum > 80));
       const strongEdge = edge >= Math.max(floor, 9);
-      if (chroma || neutralSurface || strongEdge) values[i] = 1;
+      const bgDistance = Math.abs(sample.r - clues.bg[0]) + Math.abs(sample.g - clues.bg[1]) + Math.abs(sample.b - clues.bg[2]);
+      const backgroundPixel = bgDistance < 44 && family === bgFamily && !strongEdge;
+      if (!backgroundPixel && (chroma || neutralSurface || strongEdge)) values[i] = 1;
+      if (!backgroundPixel && (chroma || neutralSurface)) surfaces[i] = 1;
     }
   }
-  return { values, families };
+  return { values, families, surfaces };
 }
 
 function smoothProfile(values: Float32Array, radius: number) {
@@ -341,7 +347,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
   const density = new Float32Array(workWidth);
   for (let x = 0; x < workWidth; x++) {
     let count = 0;
-    for (let y = 0; y < workHeight; y++) count += mask.values[y * workWidth + x]!;
+    for (let y = 0; y < workHeight; y++) count += mask.surfaces[y * workWidth + x]!;
     density[x] = count / workHeight;
   }
   const smoothDensity = smoothProfile(density, Math.max(1, Math.round(workWidth / 260)));
@@ -390,7 +396,10 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
   const split: { x0: number; x1: number; family: Family; forceLow: boolean }[] = [];
   for (const run of pieces) {
     let segmentStart = run.x0;
-    let current = familyVotes(mask, workWidth, run.x0, Math.min(run.x0 + 2, run.x1), 0, workHeight - 1).sorted[0]?.[0] ?? 'unknown';
+    const runVotes = familyVotes(mask, workWidth, run.x0, run.x1, 0, workHeight - 1);
+    let current = runVotes.sorted[0]?.[0] ?? 'unknown';
+    const blackVote = runVotes.counts.get('black') ?? 0;
+    if (runVotes.total > 0 && blackVote / runVotes.total >= 0.4) current = 'black';
     let pending = 0, pendingStart = -1;
     for (let x = run.x0 + 1; x <= run.x1; x++) {
       const votes = familyVotes(mask, workWidth, x, x, 0, workHeight - 1);
@@ -468,8 +477,10 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (aspect < 0.15) continue;
     if (aspect > 6 && stackWidth < workWidth * 0.09) continue;
 
-    const bandLeft = run.x0 + Math.round(stackWidth * 0.24);
-    const bandRight = run.x1 - Math.round(stackWidth * 0.24);
+    const darkFamily = run.family === 'black';
+    const bandInset = darkFamily ? 0.05 : 0.24;
+    const bandLeft = run.x0 + Math.round(stackWidth * bandInset);
+    const bandRight = run.x1 - Math.round(stackWidth * bandInset);
     const bandWidth = Math.max(2, bandRight - bandLeft + 1);
     const lumProfile = new Float32Array(workHeight);
     const dotProfile = new Float32Array(workHeight);
@@ -497,10 +508,24 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
       }
       dotProfile[y] = dots / bandWidth;
     }
-    const signal = smoothProfile(dotProfile, 1);
+    let signal = smoothProfile(dotProfile, 1);
+    if (run.family === 'black') {
+      const seams = new Float32Array(workHeight);
+      for (let y = top; y <= bottom; y++) {
+        let total = 0;
+        for (let x = bandLeft; x <= bandRight; x++) {
+          const upper = lum[Math.max(0, y - 1) * workWidth + x]!;
+          const lower = lum[Math.min(workHeight - 1, y + 1) * workWidth + x]!;
+          total += Math.abs(lower - upper);
+        }
+        seams[y] = total / bandWidth;
+      }
+      signal = smoothProfile(seams, 1);
+    }
     const thinStack = stackHeight >= stackWidth * 0.5;
     const minPitch = thinStack ? Math.max(4, Math.min(Math.round(stackWidth * 0.06), Math.round(stackHeight / 96))) : Math.max(2, Math.round(stackWidth * 0.06));
-    const maxPitch = thinStack ? Math.max(minPitch + 2, Math.round(Math.min(stackWidth * 0.2, stackHeight * 0.5))) : Math.max(minPitch + 2, Math.round(stackWidth * 0.15));
+    const regularMax = thinStack ? Math.max(minPitch + 2, Math.round(Math.min(stackWidth * 0.2, stackHeight * 0.5))) : Math.max(minPitch + 2, Math.round(stackWidth * 0.15));
+    const maxPitch = aspect < 0.9 ? Math.max(regularMax, Math.round(Math.min(stackWidth * 0.4, stackHeight * 0.85))) : regularMax;
     const nearEdge = run.x0 <= Math.max(2, Math.round(workWidth * 0.02)) || run.x1 >= workWidth - Math.max(2, Math.round(workWidth * 0.02));
     const estimate = autocorrelationPitch(signal, top, bottom, minPitch, maxPitch);
     const weak = !estimate.pitch || estimate.strength < 0.12;
@@ -528,7 +553,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     const fromPitch = Math.max(1, Math.round(stackHeight / pitch));
     const fromPeaks = peakRows.length;
     const repeatedSeams = fromPeaks >= 2;
-    const count = Math.max(1, Math.min(999, weak ? fromPitch : repeatedSeams ? fromPeaks : fromPitch));
+    const count = Math.max(1, Math.min(999, weak ? fromPitch : run.family === 'black' ? Math.max(fromPitch, fromPeaks + (repeatedSeams ? 1 : 0)) : repeatedSeams ? fromPeaks : fromPitch));
     const disagreement = repeatedSeams ? Math.abs(fromPeaks - fromPitch) : Math.abs(fromPitch - Math.max(1, fromPeaks));
 
     const votes = familyVotes(mask, workWidth, innerLeft, innerRight, top, bottom);
@@ -599,6 +624,14 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (edgeFragment) continue;
     const weakSupport = !repeatedSeams && (sparseFill || (run.forceLow && (stackWidth < workWidth * 0.08 || interior.fillShare < 0.7)) || (strength < 0.2 && interior.fillShare < 0.65));
     if (weakSupport) continue;
+    const pitchRatio = fromPeaks > 0 ? fromPitch / fromPeaks : 0;
+    const ambiguousPitch = !nearEdge && fromPeaks >= 3 && pitchRatio > 1.6 && pitchRatio < 4.1;
+    const unreliable = (flags.includes('reflection') && (mixed || flags.includes('top_down')))
+      || (flags.includes('top_down') && !repeatedSeams)
+      || (sparseFill && !repeatedSeams)
+      || (flags.includes('unseparated') && !repeatedSeams)
+      || ambiguousPitch;
+    if (unreliable) continue;
 
     const inv = 1 / scaled.scale;
     const bbox: StackBox = { x: Math.round(run.x0 * inv), y: Math.round(top * inv), width: Math.round(stackWidth * inv), height: Math.round(stackHeight * inv) };

@@ -35,7 +35,7 @@ export default async function (context: RecipeContext) {
 
   if (existsSync(noChipPhoto)) {
     await page.getByTestId('photo-input-upload').setInputFiles(noChipPhoto);
-    await expect(page.getByRole('alert')).toContainText(/no chip stacks/i);
+    await expect(page.getByRole('alert')).toContainText(/could not read clear stacks/i);
     await expect(page.getByTestId('photo-add-by-hand')).toBeVisible();
     await step('photo-no-chips-fallback');
   }
@@ -60,11 +60,11 @@ export default async function (context: RecipeContext) {
   await page.getByTestId('photo-cashout-open').click();
   if (existsSync(hardPhoto)) {
     await page.getByTestId('photo-input-upload').setInputFiles(hardPhoto);
-    await expect(page.getByTestId('photo-uncertain')).toBeVisible();
-    await expect(page.getByTestId('photo-invalid-count')).toBeVisible();
-    await expect(page.getByTestId('photo-review')).toBeDisabled();
-    await expect(page.getByTestId('photo-line-verification-1')).toBeVisible();
-    await step('photo-hard-uncertain-flagged');
+    await expect(page.getByRole('alert')).toContainText(/could not read clear stacks/i);
+    await expect(page.getByTestId('photo-add-by-hand')).toBeVisible();
+    await expect(page.locator('.photo-preview')).toBeVisible();
+    await expect(page.locator('.stack-badge')).toHaveCount(0);
+    await step('photo-hard-frame-abstained');
     await page.getByRole('button', { name: 'Close sheet', exact: true }).click();
     await openMoney(page, alice.id, 'Cash out');
     await page.getByTestId('photo-cashout-open').click();

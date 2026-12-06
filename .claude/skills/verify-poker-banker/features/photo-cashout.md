@@ -6,7 +6,9 @@ The banker can count chip stacks from a photo inside a selected player's Cash ou
 
 - `photo-cashout-entry` opens from a selected player's Cash out sheet while preserving the manual Amount and Save entry path.
 - `photo-cashout-capture-upload` offers both camera capture (`capture="environment"`) and existing photo upload, with clean handling for unsupported files and no-chip images, including an `Add stacks by hand` path that keeps the photo preview.
-- `photo-cashout-annotate-edit` renders stable numbered SVG stack boxes over the photo, flags uncertain or occluded stacks, starts detected stacks with an explicit unset denomination, supports `By stack` and `By color` denomination assignment and quick chips, lets the banker edit counts/values, and supports adding missed stacks.
+- `photo-cashout-annotate-edit` renders stable numbered SVG stack boxes over the photo, keeps every 44px badge fully inside the photo stage with at least 4px between hit areas, draws leader lines to nudged badges, falls back to compact tags plus a 44px stack-jump pill bar on dense frames, explains `Tap a numbered badge to jump to that stack`, flags uncertain or occluded stacks, starts detected stacks with an explicit unset denomination, supports `By stack` and `By color` denomination assignment and quick chips, lets the banker edit counts/values, and supports adding missed stacks.
+- `photo-cashout-blocker-copy` keeps the review footer to one readable, wrapping blocker line that names the actual next action: fix chip counts, enter chip values, confirm counts, confirm values, or check completeness.
+- `photo-cashout-abstention` reads dark stacks on contrasting backgrounds and abstains with framing/retake guidance instead of warning estimates when localization is unreliable from reflections, steep top-down angles, ambiguous layer pitch, or sparse/unseparated blobs; the preview and `Add stacks by hand` stay available.
 - `photo-cashout-value-validation` treats empty, invalid, too-precise, zero, negative and out-of-range denominations as unset, excludes stale values from line and cash-out totals, and blocks review and save until every stack has a valid value in both assignment modes and after Back.
 - `photo-cashout-count-validation` accepts only whole positive chip counts from 1 to the stack limit, rejects malformed, fractional, zero and above-limit input without coercion, zeroes the payable count, blocks count confirmation, review and save, and keeps the raw invalid input visible across modes and Back.
 - `photo-cashout-count-confirmation` starts every photo-proposed stack, including high-confidence unflagged stacks, with an unconfirmed count, shows it as a `Photo estimate`, and requires an explicit per-stack count confirmation or count edit before Review, Freeze or Save.
@@ -37,6 +39,10 @@ Run the built-in recipe across all three owned contexts:
 .claude/skills/verify-poker-banker/scripts/verify.sh recipe .claude/skills/verify-poker-banker/scripts/photo-cashout.ts --run RUN_ID --context iphone-standalone
 .claude/skills/verify-poker-banker/scripts/verify.sh recipe .claude/skills/verify-poker-banker/scripts/photo-cashout.ts --run RUN_ID --context desktop-webkit
 ```
+
+## Benchmark
+
+`pnpm exec tsx scripts/photo-benchmark.ts` evaluates `benchmark_ground_truth.json` across native/1400/1000/800/600 px and original/dimmer/brighter/low-contrast lighting, writing `evidence/bench/photo-benchmark.json`. Countable photos report exact-count rate, stack coverage, wrong estimates, MAE and abstentions; unreliable holdouts are reported separately and never enter the countable denominator. Proposals never change money until the banker confirms.
 
 ## Gotchas
 

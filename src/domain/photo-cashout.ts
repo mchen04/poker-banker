@@ -255,6 +255,14 @@ export function unconfirmedCount(lines: readonly PhotoCashoutLine[]): number {
   return lines.filter(lineNeedsAction).length;
 }
 
+export function unconfirmedCountCount(lines: readonly PhotoCashoutLine[]): number {
+  return lines.filter(line => !line.countConfirmed && !lineCountInvalid(line)).length;
+}
+
+export function unconfirmedValueCount(lines: readonly PhotoCashoutLine[]): number {
+  return lines.filter(line => !line.denominationConfirmed && !lineValueInvalid(line)).length;
+}
+
 export function confirmableLines(lines: readonly PhotoCashoutLine[]): PhotoCashoutLine[] {
   return lines.filter(line => !lineNeedsAction(line) && !lineValueInvalid(line) && !lineCountInvalid(line));
 }
