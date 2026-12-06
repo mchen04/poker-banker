@@ -1,9 +1,10 @@
-import { addPlayer, createAccount, current, newSession, openMoney } from './helpers';
+import { addPlayer, createAccount, current, newSession, openMoney, workspaceReady } from './helpers';
 import type { Page } from '@playwright/test';
 import { existsSync } from 'node:fs';
 import { expect, test } from './fixtures';
 
 const HARD_PHOTO = process.env.PB_PHOTO_HARD ?? '/Users/michaelchen/.cache/supervise/turns/poker-photo-t_413f7708/photos/heldout/ab5602_poker_chips.jpg';
+const STRICT_PHOTOS = process.env.POKER_REQUIRE_REAL_PHOTOS === '1' || Boolean(process.env.POKER_PHOTO_DIR || process.env.POKER_PHOTO_ROOT || process.env.PB_PHOTO_HARD);
 
 async function attachStackPhoto(page: Page, testId = 'photo-input-upload') {
   const input = page.getByTestId(testId);
@@ -209,6 +210,7 @@ test.describe('Photo cash out', () => {
     await openMoney(page, player.id, 'Cash out');
     await page.getByTestId('photo-cashout-open').click();
     await attachStackPhoto(page);
+    await expect(page.getByTestId('photo-line-count-1')).toBeFocused();
     await expect(page.getByTestId('stack-badge-1')).toBeVisible();
     await page.getByTestId('stack-badge-1').click();
     await expect(page.getByTestId('photo-line-count-1')).toBeFocused();
@@ -515,6 +517,7 @@ test.describe('Photo cash out', () => {
     await expect(page.getByTestId('photo-add-by-hand')).toBeVisible();
     await expect(page.locator('.photo-preview')).toBeVisible();
     await page.getByTestId('photo-add-by-hand').click();
+    await expect(page.getByTestId('photo-line-count-1')).toBeFocused();
     await expect(page.locator('.photo-frame')).toBeVisible();
     await expect(page.getByTestId('photo-line-1')).toContainText('Missed stack 1');
     await expect(page.getByTestId('photo-line-count-1')).toHaveValue('1');
@@ -656,6 +659,58 @@ test.describe('Photo cash out', () => {
     await expect(page.getByTestId('photo-add-missed')).toBeFocused();
     await expect(page.getByTestId('photo-total')).toContainText('No stacks');
     expect(await page.evaluate(() => window.scrollY)).toBe(scrollBeforeRemoval);
+  });
+
+  test('labels a stack warning with the exact flag wording', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo flag wording');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachUncertainStackPhoto(page);
+    const uncertain = page.getByTestId('photo-uncertain');
+    await expect(uncertain).toBeVisible();
+    await expect(uncertain).toContainText(/(partly hidden|mixed colors|low contrast|tilted view|glare or reflection|uneven layer spacing|cut off by the frame|top-down view|touching another stack)/);
+  });
+
+  test('shows an overflow total and blocks review instead of clamping it', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo overflow total');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await page.getByTestId('photo-line-denomination-1').fill('92233720368547758.07');
+    await expect(page.getByTestId('photo-total')).toContainText('Total too large');
+    await expect(page.getByTestId('photo-total')).toContainText('—');
+    await expect(page.getByTestId('photo-total')).not.toContainText('Confirmed total');
+    await expect(page.getByTestId('photo-total-overflow')).toHaveText('The cash-out total is too large.');
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+  });
+
+  test('prevents a duplicate cash-out when another tab edits the same photo draft', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo cross tab');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await verifyEveryStack(page);
+    const second = await page.context().newPage();
+    await second.goto('/');
+    await workspaceReady(second);
+    await openMoney(second, player.id, 'Cash out');
+    await second.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(second);
+    await verifyEveryStack(second);
+    const counts = await Promise.all([1, 2].map(index => second.getByTestId(`photo-line-count-${index}`).inputValue()));
+    const total = counts.reduce((sum, value) => sum + Number(value) * 5, 0);
+    await page.getByTestId('photo-review').click();
+    await expect(page.getByTestId('photo-confirm')).toBeVisible();
+    await page.getByTestId('photo-confirm').click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    if (!(await second.getByTestId('photo-confirm').count()) && !(await second.getByTestId('photo-draft-conflict').count())) await second.getByTestId('photo-review').click();
+    if (await second.getByTestId('photo-confirm').count()) await second.getByTestId('photo-confirm').click();
+    await expect(second.getByTestId('photo-draft-conflict')).toBeVisible();
+    await expect(second.getByRole('dialog')).toHaveCount(1);
+    const cashOuts = (await current(page)).entries.filter(entry => entry.kind === 'cash_out');
+    expect(cashOuts).toHaveLength(1);
+    expect(cashOuts[0]!.amount_minor).toBe(String(total * 100));
+    await second.close();
   });
 
   test('keeps the first stack header and controls reachable on narrow phones', async ({ page }) => {
@@ -912,7 +967,11 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-cashout-open').click();
     await attachStackPhoto(page);
     await page.setViewportSize({ width: 320, height: 568 });
-    await page.locator('.photo-fields').evaluate(element => { element.scrollTop = element.scrollHeight; });
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    const fields = page.locator('.photo-fields');
+    await expect.poll(() => fields.evaluate(element => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
+    await fields.evaluate(element => { element.scrollTop = element.scrollHeight; });
+    await expect.poll(() => fields.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
     await page.waitForTimeout(150);
     const clearance = await page.evaluate(() => {
       const footer = document.querySelector('.photo-actions-footer')!.getBoundingClientRect();
@@ -960,7 +1019,8 @@ test.describe('Photo cash out', () => {
   });
 
   test('shows retake guidance and keeps hand entry when a frame has no reliable stacks', async ({ page }) => {
-    test.skip(!existsSync(HARD_PHOTO), 'Holdout photo fixture is not available');
+    test.skip(!existsSync(HARD_PHOTO) && !STRICT_PHOTOS, 'Holdout photo fixture is not available');
+    if (!existsSync(HARD_PHOTO)) throw new Error(`Missing holdout photo: ${HARD_PHOTO}`);
     const { player } = await startTable(page, 'Photo abstention');
     await openMoney(page, player.id, 'Cash out');
     await page.getByTestId('photo-cashout-open').click();

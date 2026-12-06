@@ -5,6 +5,7 @@ import {
   checkBinding,
   completeLineCount,
   confirmableTotalText,
+  hugeTotal,
   initialPhotoCashout,
   MAX_STACK_COUNT,
   invalidCountCount,
@@ -31,7 +32,7 @@ import { analyzeChipPixels } from '../photo-cashout/vision';
 import { draftKey } from '../data';
 import { decimal, entryLabels, ErrorText, methodLabel, money, Sheet, useClient, useDraft } from './common';
 
-type PhotoDraft = { op_id: string; amount: string };
+type PhotoDraft = { op_id: string; amount_minor: string; paid_now: boolean; method: string | null; note: string; occurred_at: string; lines_sig: string; completeness: boolean };
 const COLOR_LABELS: Record<ColorFamily, string> = { white: 'White', red: 'Red', green: 'Green', blue: 'Blue', black: 'Black', yellow: 'Yellow', mixed: 'Mixed colors', unknown: 'Unclear color' };
 const FLAG_LABELS: Record<string, string> = {
   occluded: 'partly hidden',
@@ -206,7 +207,12 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [stage, setStage] = useState<StageSize>(() => initialStageSize(photo.photo ?? undefined));
   const key = draftKey(banker!.id, state!.session.id, 'photo_cash_out', playerId);
-  const draft = useDraft<PhotoDraft>(key, { op_id: starting.binding.opId, amount: '0' });
+  const initialDraft = useMemo<PhotoDraft>(() => ({ op_id: starting.binding.opId, amount_minor: '0', paid_now: false, method: null, note: '', occurred_at: '', lines_sig: '', completeness: false }), []);
+  const draft = useDraft<PhotoDraft>(key, initialDraft, { requireConflictReview: true });
+  const overflow = hugeTotal(photo.lines);
+  const linesSignature = photo.lines.map(line => [line.id, line.count, line.denomination, line.countConfirmed, line.denominationConfirmed, line.source, line.label].join(':')).join('|');
+  const draftSnapshot = { amount_minor: overflow ? '0' : cashoutTotalText(photo.lines), paid_now: photo.paidNow, method: photo.method ?? null, note: photo.note, occurred_at: photo.occurredAt, lines_sig: linesSignature, completeness: photo.completenessConfirmed };
+  const draftSignature = JSON.stringify(draftSnapshot);
   const placeholders = quickDenominations(currency, state!.session.big_blind_minor);
 
   useEffect(() => () => { if (imageUrl) URL.revokeObjectURL(imageUrl); }, [imageUrl]);
@@ -219,11 +225,23 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
     const previous = lastPhase.current;
     lastPhase.current = photo.phase;
     if (photo.phase === 'confirm' && previous !== 'confirm') { backRef.current?.focus({ preventScroll: true }); return; }
+    if (photo.phase === 'review' && previous === 'capture') {
+      const target = photo.lines.length ? lineRefs.current[photo.lines[0]!.id] : addMissedRef.current;
+      target?.focus({ preventScroll: true });
+      return;
+    }
     if (photo.phase === 'review' && previous === 'confirm') {
       const target = reviewRef.current && !reviewRef.current.disabled ? reviewRef.current : addMissedRef.current;
       target?.focus({ preventScroll: true });
     }
   }, [photo.phase]);
+
+  useEffect(() => {
+    if (!draft.ready || draft.reviewRequired || saving) return;
+    const saved = JSON.stringify({ amount_minor: draft.value.amount_minor, paid_now: draft.value.paid_now, method: draft.value.method, note: draft.value.note, occurred_at: draft.value.occurred_at, lines_sig: draft.value.lines_sig, completeness: draft.value.completeness });
+    if (saved === draftSignature) return;
+    draft.update({ ...draft.value, ...draftSnapshot });
+  }, [draftSignature, draft.ready, draft.reviewRequired, saving]);
 
   useEffect(() => {
     const removed = pendingRowFocus.current;
@@ -323,7 +341,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   }
 
   async function submit() {
-    if (submitting.current || saving || !draft.ready) return;
+    if (submitting.current || saving || !draft.ready || draft.reviewRequired || overflow) return;
     const problem = checkBinding(photo.binding, state!);
     if (problem) { dispatch({ type: 'fail', message: bindingMessage(problem, state!) }); return; }
     const plan = planCashout(photo, state!);
@@ -334,7 +352,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
     dispatch({ type: 'freeze', currency });
     try {
       const occurred = photo.occurredAt ? new Date(photo.occurredAt).toISOString() : submittedAt({ started_at: state!.session.started_at, ended_at: state!.session.ended_at, server_now: state!.server_now });
-      const body: Record<string, unknown> = { op_id: photo.binding.opId, player_id: playerId, kind: 'cash_out', amount_minor: plan.entry.amount_minor, paid_now: plan.entry.paid_now, occurred_at: occurred };
+      const body: Record<string, unknown> = { op_id: draft.value.op_id, player_id: playerId, kind: 'cash_out', amount_minor: plan.entry.amount_minor, paid_now: plan.entry.paid_now, occurred_at: occurred };
       if (plan.entry.method) body.method = plan.entry.method;
       if (plan.entry.note) body.note = plan.entry.note;
       await draft.queue({ banker_id: banker!.id, session_id: state!.session.id, path: `/api/sessions/${state!.session.id}/entries`, body, label: `${entryLabels.cash_out} · ${money(plan.entry.amount_minor, currency)}`, draft_key: key });
@@ -348,19 +366,21 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
     }
   }
 
-  const totalText = money(cashoutTotalText(photo.lines), currency);
-  const confirmedTotalText = money(confirmableTotalText(photo.lines), currency);
+  const totalText = overflow ? '' : money(cashoutTotalText(photo.lines), currency);
+  const confirmedTotalText = overflow ? '' : money(confirmableTotalText(photo.lines), currency);
   const completeCount = completeLineCount(photo.lines);
   const allLinesComplete = photo.lines.length > 0 && completeCount === photo.lines.length;
   const unverifiedCount = unconfirmedCount(photo.lines);
   const countIssues = invalidCountCount(photo.lines);
   const invalidCount = invalidValueCount(photo.lines);
-  const readyToReview = photo.lines.length > 0 && draft.ready && unverifiedCount === 0 && countIssues === 0 && invalidCount === 0 && photo.completenessConfirmed;
+  const readyToReview = photo.lines.length > 0 && !overflow && draft.ready && !draft.reviewRequired && unverifiedCount === 0 && countIssues === 0 && invalidCount === 0 && photo.completenessConfirmed;
   const countPending = unconfirmedCountCount(photo.lines);
   const valuePending = unconfirmedValueCount(photo.lines);
   const error = photo.error || localError;
   const blocker = photo.lines.length === 0
     ? { testId: 'photo-no-stacks', text: 'Add at least one stack.' }
+    : overflow
+    ? { testId: 'photo-total-overflow', text: 'The cash-out total is too large.' }
     : countIssues > 0
     ? { testId: 'photo-count-error', text: countIssues === 1 ? `Fix the chip count on 1 stack (1–${MAX_STACK_COUNT}).` : `Fix chip counts on ${countIssues} stacks (1–${MAX_STACK_COUNT}).` }
     : invalidCount > 0
@@ -390,7 +410,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
           <label className="button-like">Attach existing photo{uploadInput}</label>
         </div>
         {photo.loadingPhoto && <p className="hint" role="status" data-testid="photo-loading">Reading the photo. Stacks stay cleared until it finishes.</p>}
-        {error && <ErrorText text={error} />}
+        {(draft.error || error) && <ErrorText text={draft.error || error} />}
         {photo.photo && <button type="button" className="wide" data-testid="photo-add-by-hand" onClick={() => dispatch({ type: 'hand' })}>Add stacks by hand</button>}
         <button type="button" className="wide" data-testid="photo-manual-back" onClick={() => open({ kind: 'cash_out', player: playerId })}>Back to manual cash-out</button>
         <p className="hint">Line the camera up level with the stacks for an exact count. Unclear or hidden stacks always need a check.</p>
@@ -426,10 +446,11 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
             <button type="button" className="wide photo-manual" data-testid="photo-manual-back" onClick={() => open({ kind: 'cash_out', player: playerId })}>Manual cash-out</button>
           </div>
           {photo.lines.some(line => line.needsVerification) && <div className="uncertain-note warning" role="status" data-testid="photo-uncertain"><strong>Check the flagged stacks</strong><span>{photo.lines.filter(line => line.needsVerification).map(line => `${line.label}: ${[...new Set(line.flags)].map(flag => FLAG_LABELS[flag] ?? flag).join(', ') || (line.source === 'manual' ? 'added by hand' : 'needs a check')}`).join(' · ')}</span></div>}
-          {error && <ErrorText text={error} />}
+          {(draft.error || error) && <ErrorText text={draft.error || error} />}
+          {draft.reviewRequired && <div className="uncertain-note warning" role="alert" data-testid="photo-draft-conflict"><strong>This cash-out changed in another tab</strong><span>Check the saved ledger before confirming. If you intend a later payout, review the latest draft and continue as a fresh cash-out.</span><button type="button" className="wide" onClick={draft.acknowledgeReview}>Continue with this draft</button></div>}
         </div>
         <footer className="photo-actions-footer money-actions">
-          <p className="photo-running-total" data-testid="photo-total">{photo.lines.length === 0 ? 'No stacks' : allLinesComplete ? readyToReview ? 'Confirmed total' : 'Unconfirmed total' : `Subtotal (${completeCount} of ${photo.lines.length} ${photo.lines.length === 1 ? 'stack' : 'stacks'})`} <strong>{photo.lines.length === 0 || (!allLinesComplete && completeCount === 0) ? '—' : totalText}</strong></p>
+          <p className="photo-running-total" data-testid="photo-total">{photo.lines.length === 0 ? 'No stacks' : overflow ? 'Total too large' : allLinesComplete ? readyToReview ? 'Confirmed total' : 'Unconfirmed total' : `Subtotal (${completeCount} of ${photo.lines.length} ${photo.lines.length === 1 ? 'stack' : 'stacks'})`} <strong>{photo.lines.length === 0 || overflow || (!allLinesComplete && completeCount === 0) ? '—' : totalText}</strong></p>
           {blocker && <p className="photo-blocker warning" role="status" data-testid={blocker.testId}>{blocker.text}</p>}
           <button className="primary wide" data-testid="photo-review" ref={reviewRef} disabled={!readyToReview}>Review cash-out</button>
         </footer>
@@ -450,11 +471,12 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
         <fieldset className="payment-methods payment-choice" aria-label="Payment method"><legend>Paid to player</legend><div><button type="button" aria-pressed={!photo.paidNow} onClick={() => dispatch({ type: 'payment', paidNow: false })}>Unpaid</button>{(['cash', 'venmo', 'zelle'] as const).map(method => <button key={method} type="button" aria-pressed={photo.paidNow && photo.method === method} onClick={() => dispatch({ type: 'payment', paidNow: true, method })}>{methodLabel(method)}</button>)}</div></fieldset>
         <label className="photo-note">Note<input data-testid="photo-note" value={photo.note} maxLength={500} onChange={event => dispatch({ type: 'note', note: event.target.value })} /></label>
         <label className="photo-note">Entry time<input type="datetime-local" step="1" data-testid="photo-time" value={photo.occurredAt} onChange={event => dispatch({ type: 'occurredAt', occurredAt: event.target.value })} /></label>
-        {error && <ErrorText text={error} />}
+        {(draft.error || error) && <ErrorText text={draft.error || error} />}
+        {draft.reviewRequired && <div className="uncertain-note warning" role="alert" data-testid="photo-draft-conflict"><strong>This cash-out changed in another tab</strong><span>Check the saved ledger before confirming. If you intend a later payout, review the latest draft and continue as a fresh cash-out.</span><button type="button" className="wide" onClick={draft.acknowledgeReview}>Continue with this draft</button></div>}
       </div>
       <footer className="photo-confirm-actions money-actions">
         <button type="button" className="wide" data-testid="photo-back" ref={backRef} disabled={saving} onClick={() => dispatch({ type: 'back' })}>Back to stacks</button>
-        <button type="button" className="primary wide" data-testid="photo-confirm" disabled={saving || !draft.ready || unverifiedCount > 0 || countIssues > 0 || invalidCount > 0 || !photo.completenessConfirmed} onClick={() => { void submit(); }}>{saving ? 'Confirming…' : 'Confirm cash-out'}</button>
+        <button type="button" className="primary wide" data-testid="photo-confirm" disabled={saving || !draft.ready || overflow || draft.reviewRequired || unverifiedCount > 0 || countIssues > 0 || invalidCount > 0 || !photo.completenessConfirmed} onClick={() => { void submit(); }}>{saving ? 'Confirming…' : 'Confirm cash-out'}</button>
       </footer>
     </div>
   </Sheet>;

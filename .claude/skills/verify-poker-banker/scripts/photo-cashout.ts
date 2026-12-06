@@ -43,6 +43,7 @@ export default async function (context: RecipeContext) {
   await page.getByTestId('photo-input-upload').setInputFiles(clearPhoto);
   await expect(page.getByTestId('stack-badge-1')).toBeVisible();
   await expect(page.getByTestId('photo-line-1')).toBeVisible();
+  await expect(page.getByTestId('photo-line-count-1')).toBeFocused();
   await step('photo-annotated-clear');
 
   await page.getByTestId('photo-input-upload').setInputFiles(clearPhoto);
@@ -108,6 +109,12 @@ export default async function (context: RecipeContext) {
   await expect(page.getByTestId('photo-line-count-2')).toHaveValue('15');
   await expect(page.getByTestId('photo-line-count-3')).toHaveValue('20');
   await expect(page.getByTestId('photo-line-denomination-1')).toHaveValue('');
+  await page.getByTestId('photo-line-denomination-1').fill('92233720368547758.07');
+  await expect(page.getByTestId('photo-total')).toContainText('Total too large');
+  await expect(page.getByTestId('photo-total')).toContainText('—');
+  await expect(page.getByTestId('photo-total-overflow')).toHaveText('The cash-out total is too large.');
+  await expect(page.getByTestId('photo-review')).toBeDisabled();
+  await step('photo-overflow-total');
   await page.getByTestId('photo-line-denomination-1').fill('5');
   await page.getByTestId('photo-line-denomination-2').fill('5');
   await expect(page.getByTestId('photo-total')).toContainText('Subtotal (2 of 3 stacks)');

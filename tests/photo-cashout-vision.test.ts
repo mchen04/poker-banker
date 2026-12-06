@@ -9,6 +9,9 @@ import type { ColorFamily, DetectedStack } from '../src/domain/photo-cashout';
 
 const PHOTO_DIR = process.env.POKER_PHOTO_DIR ?? '/Users/michaelchen/.cache/supervise/turns/poker-photo-t_413f7708/photos/dev';
 const PHOTO_ROOT = process.env.POKER_PHOTO_ROOT ?? '/Users/michaelchen/.cache/supervise/turns/poker-photo-t_413f7708/photos';
+const REQUIRED_PHOTOS = process.env.POKER_REQUIRE_REAL_PHOTOS === '1' || Boolean(process.env.POKER_PHOTO_DIR || process.env.POKER_PHOTO_ROOT);
+if (REQUIRED_PHOTOS && !existsSync(PHOTO_DIR)) throw new Error(`Missing photo directory: ${PHOTO_DIR}`);
+if (REQUIRED_PHOTOS && !existsSync(PHOTO_ROOT)) throw new Error(`Missing photo root: ${PHOTO_ROOT}`);
 const photos = existsSync(PHOTO_DIR);
 const work = photos ? mkdtempSync(join(tmpdir(), 'pb-photo-')) : '';
 afterAll(() => { if (work) rmSync(work, { recursive: true, force: true }); });
@@ -135,10 +138,9 @@ function syntheticStack(color: 'red' | 'white', chips: number, width = 260, chip
   return { rgba, width, height, chips, top, chipHeight };
 }
 
-function syntheticDownscaledStack(chips: number, width: number, height: number, chipHeight: number) {
+function syntheticDownscaledStack(chips: number, width: number, height: number, chipHeight: number, bodyWidth = 164) {
   const rgba = new Uint8ClampedArray(width * height * 4);
   for (let i = 0; i < width * height; i++) { rgba[i * 4] = 24; rgba[i * 4 + 1] = 32; rgba[i * 4 + 2] = 28; rgba[i * 4 + 3] = 255; }
-  const bodyWidth = 164;
   const left = Math.round(width * 0.2), right = left + bodyWidth, top = Math.round(height * 0.25);
   for (let chip = 0; chip < chips; chip++) {
     const y0 = top + chip * chipHeight;
@@ -387,13 +389,46 @@ describe('vision on synthetic stacks', () => {
     }
   });
 
-  it('never reports a wrong heavily downscaled count as unqualified high confidence', () => {
-    for (const [width, height, chipHeight, chips] of [[1600, 768, 12, 10], [1600, 768, 24, 10], [1600, 720, 14, 12]] as const) {
-      const image = syntheticDownscaledStack(chips, width, height, chipHeight);
+  it('detects a known count at the shipped 1100px resize path with matching bounds', () => {
+    const image = syntheticDownscaledStack(13, 1200, 800, 20);
+    const stacks = analyzeChipPixels(image.rgba, 1200, 800, { maxDimension: 1100 });
+    expect(stacks).toHaveLength(1);
+    const stack = stacks[0]!;
+    expect(stack.rawCount).toBe(13);
+    expect(stack.confidence).toBe('high');
+    expect(stack.flags).toEqual([]);
+    expect(Math.abs(stack.bbox.x - Math.round(1200 * 0.2))).toBeLessThanOrEqual(4);
+    expect(Math.abs(stack.bbox.y - Math.round(800 * 0.25))).toBeLessThanOrEqual(4);
+    expect(Math.abs(stack.bbox.width - 164)).toBeLessThanOrEqual(6);
+    expect(Math.abs(stack.bbox.height - 260)).toBeLessThanOrEqual(6);
+  });
+
+  it('detects a known count on clear input downscaled below 0.6 scale', () => {
+    const image = syntheticDownscaledStack(13, 1600, 900, 20);
+    const stacks = analyzeChipPixels(image.rgba, 1600, 900);
+    expect(stacks).toHaveLength(1);
+    const stack = stacks[0]!;
+    expect(stack.rawCount).toBe(13);
+    expect(stack.confidence).toBe('high');
+    expect(stack.flags).toEqual([]);
+    expect(Math.abs(stack.bbox.x - Math.round(1600 * 0.2))).toBeLessThanOrEqual(4);
+    expect(Math.abs(stack.bbox.y - Math.round(900 * 0.25))).toBeLessThanOrEqual(4);
+    expect(Math.abs(stack.bbox.width - 164)).toBeLessThanOrEqual(6);
+    expect(Math.abs(stack.bbox.height - 260)).toBeLessThanOrEqual(6);
+  });
+
+  it('never reports a harmonic downscaled count with unqualified high confidence', () => {
+    const cases: [number, number, number, number][] = [
+      [1400, 900, 10, 360], [1800, 900, 8, 360], [1800, 900, 10, 360],
+      [1800, 768, 7, 220], [2000, 900, 8, 220], [2000, 900, 8, 360],
+    ];
+    for (const [width, height, chipHeight, bodyWidth] of cases) {
+      const image = syntheticDownscaledStack(13, width, height, chipHeight, bodyWidth);
       const stacks = analyzeChipPixels(image.rgba, width, height);
-      if (!stacks.length) continue;
-      const stack = stacks[0]!;
-      if (stack.confidence === 'high' && !stack.flags.length) expect(stack.rawCount, `${width}x${height} pitch=${chipHeight}`).toBe(chips);
+      const label = `${width}x${height} pitch=${chipHeight} body=${bodyWidth}`;
+      for (const stack of stacks) {
+        if (stack.rawCount !== 13) expect(stack.confidence === 'high' && stack.flags.length === 0, label).toBe(false);
+      }
     }
   });
 

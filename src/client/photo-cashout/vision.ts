@@ -763,7 +763,8 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
       signal = smoothProfile(seams, 1);
     }
     const thinStack = stackHeight >= stackWidth * 0.5;
-    const minPitch = thinStack ? Math.max(4, Math.min(Math.round(stackWidth * 0.06), Math.round(stackHeight / 96))) : Math.max(2, Math.round(stackWidth * 0.06));
+    const pitchCap = Math.round(stackHeight / (thinStack ? 96 : 70));
+    const minPitch = run.family === 'black' ? (thinStack ? Math.max(4, Math.min(Math.round(stackWidth * 0.06), Math.round(stackHeight / 96))) : Math.max(2, Math.round(stackWidth * 0.06))) : Math.max(thinStack ? 4 : 2, Math.min(Math.round(stackWidth * 0.06), pitchCap));
     const regularMax = thinStack ? Math.max(minPitch + 2, Math.round(Math.min(stackWidth * 0.2, stackHeight * 0.5))) : Math.max(minPitch + 2, Math.round(stackWidth * 0.15));
     const maxPitch = aspect < 0.9 ? Math.max(regularMax, Math.round(Math.min(stackWidth * 0.4, stackHeight * 0.85))) : regularMax;
     const nearEdge = run.x0 <= Math.max(2, Math.round(workWidth * 0.02)) || run.x1 >= workWidth - Math.max(2, Math.round(workWidth * 0.02));
@@ -884,7 +885,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (strength < 0.16) confidence = 'low';
     if (flags.includes('occluded') || flags.includes('reflection')) confidence = 'low';
     if (run.forceLow) { confidence = 'low'; flags.push('top_down', 'mixed_colors', 'occluded'); }
-    if (scaled.scale < 0.7 && confidence === 'high' && ((pitch < 10 && count >= 5) || (pitch > 10 && disagreement > 0))) confidence = 'medium';
+    if (scaled.scale < 0.7 && confidence === 'high' && ((pitch < 10 && count >= 5) || (pitch > 10 && disagreement > 0))) { confidence = 'medium'; if (!flags.includes('pitch_mismatch')) flags.push('pitch_mismatch'); }
 
     const edgeFragment = run.forceLow && flags.includes('edge_cut') && stackWidth < workWidth * 0.1;
     if (edgeFragment) continue;

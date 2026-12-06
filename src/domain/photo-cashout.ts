@@ -392,7 +392,7 @@ export type PhotoCashoutAction =
   | { type: 'thaw' }
   | { type: 'fail'; message: string };
 
-function hugeTotal(lines: readonly PhotoCashoutLine[]): boolean {
+export function hugeTotal(lines: readonly PhotoCashoutLine[]): boolean {
   try {
     cashoutTotal(lines);
     return false;
