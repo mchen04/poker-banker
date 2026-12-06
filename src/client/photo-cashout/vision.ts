@@ -459,7 +459,7 @@ function splitSilhouette(mask: Mask, lum: Float32Array, width: number, height: n
     const deepest = valleys.sort((left, right) => right.depth - left.depth)[0];
     if (!deepest) { result.push(segment); continue; }
     const otherDepths = valleys.slice(1).map(valley => valley.depth);
-    const periodicTexture = valleys.length >= 4 && median(otherDepths) > 0 && deepest.depth < median(otherDepths) * 1.2;
+    const periodicTexture = valleys.length >= 2 && median(otherDepths) > 0 && deepest.depth < median(otherDepths) * 1.25;
     const leftSupport = deepest.center - segment.x0;
     const rightSupport = segment.x1 - deepest.center;
     const supportedSplit = Math.min(leftSupport, rightSupport) / Math.max(leftSupport, rightSupport) >= 0.3;
@@ -942,7 +942,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
       const verticallyAligned = Math.abs(left.y - right.y) <= Math.max(3, Math.round(Math.max(left.height, right.height) * 0.12))
         && Math.abs(left.y + left.height - (right.y + right.height)) <= Math.max(3, Math.round(Math.max(left.height, right.height) * 0.12));
       const asymmetric = Math.min(left.width, right.width) / Math.max(left.width, right.width) < 0.5;
-      if (gap > adjacency || gap < -2 || !verticallyAligned || !asymmetric) continue;
+      if (gap > adjacency || gap < -2 || !verticallyAligned || !asymmetric || found[index]!.stack.colorFamily !== found[other]!.stack.colorFamily) continue;
       for (const item of [found[index]!, found[other]!]) {
         if (!item.stack.flags.includes('unseparated')) item.stack.flags.push('unseparated');
         if (item.stack.confidence === 'high') item.stack.confidence = 'medium';

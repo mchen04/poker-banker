@@ -38,7 +38,7 @@ function gridSlots(stage: StageSize, size: number, gap: number) {
   return slots;
 }
 
-export function planBadges(stacks: readonly DetectedStack[], photo: { width: number; height: number }, stage: StageSize): BadgePlan {
+export function planBadges(stacks: readonly DetectedStack[], photo: { width: number; height: number }, stage: StageSize, options?: { maxSize?: number }): BadgePlan {
   const stageWidth = Math.max(stage.width, 1);
   const stageHeight = Math.max(stage.height, 1);
   const scaleX = stageWidth / Math.max(1, photo.width);
@@ -61,8 +61,11 @@ export function planBadges(stacks: readonly DetectedStack[], photo: { width: num
       bottomY: box.y + box.height,
     };
   });
+  const minTop = boxes.length ? Math.min(...boxes.map(box => box.y)) : 0;
+  const maxBottom = boxes.length ? Math.max(...boxes.map(box => box.y + box.height)) : stageHeight;
 
   const pack = (size: number, gap: number, allowOverlap: boolean): BadgePlacement[] | null => {
+    if (anchors.length > 0 && (stageWidth < size + 8 || stageHeight < size + 8)) return null;
     const maxX = Math.max(4, stageWidth - size - 4);
     const maxY = Math.max(4, stageHeight - size - 4);
     const clamp = (point: Point): Point => ({ x: Math.max(4, Math.min(maxX, point.x)), y: Math.max(4, Math.min(maxY, point.y)) });
@@ -83,7 +86,15 @@ export function planBadges(stacks: readonly DetectedStack[], photo: { width: num
       for (const index of order) {
         const anchor = anchors[index]!;
         const preferred = clamp({ x: anchor.anchorX - size / 2, y: anchor.anchorY - size - 4 });
-        const candidates = [
+        const candidates = size >= 44 ? [
+          preferred,
+          clamp({ x: anchor.anchorX - size / 2, y: anchor.bottomY + 4 }),
+          clamp({ x: anchor.leftX, y: anchor.anchorY - size - 4 }),
+          clamp({ x: anchor.rightX - size, y: anchor.anchorY - size - 4 }),
+          clamp({ x: anchor.leftX, y: anchor.bottomY + 4 }),
+          clamp({ x: anchor.rightX - size, y: anchor.bottomY + 4 }),
+          ...slots.filter(slot => slot.y + size <= minTop + 0.5 || slot.y >= maxBottom - 0.5),
+        ] : [
           preferred,
           clamp({ x: anchor.anchorX - size / 2, y: anchor.bottomY + 4 }),
           clamp({ x: anchor.leftX - size - 4, y: anchor.centerY - size / 2 }),
@@ -115,8 +126,12 @@ export function planBadges(stacks: readonly DetectedStack[], photo: { width: num
     return best?.placements ?? null;
   };
 
-  const full = pack(44, 4, false);
-  if (full) return { size: 44, compact: false, placements: full };
-  const tags = pack(22, 3, false) ?? pack(22, 3, true);
-  return { size: 22, compact: true, placements: tags ?? [] };
+  const maxSize = Math.min(44, options?.maxSize ?? 44);
+  if (maxSize >= 44) {
+    const full = pack(44, 4, false);
+    if (full) return { size: 44, compact: false, placements: full };
+  }
+  const tagSize = Math.min(22, maxSize);
+  const tags = pack(tagSize, 3, false) ?? pack(tagSize, 3, true);
+  return { size: tagSize, compact: true, placements: tags ?? [] };
 }

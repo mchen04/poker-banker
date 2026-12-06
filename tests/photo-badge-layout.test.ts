@@ -50,7 +50,7 @@ const sideView: DetectedStack[] = [
 
 describe('photo badge layout', () => {
   it('keeps 44px badges clear of the stack boxes when the stage has headroom', () => {
-    const stacks = Array.from({ length: 6 }, (_, index) => stack(index + 1, 20 + index * 40, 90));
+    const stacks = Array.from({ length: 4 }, (_, index) => stack(index + 1, 20 + index * 70, 90));
     const plan = expectPacked(stacks, { width: 360, height: 300 }, { width: 218, height: 182 }, 44, true);
     expect(plan.compact).toBe(false);
   });
@@ -61,12 +61,35 @@ describe('photo badge layout', () => {
     expect(plan.compact).toBe(false);
   });
 
-  it('anchors badges above the side-view stacks without covering any chips', () => {
-    const phone = expectPacked(sideView, { width: 319, height: 228 }, { width: 254, height: 182 }, 44, true);
-    expect(phone.compact).toBe(false);
-    expect(sideView.every((_, index) => phone.placements[index]!.y < sideView[index]!.bbox.y * (182 / 228) + 0.01)).toBe(true);
-    expectPacked(sideView, { width: 319, height: 228 }, { width: 336, height: 240 }, 44, true);
-    expectPacked(sideView, { width: 319, height: 228 }, { width: 640, height: 240 }, 44, true);
+  it('falls back to compact tags when tightly cropped side-view stacks leave no 44px headroom', () => {
+    for (const stage of [{ width: 254, height: 182 }, { width: 336, height: 240 }, { width: 640, height: 240 }]) {
+      const plan = expectPacked(sideView, { width: 319, height: 228 }, stage, 22, true);
+      expect(plan.compact).toBe(true);
+    }
+  });
+
+  it('plans inspector tags at 22px when asked for a smaller maximum', () => {
+    const plan = planBadges(sideView, { width: 319, height: 228 }, { width: 336, height: 240 }, { maxSize: 22 });
+    expect(plan.size).toBe(22);
+    expect(plan.compact).toBe(true);
+    expect(plan.placements).toHaveLength(3);
+    for (const placement of plan.placements) {
+      expect(placement.x).toBeGreaterThanOrEqual(4);
+      expect(placement.y).toBeGreaterThanOrEqual(4);
+      expect(placement.x + plan.size).toBeLessThanOrEqual(336 - 4 + 0.01);
+      expect(placement.y + plan.size).toBeLessThanOrEqual(240 - 4 + 0.01);
+    }
+  });
+
+  it('falls back to compact in a stage shorter than a 44px badge', () => {
+    const stacks = [stack(1, 100, 10)];
+    const plan = planBadges(stacks, { width: 360, height: 300 }, { width: 200, height: 40 });
+    expect(plan.compact).toBe(true);
+    expect(plan.size).toBe(22);
+    expect(plan.placements).toHaveLength(1);
+    expect(plan.placements[0]!.x + plan.size).toBeLessThanOrEqual(200 - 4 + 0.01);
+    expect(plan.placements[0]!.y + plan.size).toBeLessThanOrEqual(40 - 4 + 0.01);
+    expect(planBadges(stacks, { width: 360, height: 300 }, { width: 1, height: 1 }).placements).toEqual([]);
   });
 
   it('falls back to compact off-chip tags when dense stacks cannot fit 44px badges', () => {

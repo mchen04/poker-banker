@@ -1220,6 +1220,10 @@ test.describe('Photo cash out', () => {
     await expect(dialog).toBeVisible();
     await expect(dialog).toHaveAttribute('role', 'dialog');
     await expect(page.getByTestId('photo-inspect-close')).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    expect(await page.evaluate(() => Boolean(document.activeElement?.closest('[data-testid="photo-inspect"]')))).toBe(true);
+    await page.keyboard.press('Tab');
+    await expect(page.getByTestId('photo-inspect-close')).toBeFocused();
     await expect(dialog.locator('.stack-box').first()).toBeVisible();
     await expect(page.getByTestId('photo-inspect-markers')).toHaveText('Hide markers');
     await page.getByTestId('photo-inspect-markers').click();

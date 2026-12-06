@@ -118,7 +118,7 @@ function PhotoInspector({ imageUrl, photo, stacks, markers, zoomed, onToggleMark
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [stage, setStage] = useState<StageSize>({ width: 1, height: 1 });
-  const plan = useMemo(() => planBadges(stacks, photo, stage), [stacks, photo, stage]);
+  const plan = useMemo(() => planBadges(stacks, photo, stage, { maxSize: 22 }), [stacks, photo, stage]);
 
   useLayoutEffect(() => {
     const element = frameRef.current;
@@ -610,6 +610,5 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
         <button type="button" className="primary wide" data-testid="photo-confirm" disabled={saving || !draft.ready || overflow || draft.reviewRequired || draftConflict || unverifiedCount > 0 || countIssues > 0 || invalidCount > 0 || !photo.completenessConfirmed} onClick={() => { void submit(); }}>{saving ? 'Confirming…' : 'Confirm cash-out'}</button>
       </footer>
     </div>
-    {inspecting && imageUrl && <PhotoInspector imageUrl={imageUrl} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} stacks={photo.detections} markers={inspectMarkers} zoomed={inspectZoom} onToggleMarkers={() => setInspectMarkers(value => !value)} onToggleZoom={() => setInspectZoom(value => !value)} onClose={closeInspector} />}
   </Sheet>;
 }

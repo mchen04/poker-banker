@@ -265,7 +265,7 @@ function syntheticScene(width: number, height: number, background: readonly [num
   return { rgba, width, height };
 }
 
-function syntheticWhiteDottedStack(chips: number, width: number, height: number, chipHeight: number, bodyWidth: number) {
+function syntheticWhiteDottedStack(chips: number, width: number, height: number, chipHeight: number, bodyWidth: number, spacing = 14) {
   const rgba = new Uint8ClampedArray(width * height * 4);
   for (let i = 0; i < width * height; i++) { rgba[i * 4] = 24; rgba[i * 4 + 1] = 32; rgba[i * 4 + 2] = 28; rgba[i * 4 + 3] = 255; }
   const left = Math.round(width * 0.2), right = left + bodyWidth, top = Math.round(height * 0.25);
@@ -281,7 +281,7 @@ function syntheticWhiteDottedStack(chips: number, width: number, height: number,
       }
     }
     const dotY = y0 + Math.round(chipHeight / 2);
-    for (let x = left + 8; x <= right - 8; x += 14) {
+    for (let x = left + 8; x <= right - 8; x += spacing) {
       for (let dy = -2; dy <= 2; dy++) {
         for (let dx = 0; dx <= 2; dx++) {
           const offset = ((dotY + dy) * width + x + dx) * 4;
@@ -326,6 +326,37 @@ function paintWhiteStack(image: { rgba: Uint8ClampedArray; width: number; height
       const offset = ((y0 + chipHeight - 2) * image.width + x) * 4;
       if (offset < 0 || offset + 2 >= image.rgba.length) continue;
       image.rgba[offset] = 90; image.rgba[offset + 1] = 88; image.rgba[offset + 2] = 84;
+    }
+  }
+}
+
+function paintColoredStack(image: { rgba: Uint8ClampedArray; width: number; height: number }, chips: number, left: number, top: number, chipHeight: number, bodyWidth: number, body: readonly [number, number, number]) {
+  const right = left + bodyWidth;
+  for (let chip = 0; chip < chips; chip++) {
+    const y0 = top + chip * chipHeight;
+    for (let y = y0; y < Math.min(image.height, y0 + chipHeight - 2); y++) {
+      for (let x = left; x <= right; x++) {
+        const offset = (y * image.width + x) * 4;
+        const edge = x < left + 3 || x > right - 3;
+        image.rgba[offset] = edge ? body[0] * 0.7 : body[0];
+        image.rgba[offset + 1] = edge ? body[1] * 0.7 : body[1];
+        image.rgba[offset + 2] = edge ? body[2] * 0.7 : body[2];
+      }
+    }
+    const dotY = y0 + Math.round(chipHeight / 2);
+    for (let x = left + 8; x <= right - 8; x += 14) {
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = 0; dx <= 2; dx++) {
+          const offset = ((dotY + dy) * image.width + x + dx) * 4;
+          if (offset < 0 || offset + 2 >= image.rgba.length) continue;
+          image.rgba[offset] = 246; image.rgba[offset + 1] = 244; image.rgba[offset + 2] = 236;
+        }
+      }
+    }
+    for (let x = left; x <= right; x++) {
+      const offset = ((y0 + chipHeight - 2) * image.width + x) * 4;
+      if (offset < 0 || offset + 2 >= image.rgba.length) continue;
+      image.rgba[offset] = body[0] * 0.35; image.rgba[offset + 1] = body[1] * 0.35; image.rgba[offset + 2] = body[2] * 0.35;
     }
   }
 }
@@ -656,6 +687,34 @@ describe('vision on synthetic stacks', () => {
     }
   });
 
+  it('keeps a white stack with only a few aligned edge-spot columns as one stack', () => {
+    for (const spacing of [60, 64, 70, 75, 80]) {
+      const image = syntheticWhiteDottedStack(10, 1100, 700, 8, 300, spacing);
+      const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+      const label = `spacing=${spacing}`;
+      expect(stacks, label).toHaveLength(1);
+      expect(stacks[0]!.rawCount, label).toBe(10);
+      expect(stacks[0]!.confidence, label).toBe('high');
+      expect(stacks[0]!.flags, label).toEqual([]);
+    }
+  });
+
+  it('does not flag adjacent different-color stacks as an unseparated same-color split', () => {
+    for (const [leftWidth, rightWidth] of [[200, 80], [200, 70], [180, 60]] as const) {
+      const image = syntheticScene(700, 400);
+      paintColoredStack(image, 10, 100, 100, 8, leftWidth, [196, 46, 58]);
+      paintColoredStack(image, 10, 102 + leftWidth, 100, 8, rightWidth, [30, 130, 70]);
+      const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+      const label = `widths=${leftWidth}/${rightWidth}`;
+      expect(stacks, label).toHaveLength(2);
+      expect(stacks.map(stack => stack.colorFamily).sort(), label).toEqual(['green', 'red']);
+      for (const stack of stacks) {
+        expect(stack.flags, label).not.toContain('unseparated');
+        expect(stack.confidence, label).toBe('high');
+      }
+    }
+  });
+
   it('prices one white stack once instead of doubling an accidental split', () => {
     const image = syntheticWhiteDottedStack(10, 1100, 700, 8, 300);
     const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
@@ -677,7 +736,7 @@ describe('vision on synthetic stacks', () => {
   it('still separates white stacks at a visible rim gap and at a height step', () => {
     const gap = syntheticScene(700, 400);
     paintWhiteStack(gap, 10, 120, 100, 8, 200);
-    paintWhiteStack(gap, 10, 324, 100, 8, 200);
+    paintWhiteStack(gap, 10, 330, 100, 8, 200);
     const gapStacks = analyzeChipPixels(gap.rgba, gap.width, gap.height);
     expect(gapStacks).toHaveLength(2);
     expect(gapStacks.map(stack => stack.rawCount).sort((left, right) => left - right)).toEqual([10, 10]);
