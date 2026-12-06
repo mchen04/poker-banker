@@ -626,11 +626,13 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (weakSupport) continue;
     const pitchRatio = fromPeaks > 0 ? fromPitch / fromPeaks : 0;
     const ambiguousPitch = !nearEdge && fromPeaks >= 3 && pitchRatio > 1.6 && pitchRatio < 4.1;
+    const implausiblePitch = run.forceLow && fromPeaks >= 2 && pitchRatio > 4.1;
     const unreliable = (flags.includes('reflection') && (mixed || flags.includes('top_down')))
       || (flags.includes('top_down') && !repeatedSeams)
       || (sparseFill && !repeatedSeams)
       || (flags.includes('unseparated') && !repeatedSeams)
-      || ambiguousPitch;
+      || ambiguousPitch
+      || implausiblePitch;
     if (unreliable) continue;
 
     const inv = 1 / scaled.scale;

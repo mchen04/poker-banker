@@ -557,7 +557,7 @@ select:disabled { opacity: 1; color: var(--muted); background-color: var(--subtl
 .stack-tag.is-uncertain { background: var(--warning); color: var(--surface); }
 .stack-jump-bar { display: flex; gap: var(--space-2); padding: 2px 0; overflow-x: auto; }
 .stack-jump-bar .stack-badge { position: static; flex: 0 0 44px; }
-.photo-badge-hint { margin: 0; }
+.photo-badge-hint { margin: var(--space-2) 0; }
 .chip-lines { list-style: none; display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; }
 .chip-line { padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface); }
 .chip-line.needs-verification { border-color: var(--warning); }

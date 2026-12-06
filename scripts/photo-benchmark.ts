@@ -192,7 +192,7 @@ function main() {
           const stacks = analyze(light(resized, lighting.factor, lighting.offset));
           const result = evaluate(stacks, photo);
           rows.push(result);
-          cells.push({ size: size ?? 'native', lighting: lighting.id, detected: result.detected, extras: result.extras, coverage: Number(result.coverage.toFixed(3)), exact_rate: Number(result.exactRate.toFixed(3)), wrong_estimates: result.wrongEstimates, stacks: result.stacks, flags: stacks.flatMap(stack => [...new Set(stack.flags)]) });
+          cells.push({ size: size ?? 'native', lighting: lighting.id, detected: result.detected, extras: result.extras, coverage: Number(result.coverage.toFixed(3)), exact_rate: Number(result.exactRate.toFixed(3)), wrong_estimates: result.wrongEstimates, abstained: result.abstained, stacks: result.stacks, flags: stacks.flatMap(stack => [...new Set(stack.flags)]) });
         }
       }
       report.countable.push({ id: photo.id, category: photo.category, has_occlusion: photo.has_occlusion, ground_truth: photo.countable_stacks, summary: summarize(rows), cells });
