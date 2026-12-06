@@ -244,7 +244,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
     }
     if (photo.phase === 'review' && previous === 'capture') {
       if (fieldsRef.current) fieldsRef.current.scrollTop = 0;
-      const target = firstBadgeRef.current ?? modeRefs.current.stack ?? (photo.lines.length ? lineRefs.current[photo.lines[0]!.id] : addMissedRef.current);
+      const target = firstBadgeRef.current ?? modeRefs.current[photo.mode] ?? (photo.lines.length ? lineRefs.current[photo.lines[0]!.id] : addMissedRef.current);
       target?.focus({ preventScroll: true });
       return;
     }

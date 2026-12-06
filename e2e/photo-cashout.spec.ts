@@ -727,15 +727,23 @@ test.describe('Photo cash out', () => {
     await second.getByTestId('photo-cashout-open').click();
     await expect(second.getByTestId('photo-input-camera')).toBeVisible();
     await attachStackPhoto(page);
-    await verifyEveryStack(page);
-    const counts = await Promise.all([1, 2].map(index => page.getByTestId(`photo-line-count-${index}`).inputValue()));
+    await page.getByTestId('photo-line-count-1').fill('7');
+    await page.getByTestId('photo-line-denomination-1').fill('5');
+    await page.getByTestId('photo-line-confirm-count-2').click();
+    await page.getByTestId('photo-line-denomination-2').fill('5');
+    await page.getByTestId('photo-completeness').check();
+    const counts = ['7', await page.getByTestId('photo-line-count-2').inputValue()];
     const total = counts.reduce((sum, value) => sum + Number(value) * 5, 0);
     await page.getByTestId('photo-review').click();
     await expect(page.getByTestId('photo-confirm')).toBeVisible();
     await page.getByTestId('photo-confirm').click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await attachStackPhoto(second);
-    await verifyEveryStack(second);
+    await second.getByTestId('photo-line-count-1').fill('9');
+    await second.getByTestId('photo-line-denomination-1').fill('5');
+    await second.getByTestId('photo-line-confirm-count-2').click();
+    await second.getByTestId('photo-line-denomination-2').fill('5');
+    await second.getByTestId('photo-completeness').check();
     await second.getByTestId('photo-review').click();
     await expect(second.getByTestId('photo-confirm')).toBeVisible();
     await expect(second.getByTestId('photo-draft-conflict')).toBeVisible();
@@ -746,6 +754,9 @@ test.describe('Photo cash out', () => {
     await second.getByRole('button', { name: 'Continue with this draft' }).click();
     await expect(second.getByTestId('photo-draft-conflict')).toHaveCount(0);
     await expect(second.getByTestId('photo-confirm')).toBeEnabled();
+    await second.getByTestId('photo-back').click();
+    await expect(second.locator('.photo-stage')).toBeVisible();
+    await expect(second.getByTestId('photo-line-count-1')).toHaveValue('9');
     const cashOuts = (await current(page)).entries.filter(entry => entry.kind === 'cash_out');
     expect(cashOuts).toHaveLength(1);
     expect(cashOuts[0]!.amount_minor).toBe(String(total * 100));
@@ -800,8 +811,9 @@ test.describe('Photo cash out', () => {
     await expect(page.getByTestId('photo-confirm')).toBeVisible();
     await expect(page.getByTestId('photo-confirm-step')).toContainText('Paid to player');
     await expect(page.locator('.payment-choice').getByRole('button', { name: 'Unpaid', exact: true })).toHaveAttribute('aria-pressed', 'true');
-    for (const [width, height] of [[320, 568], [393, 659], [667, 375]] as const) {
+    for (const [width, height] of [[320, 568], [393, 659], [667, 375], [568, 320], [1440, 1000]] as const) {
       await page.setViewportSize({ width, height });
+      await page.evaluate(() => { (document.querySelector('.photo-confirm') as HTMLElement).scrollTop = 0; });
       const layout = await page.evaluate(() => ({
         footerTop: document.querySelector('.photo-confirm-actions')!.getBoundingClientRect().top,
         paymentBottom: document.querySelector('.payment-choice')!.getBoundingClientRect().bottom,
@@ -812,11 +824,7 @@ test.describe('Photo cash out', () => {
       for (const name of ['Unpaid', 'Cash', 'Venmo', 'Zelle']) {
         const button = page.locator('.payment-choice').getByRole('button', { name, exact: true });
         await expect(button, `${name} ${width}x${height}`).toBeVisible();
-        const hit = await button.evaluate(element => {
-          const rect = element.getBoundingClientRect();
-          return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) === element;
-        });
-        expect(hit, `${name} hit ${width}x${height}`).toBe(true);
+        await button.click({ trial: true, timeout: 5000 });
       }
     }
   });
@@ -838,6 +846,20 @@ test.describe('Photo cash out', () => {
     expect(gap).toBeLessThanOrEqual(12);
     const countError = await page.getByTestId('photo-line-count-error-1').textContent();
     await expect(page.getByTestId('photo-count-error')).toHaveText(`Stack 1: ${countError}`);
+    for (const [width, height] of [[393, 852], [1440, 1000]] as const) {
+      await page.setViewportSize({ width, height });
+      const alignment = await page.locator('.chip-line').first().evaluate(element => {
+        const stepper = element.querySelector('.count-stepper')!.getBoundingClientRect();
+        const each = element.querySelector('.denomination-field > span')!.getBoundingClientRect();
+        const denomination = element.querySelector('.denomination-field input')!.getBoundingClientRect();
+        const total = element.querySelector('.line-total')!.getBoundingClientRect();
+        return { stepperWidth: stepper.width, stepperTop: stepper.top, eachTop: each.top, eachWidth: each.width, denominationTop: denomination.top, totalTop: total.top };
+      });
+      expect(alignment.stepperWidth, `stepper width ${width}`).toBeLessThanOrEqual(156);
+      expect(Math.abs(alignment.stepperTop - alignment.denominationTop), `stepper alignment ${width}`).toBeLessThanOrEqual(1.5);
+      expect(Math.abs(alignment.totalTop - alignment.denominationTop), `total alignment ${width}`).toBeLessThanOrEqual(1.5);
+      expect(alignment.eachWidth, `each width ${width}`).toBeGreaterThan(20);
+    }
     const sizes = await page.evaluate(() => ({
       like: getComputedStyle(document.querySelector('.photo-actions .button-like')!).fontSize,
       wide: getComputedStyle(document.querySelector('[data-testid="photo-add-missed"]')!).fontSize,
