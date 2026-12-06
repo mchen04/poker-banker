@@ -295,6 +295,50 @@ describe('photo cash-out denomination validation', () => {
   });
 });
 
+describe('photo cash-out impossible detection counts', () => {
+  it('flags non-finite, fractional and out-of-range photo counts for correction', () => {
+    for (const rawCount of [NaN, Infinity, 0, -4, 1e9, 2.7]) {
+      const [line] = linesFromDetections([stack('a', 'red', { x: 0, y: 0, width: 10, height: 10 }, rawCount)], currency);
+      const label = String(rawCount);
+      expect(line!.needsVerification, label).toBe(true);
+      expect(line!.countError, label).toBeTruthy();
+      expect(line!.flags, label).toContain('invalid_count');
+      expect(line!.countText, label).toBe('');
+      expect(line!.countConfirmed, label).toBe(false);
+      expect(lineCountInvalid(line!), label).toBe(true);
+      const confirmAttempt = photoCashoutReducer(initialPhotoCashout(bindPhotoCashout(table(), 'p1', 'op-1'), currency), { type: 'detections', currency, photo: { width: 30, height: 30 }, detections: [stack('a', 'red', { x: 0, y: 0, width: 10, height: 10 }, rawCount)] });
+      const blocked = photoCashoutReducer(confirmAttempt, { type: 'confirmCount', id: 'detected-1' });
+      expect(blocked.lines[0]!.countConfirmed, label).toBe(false);
+      expect(blocked.error, label).toContain('whole number of chips');
+    }
+  });
+
+  it('keeps valid photo counts as clean estimates', () => {
+    for (const rawCount of [1, 25, MAX_STACK_COUNT]) {
+      const [line] = linesFromDetections([stack('a', 'red', { x: 0, y: 0, width: 10, height: 10 }, rawCount)], currency);
+      expect(line!.needsVerification, String(rawCount)).toBe(false);
+      expect(line!.countError, String(rawCount)).toBeNull();
+      expect(line!.flags, String(rawCount)).not.toContain('invalid_count');
+      expect(line!.count, String(rawCount)).toBe(rawCount);
+      expect(line!.countText, String(rawCount)).toBe(String(rawCount));
+      expect(lineCountInvalid(line!), String(rawCount)).toBe(false);
+    }
+  });
+
+  it('clears the invalid photo count once the banker enters a whole count', () => {
+    const state = photoCashoutReducer(initialPhotoCashout(bindPhotoCashout(table(), 'p1', 'op-1'), currency), {
+      type: 'detections', currency, photo: { width: 30, height: 30 },
+      detections: [stack('a', 'red', { x: 0, y: 0, width: 10, height: 10 }, 2.7)],
+    });
+    expect(state.lines[0]!.flags).toContain('invalid_count');
+    const corrected = photoCashoutReducer(state, { type: 'count', id: 'detected-1', count: '5' });
+    expect(corrected.lines[0]!.count).toBe(5);
+    expect(corrected.lines[0]!.countError).toBeNull();
+    expect(corrected.lines[0]!.flags).not.toContain('invalid_count');
+    expect(corrected.lines[0]!.countConfirmed).toBe(true);
+  });
+});
+
 describe('photo cash-out whole-chip count validation', () => {
   it('rejects malformed, blank, zero and above-limit counts without coercing or retaining a payable count', () => {
     for (const value of ['1.5', '-5', '1e2', '12a', 'abc', '', '   ', '0', '1000']) {

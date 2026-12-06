@@ -15,7 +15,8 @@ export type StackFlag =
   | 'unseparated'
   | 'dark_stripes'
   | 'sparse_fill'
-  | 'no_layers';
+  | 'no_layers'
+  | 'invalid_count';
 export type StackBox = { x: number; y: number; width: number; height: number };
 export type DetectedStack = {
   id: string;
@@ -228,7 +229,8 @@ export function initialPhotoCashout(binding: PhotoCashoutBinding, currency: stri
 
 export function linesFromDetections(detections: readonly DetectedStack[], currency: string): PhotoCashoutLine[] {
   return detections.map((stack, index) => {
-    const uncertain = stack.confidence !== 'high' || stack.flags.length > 0;
+    const invalidCount = !Number.isFinite(stack.rawCount) || !Number.isInteger(stack.rawCount) || stack.rawCount < 1 || stack.rawCount > MAX_STACK_COUNT;
+    const uncertain = stack.confidence !== 'high' || stack.flags.length > 0 || invalidCount;
     const count = Math.max(1, normalizeCount(stack.rawCount));
     return {
       id: `detected-${index + 1}`,
@@ -236,13 +238,13 @@ export function linesFromDetections(detections: readonly DetectedStack[], curren
       label: stack.label || `Stack ${index + 1}`,
       colorFamily: stack.colorFamily,
       count,
-      countText: String(count),
-      countError: null,
+      countText: invalidCount ? '' : String(count),
+      countError: invalidCount ? `Photo count is not a whole number from 1 to ${MAX_STACK_COUNT}. Enter the count.` : null,
       denomination: '0',
       denominationText: '',
       denominationError: parseDenominationInput('', currency).error,
       confidence: stack.confidence,
-      flags: [...stack.flags],
+      flags: invalidCount ? [...new Set([...stack.flags, 'invalid_count' as StackFlag])] : [...stack.flags],
       needsVerification: uncertain,
       countConfirmed: false,
       denominationConfirmed: false,
@@ -325,6 +327,7 @@ function applyCountText(line: PhotoCashoutLine, text: string): PhotoCashoutLine 
     countText: text,
     countError: check.error,
     countConfirmed: check.count !== null,
+    flags: check.count === null ? line.flags : line.flags.filter(flag => flag !== 'invalid_count'),
     source: line.source === 'manual' ? 'manual' : 'edited',
   };
 }

@@ -210,9 +210,9 @@ function syntheticSliver(chips = 24, width = 260, chipHeight = 10) {
   return { rgba, width, height };
 }
 
-function syntheticScene(width: number, height: number) {
+function syntheticScene(width: number, height: number, background: readonly [number, number, number] = [24, 32, 28]) {
   const rgba = new Uint8ClampedArray(width * height * 4);
-  for (let i = 0; i < width * height; i++) { rgba[i * 4] = 24; rgba[i * 4 + 1] = 32; rgba[i * 4 + 2] = 28; rgba[i * 4 + 3] = 255; }
+  for (let i = 0; i < width * height; i++) { rgba[i * 4] = background[0]; rgba[i * 4 + 1] = background[1]; rgba[i * 4 + 2] = background[2]; rgba[i * 4 + 3] = 255; }
   return { rgba, width, height };
 }
 
@@ -452,6 +452,16 @@ describe('vision on obscured and touching stacks', () => {
     expect(stacks.length).toBeGreaterThan(0);
     expect(stacks.some(stack => stack.confidence === 'high')).toBe(false);
     expect(stacks.some(stack => stack.flags.includes('occluded') && stack.confidence === 'low')).toBe(true);
+  });
+
+  it('does not split one stack into a phantom high-confidence piece under a lower-side occluder', () => {
+    const image = syntheticScene(300, 320, [28, 88, 56]);
+    paintStack(image, 20, 60, 50, 12, 100);
+    paintBand(image, 110, image.width - 1, 50 + 8 * 12, image.height - 1, [22, 30, 26]);
+    const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+    expect(stacks.length).toBeLessThanOrEqual(1);
+    expect(stacks.some(stack => stack.confidence === 'high' && !stack.flags.includes('occluded'))).toBe(false);
+    expect(stacks.every(stack => stack.confidence === 'low' && stack.flags.includes('occluded'))).toBe(true);
   });
 
   it('separates two touching same-color stacks at their rim shading', () => {

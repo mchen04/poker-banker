@@ -356,20 +356,20 @@ function columnSpan(mask: Mask, width: number, height: number, x: number): Span 
   return bestLength >= 10 ? { top: bestTop, bottom: bestBottom } : null;
 }
 
-function splitAt(piece: { x0: number; x1: number; family: Family; forceLow: boolean }, cuts: number[], minimumWidth: number) {
+function splitAt(piece: { x0: number; x1: number; family: Family; forceLow: boolean; occluded?: boolean }, cuts: number[], minimumWidth: number) {
   const ordered = [...new Set(cuts)].filter(cut => cut > piece.x0 + minimumWidth - 1 && cut < piece.x1 - minimumWidth + 1).sort((left, right) => left - right);
   const pieces: (typeof piece)[] = [];
   let start = piece.x0;
   for (const cut of ordered) {
     if (cut - start < minimumWidth || piece.x1 - cut + 1 < minimumWidth) continue;
-    pieces.push({ x0: start, x1: cut - 1, family: piece.family, forceLow: piece.forceLow });
+    pieces.push({ x0: start, x1: cut - 1, family: piece.family, forceLow: piece.forceLow, occluded: piece.occluded });
     start = cut;
   }
-  pieces.push({ x0: start, x1: piece.x1, family: piece.family, forceLow: piece.forceLow });
+  pieces.push({ x0: start, x1: piece.x1, family: piece.family, forceLow: piece.forceLow, occluded: piece.occluded });
   return pieces;
 }
 
-function splitSilhouette(mask: Mask, lum: Float32Array, width: number, height: number, piece: { x0: number; x1: number; family: Family; forceLow: boolean }, minimumWidth: number) {
+function splitSilhouette(mask: Mask, lum: Float32Array, width: number, height: number, piece: { x0: number; x1: number; family: Family; forceLow: boolean; occluded?: boolean }, minimumWidth: number) {
   const spans: (Span | null)[] = [];
   const tops: number[] = [], bottoms: number[] = [];
   for (let x = piece.x0; x <= piece.x1; x++) {
@@ -381,7 +381,7 @@ function splitSilhouette(mask: Mask, lum: Float32Array, width: number, height: n
   const observedHeight = median(bottoms) - median(tops) + 1;
   const step = Math.max(8, Math.round(observedHeight * 0.25));
   const minSegment = Math.max(minimumWidth, Math.round((piece.x1 - piece.x0 + 1) * 0.25));
-  let stepCut = -1, bestStep = 0;
+  let stepCut = -1, bestStep = 0, bestTopDifference = 0, bestBottomDifference = 0;
   const tolerance = Math.max(3, Math.round(step * 0.25));
   const purity = (values: number[], center: number) => values.filter(value => Math.abs(value - center) <= tolerance).length / values.length;
   for (let cut = piece.x0 + minSegment; cut <= piece.x1 - minSegment + 1; cut++) {
@@ -397,16 +397,18 @@ function splitSilhouette(mask: Mask, lum: Float32Array, width: number, height: n
     const leftBottom = median(leftBottoms), rightBottom = median(rightBottoms);
     const agreement = Math.min(purity(leftTops, leftTop), purity(rightTops, rightTop), purity(leftBottoms, leftBottom), purity(rightBottoms, rightBottom));
     if (agreement < 0.8) continue;
-    const difference = Math.max(
-      Math.abs(leftTop - rightTop),
-      Math.abs(leftBottom - rightBottom),
-    );
+    const topDifference = Math.abs(leftTop - rightTop);
+    const bottomDifference = Math.abs(leftBottom - rightBottom);
+    const difference = Math.max(topDifference, bottomDifference);
     const score = difference * agreement;
-    if (score > bestStep) { bestStep = score; stepCut = cut; }
+    if (score > bestStep) { bestStep = score; stepCut = cut; bestTopDifference = topDifference; bestBottomDifference = bottomDifference; }
   }
-  const grouped = bestStep >= step * 0.8 ? [stepCut] : [];
+  const topStep = bestStep >= step * 0.8 && bestTopDifference >= step * 0.8;
+  const bottomOnlyStep = bestStep >= step * 0.8 && bestTopDifference < step * 0.8 && bestBottomDifference >= step * 0.8;
+  const grouped = topStep ? [stepCut] : [];
   const segments = splitAt(piece, grouped, minSegment);
   const result: (typeof segments) = [];
+  let splitByRim = false;
   for (const segment of segments) {
     const segmentWidth = segment.x1 - segment.x0 + 1;
     if (segmentWidth < minimumWidth * 2) { result.push(segment); continue; }
@@ -456,8 +458,11 @@ function splitSilhouette(mask: Mask, lum: Float32Array, width: number, height: n
     }
     const deepest = valleys.sort((left, right) => right.depth - left.depth)[0];
     if (!deepest) { result.push(segment); continue; }
-    result.push(...splitAt(segment, [deepest.center], minimumWidth));
+    const rimSegments = splitAt(segment, [deepest.center], minimumWidth);
+    if (rimSegments.length > 1) splitByRim = true;
+    result.push(...rimSegments);
   }
+  if (bottomOnlyStep && !splitByRim && !topStep) return [{ ...(result[0] ?? piece), occluded: true }];
   return result;
 }
 
@@ -669,7 +674,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     expanded.push({ x0: start, x1: piece.x1, family: piece.family, forceLow: true });
   }
   const minimumWidth = Math.max(7, Math.round(workWidth * 0.02));
-  const separated: { x0: number; x1: number; family: Family; forceLow: boolean }[] = [];
+  const separated: { x0: number; x1: number; family: Family; forceLow: boolean; occluded?: boolean }[] = [];
   for (const piece of expanded) separated.push(...(piece.forceLow ? [piece] : splitSilhouette(mask, lum, workWidth, workHeight, piece, minimumWidth)));
   const claimed = new Uint8Array(workWidth);
   for (const piece of separated) for (let x = piece.x0; x <= piece.x1; x++) claimed[x] = 1;
@@ -824,6 +829,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (boundaryPhase !== null && boundaryPhase < 0.3 && bottom - top > pitch * 2 && bottom < workHeight - 2) flags.push('occluded');
     const adjacency = adjacentOffset(pixels, mask, workWidth, workHeight, run.x0, run.x1, run.family, top, bottom, weak ? Math.max(6, stackWidth * 0.09) : pitch, signature.rgb, claimed);
     if (adjacency) flags.push('occluded');
+    if (run.occluded) flags.push('occluded');
 
     const centroids: number[] = [];
     const step = Math.max(1, Math.round(stackHeight / 24));
