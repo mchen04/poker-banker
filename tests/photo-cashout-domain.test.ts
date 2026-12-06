@@ -576,3 +576,72 @@ describe('photo cash-out player binding guard', () => {
     if (plan.ok) expect(plan.entry).toEqual({ amount_minor: '13500', paid_now: true, method: 'venmo', note: 'chips counted at the table' });
   });
 });
+
+describe('photo cash-out replacement generation', () => {
+  it('clears the verified draft immediately and blocks review, freeze and save while the next photo loads', () => {
+    const confirmed = photoCashoutReducer(ready(review()), { type: 'review' });
+    expect(planCashout(confirmed, table()).ok).toBe(true);
+    const loading = photoCashoutReducer(confirmed, { type: 'beginPhoto', requestId: 1 });
+    expect(loading).toMatchObject({ phase: 'capture', loadingPhoto: true, photoSeq: 1, detections: [], lines: [], photo: null, manualSeq: 0, completenessConfirmed: false });
+    const blockedReview = photoCashoutReducer(loading, { type: 'review' });
+    expect(blockedReview.phase).toBe('capture');
+    expect(blockedReview.error).toContain('finish loading');
+    const blockedFreeze = photoCashoutReducer(loading, { type: 'freeze', currency });
+    expect(blockedFreeze.frozen).toBe(false);
+    expect(blockedFreeze.phase).toBe('capture');
+    expect(blockedFreeze.error).toContain('finish loading');
+    const plan = planCashout(loading, table());
+    expect(plan.ok).toBe(false);
+    if (!plan.ok) expect(plan.error).toContain('finish loading');
+  });
+
+  it('keeps failed replacements cleared and unconfirmable', () => {
+    const verified = photoCashoutReducer(ready(review()), { type: 'review' });
+    const loading = photoCashoutReducer(verified, { type: 'beginPhoto', requestId: 2 });
+    const unsupported = photoCashoutReducer(loading, { type: 'unsupported', message: 'That file is not an image.', requestId: 2 });
+    expect(unsupported).toMatchObject({ phase: 'capture', loadingPhoto: false, detections: [], lines: [], photo: null, completenessConfirmed: false, error: 'That file is not an image.' });
+    expect(photoCashoutReducer(unsupported, { type: 'review' }).phase).toBe('capture');
+    expect(planCashout(unsupported, table()).ok).toBe(false);
+    const empty = photoCashoutReducer(photoCashoutReducer(verified, { type: 'beginPhoto', requestId: 3 }), { type: 'noDetections', message: 'No stacks found', photo: { width: 10, height: 10 }, requestId: 3 });
+    expect(empty).toMatchObject({ phase: 'capture', loadingPhoto: false, detections: [], lines: [], completenessConfirmed: false, error: 'No stacks found' });
+    expect(photoCashoutReducer(empty, { type: 'review' }).phase).toBe('capture');
+    expect(planCashout(empty, table()).ok).toBe(false);
+  });
+
+  it('ignores late or out-of-order results from a superseded photo', () => {
+    const loading = photoCashoutReducer(review(), { type: 'beginPhoto', requestId: 5 });
+    const current = photoCashoutReducer(loading, { type: 'detections', requestId: 5, currency, photo: { width: 200, height: 100 }, detections: [stack('z', 'green', { x: 10, y: 10, width: 30, height: 40 }, 6)] });
+    expect(current.lines).toHaveLength(1);
+    expect(current.photoSeq).toBe(5);
+    expect(photoCashoutReducer(current, { type: 'beginPhoto', requestId: 4 })).toBe(current);
+    expect(photoCashoutReducer(current, { type: 'detections', requestId: 4, currency, photo: { width: 300, height: 200 }, detections: [stack('a', 'red', { x: 10, y: 10, width: 40, height: 80 }, 15), stack('b', 'red', { x: 60, y: 20, width: 40, height: 60 }, 8)] })).toBe(current);
+    expect(photoCashoutReducer(current, { type: 'noDetections', requestId: 4, message: 'stale', photo: null })).toBe(current);
+    expect(photoCashoutReducer(current, { type: 'unsupported', requestId: 4, message: 'stale' })).toBe(current);
+    expect(current.lines[0]).toMatchObject({ count: 6, countConfirmed: false, denomination: '0', denominationConfirmed: false });
+  });
+
+  it('lets a newer failed selection supersede an older in-flight decode', () => {
+    const loading = photoCashoutReducer(ready(review()), { type: 'beginPhoto', requestId: 6 });
+    const unsupported = photoCashoutReducer(loading, { type: 'unsupported', message: 'That file is not an image.', requestId: 7 });
+    expect(unsupported).toMatchObject({ phase: 'capture', loadingPhoto: false, photoSeq: 7, lines: [], detections: [], photo: null });
+    expect(photoCashoutReducer(unsupported, { type: 'detections', requestId: 6, currency, photo: { width: 200, height: 100 }, detections: [stack('z', 'green', { x: 10, y: 10, width: 30, height: 40 }, 6)] })).toBe(unsupported);
+  });
+
+  it('starts a successful replacement with unconfirmed counts, unset values and unchecked completeness', () => {
+    const verified = photoCashoutReducer(ready(review()), { type: 'review' });
+    const loading = photoCashoutReducer(verified, { type: 'beginPhoto', requestId: 8 });
+    const replacement = photoCashoutReducer(loading, { type: 'detections', requestId: 8, currency, photo: { width: 200, height: 100 }, detections: [stack('z', 'green', { x: 10, y: 10, width: 30, height: 40 }, 6)] });
+    expect(replacement).toMatchObject({ phase: 'review', loadingPhoto: false, photoSeq: 8, completenessConfirmed: false });
+    expect(replacement.lines).toHaveLength(1);
+    expect(replacement.lines[0]).toMatchObject({ count: 6, countConfirmed: false, denomination: '0', denominationText: '', denominationConfirmed: false, source: 'detected' });
+    expect(photoCashoutReducer(replacement, { type: 'review' }).phase).toBe('review');
+    expect(planCashout(replacement, table()).ok).toBe(false);
+  });
+
+  it('refuses hand entry while a photo is loading or before one is decoded', () => {
+    const loading = photoCashoutReducer(review(), { type: 'beginPhoto', requestId: 9 });
+    expect(photoCashoutReducer(loading, { type: 'hand' })).toBe(loading);
+    const fresh = initialPhotoCashout(bindPhotoCashout(table(), 'p1', 'op-1'), currency);
+    expect(photoCashoutReducer(fresh, { type: 'hand' })).toBe(fresh);
+  });
+});

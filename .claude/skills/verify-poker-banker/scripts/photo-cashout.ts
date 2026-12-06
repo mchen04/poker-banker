@@ -45,6 +45,13 @@ export default async function (context: RecipeContext) {
   await expect(page.getByTestId('photo-line-1')).toBeVisible();
   await step('photo-annotated-clear');
 
+  await page.getByTestId('photo-input-upload').setInputFiles(clearPhoto);
+  await expect(page.getByTestId('photo-line-count-1')).toHaveValue('4');
+  await expect(page.getByTestId('photo-line-denomination-1')).toHaveValue('');
+  await expect(page.getByTestId('photo-completeness')).not.toBeChecked();
+  await expect(page.getByTestId('photo-review')).toBeDisabled();
+  await step('photo-replacement-resets-review');
+
   await page.getByTestId('photo-mode-color').click();
   await expect(page.getByTestId('photo-mode-color')).toHaveAttribute('aria-checked', 'true');
   await page.getByTestId('photo-line-count-1').fill('5');

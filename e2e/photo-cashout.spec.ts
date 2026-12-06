@@ -44,6 +44,61 @@ async function attachStackPhoto(page: Page) {
   });
 }
 
+async function holdNextDecode(page: Page) {
+  await page.evaluate(() => {
+    const scope = window as unknown as { __releaseDecode?: () => Promise<unknown>; __holdNextDecode?: boolean; __decodeWrapped?: boolean };
+    const original = window.createImageBitmap;
+    if (typeof original !== 'function') throw new Error('createImageBitmap is unavailable');
+    if (!scope.__decodeWrapped) {
+      scope.__decodeWrapped = true;
+      window.createImageBitmap = ((...args: Parameters<typeof createImageBitmap>) => {
+        if (scope.__holdNextDecode) {
+          scope.__holdNextDecode = false;
+          return new Promise<ImageBitmap>((resolve, reject) => { scope.__releaseDecode = () => Promise.resolve(original(...args)).then(resolve, reject); });
+        }
+        return original(...args);
+      }) as typeof createImageBitmap;
+    }
+    scope.__holdNextDecode = true;
+  });
+}
+
+async function releaseHeldDecode(page: Page) {
+  await page.evaluate(async () => {
+    const scope = window as unknown as { __releaseDecode?: () => Promise<unknown> };
+    const release = scope.__releaseDecode;
+    scope.__releaseDecode = undefined;
+    if (release) await release();
+  });
+}
+
+async function attachNonImageFile(page: Page) {
+  await page.getByTestId('photo-input-upload').evaluate(element => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['not an image'], 'notes.txt', { type: 'text/plain' }));
+    const input = element as HTMLInputElement;
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+async function verifyEveryStack(page: Page, value = '5') {
+  const lines = await page.locator('.chip-line').count();
+  for (let index = 1; index <= lines; index++) {
+    const confirmCount = page.getByTestId(`photo-line-confirm-count-${index}`);
+    await confirmCount.click();
+    await expect(confirmCount).toHaveText('Count verified');
+    const denomination = page.getByTestId(`photo-line-denomination-${index}`);
+    await denomination.fill(value);
+    await expect(denomination).toHaveValue(value);
+    await expect(page.getByTestId(`photo-line-value-state-${index}`)).toHaveText('Value verified');
+    await expect(confirmCount).toHaveText('Count verified');
+  }
+  await page.getByTestId('photo-completeness').check();
+  await expect(page.getByTestId('photo-completeness')).toBeChecked();
+  await expect(page.getByTestId('photo-review')).toBeEnabled();
+}
+
 async function attachUncertainStackPhoto(page: Page) {
   const input = page.getByTestId('photo-input-upload');
   await expect(input).toBeEnabled();
@@ -688,6 +743,95 @@ test.describe('Photo cash out', () => {
     await expect(page.locator('.photo-preview')).toBeVisible();
     await expect(page.locator('.stack-badge')).toHaveCount(0);
     expect((await current(page)).entries).toEqual([]);
+  });
+
+  test('clears a verified draft immediately when a replacement photo is still decoding', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo pending replacement');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await expect(page.locator('.chip-line')).toHaveCount(2);
+    await verifyEveryStack(page);
+    const firstCounts = await Promise.all([1, 2].map(index => page.getByTestId(`photo-line-count-${index}`).inputValue()));
+    const firstTotal = (firstCounts.reduce((sum, value) => sum + Number(value) * 5, 0)).toFixed(2);
+    await expect(page.getByTestId('photo-total')).toContainText(`$${firstTotal}`);
+    await holdNextDecode(page);
+    await attachStackPhoto(page);
+    await expect(page.getByTestId('photo-loading')).toBeVisible();
+    await expect(page.locator('.chip-line')).toHaveCount(0);
+    await expect(page.locator('[data-testid^="stack-badge-"]')).toHaveCount(0);
+    await expect(page.getByTestId('photo-review')).toHaveCount(0);
+    await expect(page.getByTestId('photo-confirm-step')).toHaveCount(0);
+    await expect(page.getByTestId('photo-total')).toHaveCount(0);
+    await expect(page.locator('.photo-preview')).toHaveCount(0);
+    await expect(page.getByTestId('photo-add-by-hand')).toHaveCount(0);
+    await page.getByTestId('photo-manual-back').click();
+    await expect(page.getByTestId('money-amount')).toBeVisible();
+    expect((await current(page)).entries).toEqual([]);
+    await page.getByTestId('photo-cashout-open').click();
+    await expect(page.getByTestId('photo-input-upload')).toBeEnabled();
+    await holdNextDecode(page);
+    await attachStackPhoto(page);
+    await expect(page.getByTestId('photo-loading')).toBeVisible();
+    await page.getByRole('dialog').getByRole('button', { name: 'Close sheet' }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await releaseHeldDecode(page);
+    await page.waitForTimeout(400);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect((await current(page)).entries).toEqual([]);
+  });
+
+  test('clears a verified draft and writes nothing when the replacement cannot be read', async ({ page }) => {
+    const { player, other } = await startTable(page, 'Photo failed replacement');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await verifyEveryStack(page);
+    await attachNonImageFile(page);
+    await expect(page.getByRole('alert')).toContainText('That file is not an image.');
+    await expect(page.locator('.chip-line')).toHaveCount(0);
+    await expect(page.locator('[data-testid^="stack-badge-"]')).toHaveCount(0);
+    await expect(page.getByTestId('photo-review')).toHaveCount(0);
+    await expect(page.getByTestId('photo-add-by-hand')).toHaveCount(0);
+    await expect(page.locator('.photo-preview')).toHaveCount(0);
+    const state = await current(page);
+    expect(state.entries).toEqual([]);
+    expect(state.players.find(candidate => candidate.id === other.id)!.cashed_out_minor).toBe('0');
+  });
+
+  test('ignores a late decode from a superseded replacement and saves only the newest photo', async ({ page }) => {
+    const { player, other } = await startTable(page, 'Photo superseded replacement');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await verifyEveryStack(page);
+    await holdNextDecode(page);
+    await attachStackPhoto(page);
+    await expect(page.getByTestId('photo-loading')).toBeVisible();
+    await attachUncertainStackPhoto(page);
+    await expect(page.getByTestId('photo-loading')).toHaveCount(0);
+    await expect(page.locator('.chip-line')).toHaveCount(3);
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+    await expect(page.getByTestId('photo-completeness')).not.toBeChecked();
+    for (const index of [1, 2, 3]) await expect(page.getByTestId(`photo-line-denomination-${index}`)).toHaveValue('');
+    const counts = await Promise.all([1, 2, 3].map(index => page.getByTestId(`photo-line-count-${index}`).inputValue()));
+    await releaseHeldDecode(page);
+    await page.waitForTimeout(400);
+    await expect(page.locator('.chip-line')).toHaveCount(3);
+    expect(await Promise.all([1, 2, 3].map(index => page.getByTestId(`photo-line-count-${index}`).inputValue()))).toEqual(counts);
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+    await verifyEveryStack(page);
+    const expectedMinor = counts.reduce((sum, value) => sum + Number(value) * 5, 0) * 100;
+    await page.getByTestId('photo-review').click();
+    await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
+    await page.getByTestId('photo-confirm').click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect.poll(async () => (await current(page)).entries.filter(entry => entry.kind === 'cash_out').length).toBe(1);
+    const state = await current(page);
+    const cashOuts = state.entries.filter(entry => entry.kind === 'cash_out');
+    expect(cashOuts[0]!.amount_minor).toBe(String(expectedMinor));
+    expect(cashOuts[0]!.player_id).toBe(player.id);
+    expect(state.players.find(candidate => candidate.id === other.id)!.cashed_out_minor).toBe('0');
   });
 
 });

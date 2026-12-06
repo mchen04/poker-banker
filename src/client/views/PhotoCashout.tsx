@@ -166,9 +166,10 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   const [photo, dispatch] = useReducer(photoCashoutReducer, starting);
   const [imageUrl, setImageUrl] = useState('');
   const [localError, setLocalError] = useState('');
-  const [reading, setReading] = useState(false);
   const [saving, setSaving] = useState(false);
   const submitting = useRef(false);
+  const mountedRef = useRef(true);
+  const photoRequestRef = useRef(0);
   const lineRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [stage, setStage] = useState<StageSize>(() => initialStageSize(photo.photo ?? undefined));
@@ -177,6 +178,10 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   const placeholders = quickDenominations(currency, state!.session.big_blind_minor);
 
   useEffect(() => () => { if (imageUrl) URL.revokeObjectURL(imageUrl); }, [imageUrl]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; photoRequestRef.current += 1; };
+  }, []);
 
   useLayoutEffect(() => {
     const element = stageRef.current;
@@ -194,6 +199,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
 
   function close() {
     if (saving) return;
+    photoRequestRef.current += 1;
     dispatch({ type: 'thaw' });
     open(null);
   }
@@ -202,25 +208,28 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
+    const requestId = ++photoRequestRef.current;
+    setLocalError('');
+    setImageUrl(previous => { if (previous) URL.revokeObjectURL(previous); return ''; });
     if (!file.type.startsWith('image/')) {
-      dispatch({ type: 'unsupported', message: 'That file is not an image. Choose a photo taken at the table.' });
+      dispatch({ type: 'unsupported', message: 'That file is not an image. Choose a photo taken at the table.', requestId });
       return;
     }
-    setLocalError('');
-    setReading(true);
+    dispatch({ type: 'beginPhoto', requestId });
+    let image: Awaited<ReturnType<typeof readFile>> | null = null;
     try {
-      const image = await readFile(file);
+      image = await readFile(file);
+      if (!mountedRef.current || requestId !== photoRequestRef.current) { URL.revokeObjectURL(image.url); return; }
       const stacks = analyzeChipPixels(image.data.data, image.width, image.height);
-      setImageUrl(previous => { if (previous) URL.revokeObjectURL(previous); return image.url; });
+      setImageUrl(image.url);
       if (!stacks.length) {
-        dispatch({ type: 'noDetections', message: 'Could not read clear stacks from this photo. Hold the camera level with the side of separated stacks, avoid glossy table glare, or add stacks by hand.', photo: { width: image.width, height: image.height } });
+        dispatch({ type: 'noDetections', message: 'Could not read clear stacks from this photo. Hold the camera level with the side of separated stacks, avoid glossy table glare, or add stacks by hand.', photo: { width: image.width, height: image.height }, requestId });
       } else {
-        dispatch({ type: 'detections', detections: stacks, currency, photo: { width: image.width, height: image.height } });
+        dispatch({ type: 'detections', detections: stacks, currency, photo: { width: image.width, height: image.height }, requestId });
       }
     } catch (problem) {
-      dispatch({ type: 'unsupported', message: problem instanceof Error ? problem.message : 'This photo could not be read' });
-    } finally {
-      setReading(false);
+      if (image) URL.revokeObjectURL(image.url);
+      if (mountedRef.current && requestId === photoRequestRef.current) dispatch({ type: 'unsupported', message: problem instanceof Error ? problem.message : 'This photo could not be read', requestId });
     }
   }
 
@@ -290,9 +299,9 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
             ? { testId: 'photo-completeness-hint', text: 'Check “Every stack is accounted for”.' }
             : null;
   const badgePlan = useMemo(() => planBadges(photo.detections, { width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }, stage), [photo.detections, photo.photo, stage]);
-  const captureLabel = reading ? 'Reading photo…' : 'Take photo';
-  const captureInput = <input data-testid="photo-input-camera" className="sr-only" type="file" accept="image/*" capture="environment" aria-label="Take photo of the chip stacks" disabled={!draft.ready || reading} onChange={event => { void choose(event); }} />;
-  const uploadInput = <input data-testid="photo-input-upload" className="sr-only" type="file" accept="image/*" aria-label="Attach an existing chip stack photo" disabled={!draft.ready || reading} onChange={event => { void choose(event); }} />;
+  const captureLabel = photo.loadingPhoto ? 'Reading photo…' : 'Take photo';
+  const captureInput = <input data-testid="photo-input-camera" className="sr-only" type="file" accept="image/*" capture="environment" aria-label="Take photo of the chip stacks" disabled={!draft.ready || saving} onChange={event => { void choose(event); }} />;
+  const uploadInput = <input data-testid="photo-input-upload" className="sr-only" type="file" accept="image/*" aria-label="Attach an existing chip stack photo" disabled={!draft.ready || saving} onChange={event => { void choose(event); }} />;
 
   if (!player) return <Sheet title={title} close={close} leadingClose><p>The selected player is no longer at this table.</p></Sheet>;
 
@@ -302,9 +311,10 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
         <p className="money-player" data-testid="photo-player">{player.display_name}</p>
         <p className="hint">Photos stay on this device and are never uploaded. Nothing is saved until you confirm.</p>
         <div className="photo-actions">
-          <label className={`button-like primary${reading ? ' is-busy' : ''}`} aria-disabled={reading}>{captureLabel}{captureInput}</label>
+          <label className={`button-like primary${photo.loadingPhoto ? ' is-busy' : ''}`} aria-busy={photo.loadingPhoto}>{captureLabel}{captureInput}</label>
           <label className="button-like">Attach existing photo{uploadInput}</label>
         </div>
+        {photo.loadingPhoto && <p className="hint" role="status" data-testid="photo-loading">Reading the photo. Stacks stay cleared until it finishes.</p>}
         {error && <ErrorText text={error} />}
         {photo.photo && <button type="button" className="wide" data-testid="photo-add-by-hand" onClick={() => dispatch({ type: 'hand' })}>Add stacks by hand</button>}
         <button type="button" className="wide" data-testid="photo-manual-back" onClick={() => open({ kind: 'cash_out', player: playerId })}>Back to manual cash-out</button>

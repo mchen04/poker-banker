@@ -71,6 +71,8 @@ export type PhotoCashoutState = {
   currency: string;
   completenessConfirmed: boolean;
   error: string | null;
+  photoSeq: number;
+  loadingPhoto: boolean;
 };
 export const MAX_STACK_COUNT = 999;
 export const QUICK_DENOMINATIONS = [1, 5, 25, 100] as const;
@@ -219,6 +221,8 @@ export function initialPhotoCashout(binding: PhotoCashoutBinding, currency: stri
     currency,
     completenessConfirmed: false,
     error: null,
+    photoSeq: 0,
+    loadingPhoto: false,
   };
 }
 
@@ -289,6 +293,7 @@ export function detectedState(state: PhotoCashoutState, detections: readonly Det
     currency,
     completenessConfirmed: false,
     error: null,
+    loadingPhoto: false,
   };
 }
 
@@ -348,9 +353,10 @@ function manualLine(seq: number): PhotoCashoutLine {
 }
 
 export type PhotoCashoutAction =
-  | { type: 'detections'; detections: DetectedStack[]; currency: string; photo: { width: number; height: number } }
-  | { type: 'unsupported'; message: string }
-  | { type: 'noDetections'; message: string; photo: { width: number; height: number } | null }
+  | { type: 'beginPhoto'; requestId: number }
+  | { type: 'detections'; detections: DetectedStack[]; currency: string; photo: { width: number; height: number }; requestId?: number }
+  | { type: 'unsupported'; message: string; requestId?: number }
+  | { type: 'noDetections'; message: string; photo: { width: number; height: number } | null; requestId?: number }
   | { type: 'hand' }
   | { type: 'mode'; mode: AssignmentMode }
   | { type: 'count'; id: string; count: string }
@@ -383,16 +389,24 @@ function hugeTotal(lines: readonly PhotoCashoutLine[]): boolean {
 export function photoCashoutReducer(state: PhotoCashoutState, action: PhotoCashoutAction): PhotoCashoutState {
   if (state.frozen && !['thaw', 'fail'].includes(action.type)) return state;
   switch (action.type) {
+    case 'beginPhoto':
+      if (action.requestId < state.photoSeq) return state;
+      return { ...state, phase: 'capture', loadingPhoto: true, detections: [], lines: [], photo: null, manualSeq: 0, completenessConfirmed: false, frozen: false, error: null, photoSeq: action.requestId };
     case 'detections':
+      if (action.requestId !== undefined && action.requestId !== state.photoSeq) return state;
       return detectedState(state, action.detections, action.currency, action.photo);
     case 'noDetections':
-      return { ...state, phase: 'capture', detections: [], lines: [], photo: action.photo, manualSeq: 0, completenessConfirmed: false, error: action.message };
+      if (action.requestId !== undefined && action.requestId !== state.photoSeq) return state;
+      return { ...state, phase: 'capture', loadingPhoto: false, detections: [], lines: [], photo: action.photo, manualSeq: 0, completenessConfirmed: false, error: action.message };
     case 'hand': {
+      if (state.loadingPhoto || !state.photo) return state;
       const line = manualLine(1);
-      return { ...state, phase: 'review', detections: [], lines: [line], manualSeq: 1, completenessConfirmed: false, error: null };
+      return { ...state, phase: 'review', loadingPhoto: false, detections: [], lines: [line], manualSeq: 1, completenessConfirmed: false, error: null };
     }
-    case 'unsupported':
-      return { ...state, phase: 'capture', detections: [], lines: [], photo: null, manualSeq: 0, completenessConfirmed: false, error: action.message };
+    case 'unsupported': {
+      if (action.requestId !== undefined && action.requestId < state.photoSeq) return state;
+      return { ...state, phase: 'capture', loadingPhoto: false, detections: [], lines: [], photo: null, manualSeq: 0, completenessConfirmed: false, error: action.message, photoSeq: action.requestId ?? state.photoSeq + 1 };
+    }
     case 'mode':
       return { ...state, mode: action.mode, error: null };
     case 'count': {
@@ -438,6 +452,7 @@ export function photoCashoutReducer(state: PhotoCashoutState, action: PhotoCasho
     case 'occurredAt':
       return { ...state, occurredAt: action.occurredAt };
     case 'review': {
+      if (state.loadingPhoto) return { ...state, error: 'Wait for the photo to finish loading before review' };
       const lines = normalizeLines(state.lines);
       if (!lines.length) return { ...state, error: 'Add at least one stack before reviewing' };
       const invalidCount = invalidCountCount(lines);
@@ -453,6 +468,7 @@ export function photoCashoutReducer(state: PhotoCashoutState, action: PhotoCasho
     case 'back':
       return { ...state, phase: 'review', error: null };
     case 'freeze': {
+      if (state.loadingPhoto) return { ...state, error: 'Wait for the photo to finish loading before confirming' };
       const invalidCount = invalidCountCount(state.lines);
       if (invalidCount) return { ...state, error: `Enter a whole number of chips from 1 to ${MAX_STACK_COUNT} for every stack, or remove the stack` };
       if (invalidValueCount(state.lines)) return { ...state, error: 'Enter a chip value above zero for every stack, or remove the stack' };
@@ -472,6 +488,7 @@ export function photoCashoutReducer(state: PhotoCashoutState, action: PhotoCasho
 export type CashoutEntry = { amount_minor: string; paid_now: boolean; method?: PaymentMethod; note?: string };
 export type CashoutPlan = { ok: true; entry: CashoutEntry } | { ok: false; error: string };
 export function planCashout(state: PhotoCashoutState, session: SessionState): CashoutPlan {
+  if (state.loadingPhoto) return { ok: false, error: 'Wait for the photo to finish loading before confirming' };
   const problem = checkBinding(state.binding, session);
   if (problem) return { ok: false, error: bindingMessage(problem, session) };
   if (!state.lines.length) return { ok: false, error: 'Add at least one stack before confirming' };
