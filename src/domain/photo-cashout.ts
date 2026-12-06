@@ -238,7 +238,7 @@ export function initialPhotoCashout(binding: PhotoCashoutBinding, currency: stri
 export function linesFromDetections(detections: readonly DetectedStack[], currency: string): PhotoCashoutLine[] {
   return detections.map((stack, index) => {
     const invalidCount = !Number.isFinite(stack.rawCount) || !Number.isInteger(stack.rawCount) || stack.rawCount < 1 || stack.rawCount > MAX_STACK_COUNT;
-    const uncertain = stack.confidence !== 'high' || stack.flags.length > 0 || invalidCount;
+    const uncertain = true;
     const count = Math.max(1, normalizeCount(stack.rawCount));
     return {
       id: `detected-${index + 1}`,

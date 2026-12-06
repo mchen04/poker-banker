@@ -350,28 +350,42 @@ function interiorSeam(lum: Float32Array, width: number, x0: number, x1: number, 
   };
   const runs: { start: number; width: number }[] = [];
   let runStart = -1;
+  let runShare = 0;
   for (let x = start; x <= end + 1; x++) {
     let dark = false;
+    let share = 0;
     if (x <= end) {
       let count = 0;
       for (let y = top; y <= bottom; y++) {
         const baseline = baselineAt(x, y);
-        if (baseline > 0 && lum[y * width + x]! < baseline - Math.max(4, baseline * 0.08)) count++;
+        if (baseline > 0 && lum[y * width + x]! < baseline - Math.max(1.2, baseline * 0.012)) count++;
       }
-      dark = count / rows >= 0.68;
+      share = count / rows;
+      dark = share >= 0.65;
     }
     if (dark) {
-      if (runStart < 0) runStart = x;
+      if (runStart < 0) { runStart = x; runShare = 0; }
+      runShare = Math.max(runShare, share);
     } else if (runStart >= 0) {
-      if (x - runStart <= seamCap) runs.push({ start: runStart, width: x - runStart });
+      const runWidth = x - runStart;
+      if ((runWidth >= 3 || runShare >= 0.85) && runWidth <= seamCap) runs.push({ start: runStart, width: runWidth });
       runStart = -1;
     }
   }
-  if (runStart >= 0 && end + 1 - runStart <= seamCap) runs.push({ start: runStart, width: end + 1 - runStart });
-  if (runs.length === 1) return true;
+  if (runStart >= 0) {
+    const runWidth = end + 1 - runStart;
+    if ((runWidth >= 3 || runShare >= 0.85) && runWidth <= seamCap) runs.push({ start: runStart, width: runWidth });
+  }
+  if (runs.length === 1) {
+    const center = runs[0]!.start + runs[0]!.width / 2;
+    const left = center - x0, right = x1 - center;
+    return Math.min(left, right) / Math.max(1, Math.max(left, right)) >= 0.45;
+  }
   if (runs.length !== 2) return false;
-  const gap = runs[1]!.start - (runs[0]!.start + runs[0]!.width);
-  return gap >= span * 0.15;
+  const first = runs[0]!.start + runs[0]!.width / 2;
+  const second = runs[1]!.start + runs[1]!.width / 2;
+  const segments = [first - x0, second - first, x1 - second];
+  return Math.min(...segments) >= span * 0.18;
 }
 
 type Span = { top: number; bottom: number };
@@ -576,6 +590,34 @@ function bandReturnsToBackground(pixels: Uint8ClampedArray, width: number, heigh
   return false;
 }
 
+function occluderBelow(pixels: Uint8ClampedArray, width: number, height: number, x0: number, x1: number, innerLeft: number, innerRight: number, bottom: number, bgLum: number, body: readonly [number, number, number]) {
+  if (bottom >= height - 2) return false;
+  const depth = Math.max(3, Math.round(height * 0.03));
+  const from = bottom + 1;
+  const to = Math.min(height - 1, bottom + depth);
+  const below = averageColor(pixels, width, height, innerLeft, innerRight, from, to);
+  if (!below) return false;
+  if (below.lum > 200 && below.sat < 0.2) return false;
+  let sum = 0, sumSq = 0, samples = 0;
+  for (let y = from; y <= to; y++) {
+    for (let x = Math.max(0, innerLeft); x <= Math.min(width - 1, innerRight); x++) {
+      const value = 0.2126 * pixels[(y * width + x) * 4]! + 0.7152 * pixels[(y * width + x) * 4 + 1]! + 0.0722 * pixels[(y * width + x) * 4 + 2]!;
+      sum += value; sumSq += value * value; samples++;
+    }
+  }
+  if (!samples) return false;
+  const spread = Math.sqrt(Math.max(0, sumSq / samples - (sum / samples) ** 2));
+  if (spread > 16) return false;
+  const pad = Math.max(3, Math.round((x1 - x0 + 1) * 0.15));
+  const left = averageColor(pixels, width, height, Math.max(0, x0 - pad), x0 - 1, from, to);
+  const right = averageColor(pixels, width, height, Math.min(width - 1, x1 + 1), Math.min(width - 1, x1 + pad), from, to);
+  const sides = [left?.lum, right?.lum].filter((value): value is number => value !== undefined);
+  const localBg = sides.length ? Math.min(...sides) : bgLum;
+  const bgDistance = Math.abs(below.lum - localBg);
+  const bodyDistance = Math.abs(below.r - body[0]) + Math.abs(below.g - body[1]) + Math.abs(below.b - body[2]);
+  return bgDistance > Math.max(18, localBg * 0.35) && bodyDistance > 60 && Math.abs(below.lum - bgLum) > Math.max(18, bgLum * 0.35);
+}
+
 function adjacentOffset(pixels: Uint8ClampedArray, mask: Mask, width: number, height: number, x0: number, x1: number, family: Family, top: number, bottom: number, pitch: number, signature: [number, number, number], claimed: Uint8Array) {
   const target = FAMILIES.indexOf(family);
   const step = Math.max(6, Math.round(pitch * 1.5));
@@ -772,6 +814,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     const bandWidth = Math.max(2, bandRight - bandLeft + 1);
     const lumProfile = new Float32Array(workHeight);
     const dotProfile = new Float32Array(workHeight);
+    const rowQuartile = new Float32Array(workHeight);
     let minLum = 255, maxLum = 0;
     for (let y = top; y <= bottom; y++) {
       let total = 0;
@@ -786,6 +829,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
       lumProfile[y] = total / bandWidth;
       row.sort((a, b) => a - b);
       const median = row[Math.floor(row.length / 2)]!;
+      rowQuartile[y] = row[Math.floor(row.length * 0.25)]!;
       const range = maxLum - minLum;
       let dots = 0;
       for (let x = bandLeft; x <= bandRight; x++) {
@@ -825,23 +869,22 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     const rawPeaks = peaksOf(signal, top, bottom, minPeakDistance, Math.max(0.05, 0.12));
     const seamSignal = new Float32Array(workHeight);
     let seamAmplitude = 0;
-    if (run.family !== 'black') {
-      for (let y = top; y <= bottom; y++) {
-        const above = lumProfile[Math.max(top, y - 2)]!;
-        const below = lumProfile[Math.min(bottom, y + 2)]!;
-        const value = Math.max(0, (above + below) / 2 - lumProfile[y]!);
-        seamSignal[y] = value;
-        if (value > seamAmplitude) seamAmplitude = value;
-      }
-      if (seamAmplitude > 0) for (let y = top; y <= bottom; y++) seamSignal[y] = seamSignal[y]! / seamAmplitude;
+    for (let y = top; y <= bottom; y++) {
+      const above = rowQuartile[Math.max(top, y - 2)]!;
+      const below = rowQuartile[Math.min(bottom, y + 2)]!;
+      const value = Math.max(0, (above + below) / 2 - rowQuartile[y]!);
+      seamSignal[y] = value;
+      if (value > seamAmplitude) seamAmplitude = value;
     }
+    if (seamAmplitude > 0) for (let y = top; y <= bottom; y++) seamSignal[y] = seamSignal[y]! / seamAmplitude;
     const seamEstimate = seamAmplitude > 0 ? autocorrelationPitch(seamSignal, top, bottom, minPitch, maxPitch) : { pitch: 0, strength: 0 };
     const seamPitch = seamEstimate.pitch;
     const seamPeaks = seamPitch >= 2 ? peaksOf(smoothProfile(seamSignal, 1), top, bottom, Math.max(2, Math.round(seamPitch * 0.5)), 0.2) : [];
     const seamRatio = seamPitch >= 2 ? pitch / seamPitch : 1;
-    const seamMismatch = !weak && run.family !== 'black' && seamPitch >= 2 && seamEstimate.strength >= 0.3
-      && (seamRatio >= 1.35 || seamRatio <= 1 / 1.35);
-    const harmonicSeam = seamMismatch && seamRatio >= 1.6 && seamPeaks.length >= 3 && seamPeaks.length >= rawPeaks.length + 1;
+    const seamDisagrees = seamRatio >= 1.35 || seamRatio <= 1 / 1.35;
+    const seamMismatch = seamPitch >= 2 && seamDisagrees
+      && (seamEstimate.strength >= 0.4 || (run.family === 'black' && seamRatio >= 1.6));
+    const harmonicSeam = seamMismatch && seamRatio >= 1.6 && (seamPeaks.length >= 3 || run.family === 'black');
     let peakRows = rawPeaks;
     const edgeTolerance = Math.max(1, pitch * 0.15);
     peakRows = peakRows.filter(y => y >= top + pitch * 0.45 && (y <= bottom - minPeakDistance || y >= bottom - edgeTolerance));
@@ -879,7 +922,8 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     const lastLayerPeak = layerPeaks[layerPeaks.length - 1];
     const boundaryPhase = CHROMA.includes(run.family) && lastLayerPeak !== undefined ? ((bottom - lastLayerPeak) / pitch) % 1 : null;
     const adjacency = adjacentOffset(pixels, mask, workWidth, workHeight, run.x0, run.x1, run.family, top, bottom, weak ? Math.max(6, stackWidth * 0.09) : pitch, signature.rgb, claimed);
-    const occludedBoundary = Boolean((gapBelow && !gapBelow.bright) || (gapAbove && !gapAbove.bright) || returnsBelow || adjacency || run.occluded || (boundaryPhase !== null && boundaryPhase < 0.3 && bottom - top > pitch * 2 && bottom < workHeight - 2));
+    const occluder = occluderBelow(pixels, workWidth, workHeight, run.x0, run.x1, innerLeft, innerRight, bottom, clues.bgLum, signature.rgb);
+    const occludedBoundary = Boolean((gapBelow && !gapBelow.bright) || (gapAbove && !gapAbove.bright) || returnsBelow || adjacency || occluder || run.occluded || (boundaryPhase !== null && boundaryPhase < 0.3 && bottom - top > pitch * 2 && bottom < workHeight - 2));
     const fromPitch = Math.max(1, Math.round(stackHeight / pitch));
     const detectedPeaks = peakRows.length;
     const droppedPeaks = rawPeaks.filter(y => !peakRows.includes(y));
@@ -888,8 +932,8 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     const boundaryRecovery = run.family !== 'white' && !occludedBoundary && detectedPeaks >= 2 && droppedPeaks.length === 1 && droppedPeak !== undefined && fromPitch === detectedPeaks + 1 && droppedPeak > bottom - pitch * 0.75 && droppedPeak < bottom - edgeTolerance && signal[droppedPeak]! >= peakCeiling * 0.9;
     const fromPeaks = detectedPeaks + (boundaryRecovery ? 1 : 0);
     const repeatedSeams = fromPeaks >= 2;
-    let count = Math.max(1, Math.min(999, weak ? fromPitch : run.family === 'black' ? Math.max(fromPitch, fromPeaks + (repeatedSeams ? 1 : 0)) : repeatedSeams ? fromPeaks : fromPitch));
-    if (harmonicSeam) count = Math.max(1, Math.min(999, seamPeaks.length));
+    let count = Math.max(1, Math.min(999, weak ? fromPitch : run.family === 'black' ? Math.max(fromPitch, fromPeaks + (fromPeaks <= 3 ? 1 : 0)) : repeatedSeams ? fromPeaks : fromPitch));
+    if (harmonicSeam) count = Math.max(1, Math.min(999, Math.round(stackHeight / seamPitch)));
     const disagreement = repeatedSeams ? Math.abs(fromPeaks - fromPitch) : Math.abs(fromPitch - Math.max(1, fromPeaks));
 
     const flags: StackFlag[] = [];
@@ -908,6 +952,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (returnsBelow) flags.push('occluded');
     if (boundaryPhase !== null && boundaryPhase < 0.3 && bottom - top > pitch * 2 && bottom < workHeight - 2) flags.push('occluded');
     if (adjacency) flags.push('occluded');
+    if (occluder) flags.push('occluded');
     if (run.occluded) flags.push('occluded');
     if (joinedSeam) flags.push('unseparated');
 
@@ -946,24 +991,25 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (overlapping) flags.push('unseparated');
     if (aspect < 0.8 && strength < 0.32) flags.push('top_down');
 
-    let confidence: StackConfidence = 'high';
+    let confidence: StackConfidence = 'medium';
     if (mixed || flags.includes('low_contrast') || disagreement > 2 || (disagreement > 1 && fromPeaks < 3) || (repeatedSeams && disagreement >= 1 && scaled.scale < 1) || flags.includes('tilted')) confidence = 'medium';
     if (mixed && (disagreement > 2 || flags.includes('low_contrast') || flags.includes('tilted'))) confidence = 'low';
     if (flags.includes('top_down') || (flags.includes('reflection') && mixed)) confidence = 'low';
-    if (flags.includes('reflection') || flags.includes('edge_cut') || flags.includes('unseparated') || sparseFill) confidence = confidence === 'high' ? 'medium' : confidence;
-    if (seamMismatch) confidence = confidence === 'low' ? 'low' : 'medium';
+    if (flags.includes('reflection') || flags.includes('edge_cut') || flags.includes('unseparated') || sparseFill) confidence = 'low';
+    if (seamMismatch) confidence = 'low';
     if (!repeatedSeams) confidence = 'low';
     if (darkStripes) confidence = 'low';
     if (strength < 0.16) confidence = 'low';
     if (flags.includes('occluded') || flags.includes('reflection')) confidence = 'low';
     if (run.forceLow) { confidence = 'low'; flags.push('top_down', 'mixed_colors', 'occluded'); }
-    if (scaled.scale < 0.7 && repeatedSeams && confidence === 'high') {
+    if (scaled.scale < 0.7 && repeatedSeams && confidence !== 'low') {
       const fine = pitch > minPitch ? autocorrelationPitch(signal, top, bottom, 2, Math.max(2, Math.round(pitch) - 1)) : { pitch: 0, strength: 0 };
       const aliased = fine.pitch >= 2 && fine.strength >= 0.5 && pitch / fine.pitch >= 1.7;
-      if (aliased || strength < 0.5) { confidence = 'medium'; if (!flags.includes('pitch_mismatch')) flags.push('pitch_mismatch'); }
+      if (aliased || strength < 0.5) { confidence = 'low'; if (!flags.includes('pitch_mismatch')) flags.push('pitch_mismatch'); }
     }
-    if (scaled.scale < 0.7 && confidence === 'high' && ((pitch <= 10 && count >= 5) || (pitch > 10 && disagreement > 0))) { confidence = 'medium'; if (!flags.includes('pitch_mismatch')) flags.push('pitch_mismatch'); }
+    if (scaled.scale < 0.7 && confidence !== 'low' && ((pitch <= 10 && count >= 5) || (pitch > 10 && disagreement > 0))) { confidence = 'low'; if (!flags.includes('pitch_mismatch')) flags.push('pitch_mismatch'); }
 
+    if (flags.length > 0) confidence = 'low';
     const edgeFragment = run.forceLow && flags.includes('edge_cut') && stackWidth < workWidth * 0.1;
     if (edgeFragment) continue;
     const weakSupport = !repeatedSeams && (sparseFill || (run.forceLow && (stackWidth < workWidth * 0.08 || interior.fillShare < 0.7)) || (strength < 0.2 && interior.fillShare < 0.65));
@@ -1011,7 +1057,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
       if (gap > adjacency || gap < -2 || !verticallyAligned || !asymmetric || found[index]!.stack.colorFamily !== found[other]!.stack.colorFamily) continue;
       for (const item of [found[index]!, found[other]!]) {
         if (!item.stack.flags.includes('unseparated')) item.stack.flags.push('unseparated');
-        if (item.stack.confidence === 'high') item.stack.confidence = 'medium';
+        item.stack.confidence = 'low';
       }
     }
   }

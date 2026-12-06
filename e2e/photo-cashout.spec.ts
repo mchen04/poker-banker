@@ -1600,4 +1600,82 @@ test.describe('Photo cash out', () => {
     expect(state.players.find(candidate => candidate.id === other.id)!.cashed_out_minor).toBe('0');
   });
 
+
+  test('keeps the cash-out sheet modal while the photo chunk loads', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo lazy guard');
+    await openMoney(page, player.id, 'Cash out');
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/PhotoCashout-*.js', async route => { await gate; await route.continue(); });
+    await page.getByTestId('photo-cashout-open').click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveAttribute('aria-modal', 'true');
+    await expect(page.getByText('Loading photo cash-out…')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Close sheet' })).toBeVisible();
+    expect(await page.evaluate(() => document.body.style.overflow)).toBe('hidden');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    release();
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await expect(page.getByTestId('photo-input-upload')).toBeVisible();
+    await page.unroute('**/PhotoCashout-*.js');
+  });
+
+  test('ties every rail tag, outline, jump button and row together', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo association');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await expect(page.locator('[data-testid^="stack-tag-"]')).toHaveCount(2);
+    const colors = await page.evaluate(() => [...document.querySelectorAll('[data-testid^="stack-tag-"]')].map(element => getComputedStyle(element).backgroundColor));
+    expect(new Set(colors).size).toBe(2);
+    await page.getByTestId('stack-tag-2').click();
+    await expect(page.getByTestId('stack-tag-2')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('stack-badge-2')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.photo-stage .stack-box.is-selected')).toHaveCount(1);
+    await page.getByTestId('photo-line-count-1').focus();
+    await expect(page.getByTestId('stack-tag-1')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.photo-stage .stack-box.is-selected')).toHaveCount(1);
+    await page.getByTestId('photo-inspect-open').click();
+    await expect(page.getByTestId('inspect-tag-2')).toBeVisible();
+    await page.getByTestId('inspect-tag-2').click();
+    await expect(page.getByTestId('inspect-tag-2')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('photo-inspect-selection')).toContainText('Stack 2');
+    await expect(page.locator('.photo-inspect .stack-box.is-selected')).toHaveCount(1);
+    await page.getByTestId('photo-inspect-zoom').click();
+    await expect(page.locator('.photo-inspect .stack-box.is-selected')).toHaveCount(1);
+    await expect(page.getByTestId('inspect-tag-2')).toHaveAttribute('aria-pressed', 'true');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('photo-inspect')).toHaveCount(0);
+    await expect(page.getByTestId('photo-inspect-open')).toBeFocused();
+  });
+
+  test('warns that photo counts are estimates before any count on every viewport', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo estimate warning');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    for (const [width, height] of [[320, 568], [393, 852], [568, 320], [1440, 1000]] as const) {
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(150);
+      const note = page.getByTestId('photo-estimate-note');
+      await expect(note, `note ${width}x${height}`).toBeVisible();
+      const beforeRows = await page.evaluate(() => {
+        const noteElement = document.querySelector('[data-testid="photo-estimate-note"]');
+        const row = document.querySelector('[data-testid="photo-line-1"]');
+        return Boolean(noteElement && row && (noteElement.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING));
+      });
+      expect(beforeRows, `order ${width}x${height}`).toBe(true);
+      const overlap = await page.evaluate(() => {
+        const image = document.querySelector('.photo-stage img.photo-frame')!.getBoundingClientRect();
+        return [...document.querySelectorAll('[data-testid^="stack-tag-"]')].reduce((total, element) => {
+          const rect = element.getBoundingClientRect();
+          return total + Math.max(0, Math.min(rect.right, image.right) - Math.max(rect.left, image.left)) * Math.max(0, Math.min(rect.bottom, image.bottom) - Math.max(rect.top, image.top));
+        }, 0);
+      });
+      expect(overlap, `overlap ${width}x${height}`).toBe(0);
+    }
+  });
+
 });

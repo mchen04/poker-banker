@@ -332,10 +332,11 @@ describe('photo cash-out impossible detection counts', () => {
     }
   });
 
-  it('keeps valid photo counts as clean estimates', () => {
+  it('keeps valid photo counts as estimates that always need verification', () => {
     for (const rawCount of [1, 25, MAX_STACK_COUNT]) {
       const [line] = linesFromDetections([stack('a', 'red', { x: 0, y: 0, width: 10, height: 10 }, rawCount)], currency);
-      expect(line!.needsVerification, String(rawCount)).toBe(false);
+      expect(line!.needsVerification, String(rawCount)).toBe(true);
+      expect(line!.countConfirmed, String(rawCount)).toBe(false);
       expect(line!.countError, String(rawCount)).toBeNull();
       expect(line!.flags, String(rawCount)).not.toContain('invalid_count');
       expect(line!.count, String(rawCount)).toBe(rawCount);

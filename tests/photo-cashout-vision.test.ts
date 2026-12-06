@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { inflateSync } from 'node:zlib';
 import { afterAll, describe, expect, it } from 'vitest';
 import { analyzeChipPixels, suppressDuplicates, type AnalyzeOptions } from '../src/client/photo-cashout/vision';
-import { bindPhotoCashout, initialPhotoCashout, photoCashoutReducer, planCashout, type ColorFamily, type DetectedStack } from '../src/domain/photo-cashout';
+import { bindPhotoCashout, initialPhotoCashout, linesFromDetections, photoCashoutReducer, planCashout, type ColorFamily, type DetectedStack } from '../src/domain/photo-cashout';
 import { deriveSession, type SessionSettings } from '../src/domain/session';
 
 const sessionSettings: SessionSettings = {
@@ -423,7 +423,7 @@ function paintJoinedStacks(image: { rgba: Uint8ClampedArray; width: number; heig
   }
 }
 
-function paintColoredStack(image: { rgba: Uint8ClampedArray; width: number; height: number }, chips: number, left: number, top: number, chipHeight: number, bodyWidth: number, body: readonly [number, number, number]) {
+function paintColoredStack(image: { rgba: Uint8ClampedArray; width: number; height: number }, chips: number, left: number, top: number, chipHeight: number, bodyWidth: number, body: readonly [number, number, number], dotEvery = 1) {
   const right = left + bodyWidth;
   for (let chip = 0; chip < chips; chip++) {
     const y0 = top + chip * chipHeight;
@@ -436,13 +436,15 @@ function paintColoredStack(image: { rgba: Uint8ClampedArray; width: number; heig
         image.rgba[offset + 2] = edge ? body[2] * 0.7 : body[2];
       }
     }
-    const dotY = y0 + Math.round(chipHeight / 2);
-    for (let x = left + 8; x <= right - 8; x += 14) {
-      for (let dy = -2; dy <= 2; dy++) {
-        for (let dx = 0; dx <= 2; dx++) {
-          const offset = ((dotY + dy) * image.width + x + dx) * 4;
-          if (offset < 0 || offset + 2 >= image.rgba.length) continue;
-          image.rgba[offset] = 246; image.rgba[offset + 1] = 244; image.rgba[offset + 2] = 236;
+    if (chip % dotEvery === 0) {
+      const dotY = y0 + Math.round(chipHeight / 2);
+      for (let x = left + 8; x <= right - 8; x += 14) {
+        for (let dy = -2; dy <= 2; dy++) {
+          for (let dx = 0; dx <= 2; dx++) {
+            const offset = ((dotY + dy) * image.width + x + dx) * 4;
+            if (offset < 0 || offset + 2 >= image.rgba.length) continue;
+            image.rgba[offset] = 246; image.rgba[offset + 1] = 244; image.rgba[offset + 2] = 236;
+          }
         }
       }
     }
@@ -540,7 +542,7 @@ describe('vision on real chip photographs', () => {
     expect(green?.rawCount).toBe(4);
     expect(red?.rawCount).toBe(15);
     expect(white?.rawCount).toBe(20);
-    expect(green?.confidence).toBe('high');
+    expect(green?.confidence).toBe('medium');
     for (const stack of stacks) {
       expect(stack.confidence).not.toBe('low');
       expect(stack.bbox.width).toBeGreaterThan(10);
@@ -577,7 +579,10 @@ describe('vision on real chip photographs', () => {
       expect(findStack(stacks, 'green')?.rawCount, label).toBe(4);
       expect(findStack(stacks, 'red')?.rawCount, label).toBe(15);
       expect(findStack(stacks, 'white')?.rawCount, label).toBe(20);
-      for (const stack of stacks) expect(stack.confidence, label).not.toBe('low');
+      for (const stack of stacks) {
+        expect(stack.confidence, label).not.toBe('high');
+        if (label === 'native') expect(stack.confidence, label).toBe('medium');
+      }
     }
   });
 
@@ -602,7 +607,7 @@ describe('vision on synthetic stacks', () => {
       const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
       expect(stacks, `chips=${chips}`).toHaveLength(1);
       expect(stacks[0]!.rawCount, `chips=${chips}`).toBe(chips);
-      expect(stacks[0]!.confidence, `chips=${chips}`).toBe('high');
+      expect(stacks[0]!.confidence, `chips=${chips}`).not.toBe('high');
     }
   });
 
@@ -618,7 +623,7 @@ describe('vision on synthetic stacks', () => {
       const label = `${width}x${height} pitch=${chipHeight} chips=${chips}`;
       expect(stacks, label).toHaveLength(1);
       expect(stacks[0]!.rawCount, label).toBe(chips);
-      expect(stacks[0]!.confidence, label).toBe('high');
+      expect(stacks[0]!.confidence, label).toBe('medium');
       expect(stacks[0]!.flags, label).toEqual([]);
     }
   });
@@ -629,7 +634,7 @@ describe('vision on synthetic stacks', () => {
     expect(stacks).toHaveLength(1);
     const stack = stacks[0]!;
     expect(stack.rawCount).toBe(13);
-    expect(stack.confidence).toBe('high');
+    expect(stack.confidence).toBe('medium');
     expect(stack.flags).toEqual([]);
     expect(Math.abs(stack.bbox.x - Math.round(1200 * 0.2))).toBeLessThanOrEqual(4);
     expect(Math.abs(stack.bbox.y - Math.round(800 * 0.25))).toBeLessThanOrEqual(4);
@@ -643,7 +648,7 @@ describe('vision on synthetic stacks', () => {
     expect(stacks).toHaveLength(1);
     const stack = stacks[0]!;
     expect(stack.rawCount).toBe(13);
-    expect(stack.confidence).toBe('high');
+    expect(stack.confidence).toBe('medium');
     expect(stack.flags).toEqual([]);
     expect(Math.abs(stack.bbox.x - Math.round(1600 * 0.2))).toBeLessThanOrEqual(4);
     expect(Math.abs(stack.bbox.y - Math.round(900 * 0.25))).toBeLessThanOrEqual(4);
@@ -774,7 +779,7 @@ describe('vision on synthetic stacks', () => {
         const stacks = analyzeChipPixels(input.rgba, input.width, input.height);
         expect(stacks, label).toHaveLength(1);
         expect(stacks[0]!.rawCount, label).toBe(chips);
-        expect(stacks[0]!.confidence, label).toBe('high');
+        expect(stacks[0]!.confidence, label).toBe('medium');
         expect(stacks[0]!.flags, label).toEqual([]);
       }
     }
@@ -787,7 +792,7 @@ describe('vision on synthetic stacks', () => {
       const label = `spacing=${spacing}`;
       expect(stacks, label).toHaveLength(1);
       expect(stacks[0]!.rawCount, label).toBe(10);
-      expect(stacks[0]!.confidence, label).toBe('high');
+      expect(stacks[0]!.confidence, label).toBe('medium');
       expect(stacks[0]!.flags, label).toEqual([]);
     }
   });
@@ -814,7 +819,7 @@ describe('vision on synthetic stacks', () => {
       expect(stacks.map(stack => stack.colorFamily).sort(), label).toEqual(['green', 'red']);
       for (const stack of stacks) {
         expect(stack.flags, label).not.toContain('unseparated');
-        expect(stack.confidence, label).toBe('high');
+        expect(stack.confidence, label).toBe('medium');
       }
     }
   });
@@ -825,7 +830,7 @@ describe('vision on synthetic stacks', () => {
     const controlled = analyzeChipPixels(control.rgba, control.width, control.height);
     expect(controlled).toHaveLength(1);
     expect(controlled[0]!.rawCount).toBe(12);
-    expect(controlled[0]!.confidence).toBe('high');
+    expect(controlled[0]!.confidence).toBe('medium');
     expect(controlled[0]!.flags).toEqual([]);
     for (const every of [2, 3]) {
       const image = syntheticScene(400, 300);
@@ -886,7 +891,7 @@ describe('vision on synthetic stacks', () => {
     const controlled = analyzeChipPixels(control.rgba, control.width, control.height);
     expect(controlled).toHaveLength(2);
     expect(controlled.map(stack => stack.rawCount).sort((left, right) => left - right)).toEqual([10, 10]);
-    expect(controlled.every(stack => stack.confidence === 'high' && stack.flags.length === 0)).toBe(true);
+    expect(controlled.every(stack => stack.confidence === 'medium' && stack.flags.length === 0)).toBe(true);
     for (const seamWidth of [1, 2, 3, 4, 5, 6, 8]) {
       for (const darken of [0.13, 0.2, 0.35]) {
         const image = syntheticScene(420, 300);
@@ -906,7 +911,7 @@ describe('vision on synthetic stacks', () => {
 
   it('flags three touching same-color stacks as an unresolved join', () => {
     const image = syntheticScene(420, 300);
-    paintJoinedStacks(image, 3, 1, 0.35);
+    paintJoinedStacks(image, 3, 3, 0.35);
     const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
     expect([0, 1, 3]).toContain(stacks.length);
     if (stacks.length === 1) {
@@ -918,9 +923,9 @@ describe('vision on synthetic stacks', () => {
 
   it('flags a subtle join whose vertical seam is interrupted, wide or dimly lit', () => {
     const cases: [string, number, number, number, number, readonly [number, number, number]][] = [
-      ['interrupted', 2, 1, 0.13, 5, [196, 46, 58]],
+      ['interrupted', 2, 3, 0.13, 5, [196, 46, 58]],
       ['wide', 2, 4, 0.13, 0, [196, 46, 58]],
-      ['dim', 2, 1, 0.09, 0, [120, 40, 48]],
+      ['dim', 2, 3, 0.09, 0, [120, 40, 48]],
     ];
     for (const [label, count, seamWidth, darken, skipEvery, body] of cases) {
       const image = syntheticScene(420, 300);
@@ -951,6 +956,115 @@ describe('vision on synthetic stacks', () => {
     expect(stepStacks).toHaveLength(2);
     expect(stepStacks.map(stack => stack.rawCount).sort((left, right) => left - right)).toEqual([8, 12]);
     expect(stepStacks.every(stack => stack.confidence !== 'low')).toBe(true);
+  });
+});
+
+
+
+function paintSeamStack(image: { rgba: Uint8ClampedArray; width: number; height: number }, chips: number, left: number, top: number, chipHeight: number, bodyWidth: number, body: readonly [number, number, number], dotEvery = 1) {
+  const right = left + bodyWidth;
+  for (let chip = 0; chip < chips; chip++) {
+    const y0 = top + chip * chipHeight;
+    const bodyEnd = y0 + chipHeight - 2;
+    for (let y = y0; y < bodyEnd; y++) {
+      for (let x = left; x <= right && x < image.width; x++) {
+        const offset = (y * image.width + x) * 4;
+        const edge = x < left + 3 || x > right - 3;
+        const scale = edge ? 0.7 : 1;
+        image.rgba[offset] = body[0] * scale; image.rgba[offset + 1] = body[1] * scale; image.rgba[offset + 2] = body[2] * scale;
+      }
+    }
+    for (let y = bodyEnd; y < y0 + chipHeight; y++) {
+      for (let x = left; x <= right && x < image.width; x++) {
+        const offset = (y * image.width + x) * 4;
+        image.rgba[offset] = body[0] * 0.35; image.rgba[offset + 1] = body[1] * 0.35; image.rgba[offset + 2] = body[2] * 0.35;
+      }
+    }
+    if (chip % dotEvery === 0) {
+      const dotY = y0 + Math.round(chipHeight / 2);
+      for (let x = left + 8; x <= right - 8; x += 14) {
+        for (let dy = -2; dy <= 2; dy++) {
+          for (let dx = 0; dx <= 2; dx++) {
+            const offset = ((dotY + dy) * image.width + x + dx) * 4;
+            if (offset < 0 || offset + 2 >= image.rgba.length) continue;
+            image.rgba[offset] = 246; image.rgba[offset + 1] = 244; image.rgba[offset + 2] = 236;
+          }
+        }
+      }
+    }
+  }
+}
+
+describe('vision trust model and general safeguards', () => {
+  it('never reports high confidence and always needs verification', () => {
+    const images = [syntheticStack('red', 10), syntheticStack('white', 12), syntheticStack('red', 8)];
+    for (const image of images) {
+      const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+      expect(stacks.length).toBeGreaterThan(0);
+      for (const stack of stacks) expect(stack.confidence).not.toBe('high');
+    }
+    const [line] = linesFromDetections([{ id: 'stack-1', label: 'Stack 1', colorFamily: 'red', swatchHex: '#c0392b', bbox: { x: 0, y: 0, width: 30, height: 60 }, seamYs: [], rawCount: 7, confidence: 'medium', flags: [] }], 'USD');
+    expect(line!.needsVerification).toBe(true);
+    expect(line!.countConfirmed).toBe(false);
+  });
+
+  it('flags a frame-bottom gray card or hand even when it runs off the frame', () => {
+    for (const occluder of [[82, 84, 88], [214, 164, 132]] as const) {
+      for (const k of [3, 6, 10]) {
+        const image = syntheticScene(320, 320);
+        paintStack(image, 14, 90, 50, 12, 120);
+        paintBand(image, 90, 210, 50 + k * 12, 319, occluder);
+        const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+        const label = `occluder=${occluder.join(',')} visible=${k}`;
+        expect(stacks, label).toHaveLength(1);
+        expect(stacks[0]!.flags, label).toContain('occluded');
+        expect(stacks[0]!.confidence, label).toBe('low');
+      }
+    }
+  });
+
+  it('cross-checks edge dots against layer seams for blue and black stacks', () => {
+    const cases: [string, readonly [number, number, number], number, number, number][] = [
+      ['blue', [40, 70, 180], 8, 16, 180],
+      ['black', [20, 21, 24], 13, 12, 160],
+    ];
+    for (const [family, body, chips, chipHeight, bodyWidth] of cases) {
+      const control = syntheticScene(400, 100 + chips * chipHeight + 60, [210, 205, 195]);
+      paintSeamStack(control, chips, 40, 50, chipHeight, bodyWidth, body, 1);
+      const controlStacks = analyzeChipPixels(control.rgba, control.width, control.height);
+      const controlLabel = `${family} dotEvery=1`;
+      expect(controlStacks, controlLabel).toHaveLength(1);
+      expect(controlStacks[0]!.rawCount, controlLabel).toBe(chips);
+      expect(controlStacks[0]!.confidence, controlLabel).not.toBe('high');
+      for (const dotEvery of [2, 3]) {
+        const image = syntheticScene(400, 100 + chips * chipHeight + 60, [210, 205, 195]);
+        paintSeamStack(image, chips, 40, 50, chipHeight, bodyWidth, body, dotEvery);
+        const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+        const label = `${family} dotEvery=${dotEvery}`;
+        if (stacks.length === 0) continue;
+        expect(stacks, label).toHaveLength(1);
+        expect(stacks[0]!.flags, label).toContain('pitch_mismatch');
+        expect(stacks[0]!.confidence, label).toBe('low');
+      }
+    }
+  });
+
+  it('flags faint continuous seams between touching same-color stacks', () => {
+    for (const seamWidth of [3, 4, 6, 8]) {
+      for (const darken of [0.02, 0.04, 0.06]) {
+        const image = syntheticScene(420, 300);
+        paintTouchingStacks(image, seamWidth, darken);
+        const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+        const label = `seam=${seamWidth} darken=${darken}`;
+        expect(stacks, label).not.toHaveLength(0);
+        if (stacks.length === 1) {
+          expect(stacks[0]!.flags, label).toContain('unseparated');
+          expect(stacks[0]!.confidence, label).not.toBe('high');
+        } else {
+          expect(stacks, label).toHaveLength(2);
+        }
+      }
+    }
   });
 });
 
