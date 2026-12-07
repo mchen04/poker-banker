@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import type { Banker, BankerClient, OutboxItem } from '../data';
 import { deleteDraft, dismissDraftConflict, DraftConflictError, draftConflict, draftConflictNotice, draftConflictNotices, draftSaveFailed, hasRetainedDraft, enqueue, flushDraftWrites, prepareDraftSubmission, readDraft, replaySubmittedDraft, writeDraft, type DraftCursor, type DraftRequest, type RecoveredDraft, listRecoveredDrafts, resolveRecoveredDraft, editRecoveredDraft } from '../data';
 import type { LedgerEntry, SessionState } from '../../domain/session';
@@ -33,6 +33,18 @@ export function useClient() {
   return value;
 }
 export function money(value: string, currency: string) { return formatMoney(BigInt(value), currency); }
+export function amountPlaceholder(currency: string) { const exponent = currencyExponent(currency); return exponent === 0 ? '0' : `0.${'0'.repeat(exponent)}`; }
+export function useEntryTime(stored: string, fallback: string, store: (value: string) => void) {
+  const [typed, setTyped] = useState<string | null>(null);
+  const current = typed !== null && stored === typed;
+  return { value: current ? typed : stored || fallback, onChange: (event: ChangeEvent<HTMLInputElement>) => { setTyped(event.target.value); store(event.target.value); } };
+}
+export function revealField(id: string) {
+  requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+}
+export function useRevealError(id: string, error: string) {
+  useEffect(() => { if (error) revealField(id); }, [id, error]);
+}
 export function resultMoney(value: string, currency: string) {
   const amount = BigInt(value);
   return amount === 0n ? 'Even' : `${amount > 0n ? '+' : ''}${money(value, currency)}`;
@@ -333,7 +345,7 @@ export function DraftRecovery<T>({ recover, recovered, pending = false, notice =
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useFormBusy(busy || pending);
-  return <><p className="warning">This form was submitted here or in another tab and may already have been saved. Check the saved result before editing it or starting another.</p><ErrorText text={notice} /><ErrorText text={error === notice ? '' : error} /><button className="primary wide" disabled={busy || pending} onClick={() => { if (busy || pending) return; setBusy(true); setError(''); void recover().then(recovered).catch(problem => { setError(problem instanceof Error ? problem.message : 'Could not check the saved result'); setBusy(false); }); }}>{busy ? 'Checking saved result…' : 'Check saved result'}</button></>;
+  return <div className="draft-recovery"><p className="draft-recovery-title">May already be saved</p><p>This form was submitted here or in another tab and may already have been saved. Check the saved result before editing it or starting another.</p><ErrorText text={notice} /><ErrorText text={error === notice ? '' : error} /><button className="primary wide" disabled={busy || pending} onClick={() => { if (busy || pending) return; setBusy(true); setError(''); void recover().then(recovered).catch(problem => { setError(problem instanceof Error ? problem.message : 'Could not check the saved result'); setBusy(false); }); }}>{busy ? 'Checking saved result…' : 'Check saved result'}</button></div>;
 }
 export function useFormBusy(busy: boolean) {
   const setBusy = useClient().setFormBusy;
@@ -346,9 +358,12 @@ function recoveryFields(value: unknown): [string, unknown][] {
   const fields = value as Record<string, unknown>;
   return Object.entries(fields).filter(([key]) => !(key === 'amount' && fields.__recovery_raw_amount === true) && key !== 'op_id' && !key.startsWith('__') && !(key === 'amount_minor' && typeof fields.amount === 'string' && fields.amount.trim()));
 }
+const recoveryValueLabels: Record<string, string> = { buy_in: 'Buy-in', cash_out: 'Cash out', payment_in: 'Payment in', payment_out: 'Payment out', expense: 'Expense', cash: 'Cash', venmo: 'Venmo', zelle: 'Zelle' };
+const recoveryKindOptions = ['buy_in', 'cash_out', 'payment_in', 'payment_out', 'expense'];
+const recoveryMethodOptions = ['cash', 'venmo', 'zelle'];
 function RecoveredDraftFields({ value }: { value: unknown }) {
   const fields = recoveryFields(value);
-  return fields.length ? <dl>{fields.map(([key, value]) => <div key={key}><dt>{recoveryFieldLabels[key] ?? key.replaceAll('_', ' ')}</dt><dd>{typeof value === 'boolean' ? value ? 'Yes' : 'No' : typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value ?? '') || 'Not recorded'}</dd></div>)}</dl> : <p>No saved draft.</p>;
+  return fields.length ? <dl className="recovered-fields">{fields.map(([key, value]) => <div key={key}><dt>{recoveryFieldLabels[key] ?? key.replaceAll('_', ' ')}</dt><dd>{typeof value === 'boolean' ? value ? 'Yes' : 'No' : typeof value === 'object' && value !== null ? JSON.stringify(value) : typeof value === 'string' && (key === 'kind' || key === 'method' || key === 'replacement_method') && recoveryValueLabels[value] ? recoveryValueLabels[value] : String(value ?? '') || 'Not recorded'}</dd></div>)}</dl> : <p>No saved draft.</p>;
 }
 type RecoverySnapshot = (action: (value: Record<string, unknown>, observation: DraftCursor) => Promise<unknown>, allowReviewRequired?: boolean) => Promise<unknown>;
 function recoveredFieldsValue(value: unknown): Record<string, unknown> {
@@ -373,13 +388,16 @@ function RecoveredDraftEditor({ recovery, busy, act }: { recovery: RecoveredDraf
     const accepted = action !== 'discard' || !recovery.uncertain || window.confirm('This operation may already exist on the server. Discarding this draft does not undo a saved operation. Re-entering it may record it twice. Discard anyway?');
     if (accepted) void act(recovery, action, accepted, draft.withSnapshot);
   }
-  return <details className="warning" data-testid="recovered-draft"><summary>Review recovered edit</summary><h3>{recovery.label}</h3><p>Check the game for an earlier save before resubmitting. Your edits are saved on this device as you type.</p>{fields.map(([key, field]) => {
+  return <details className="warning recovered-editor" data-testid="recovered-draft"><summary>Review recovered edit</summary><h3 className="recovered-title">{recovery.label}</h3><p>Check the game for an earlier save before resubmitting. Your edits are saved on this device as you type.</p>{fields.map(([key, field]) => {
     const label = recoveryFieldLabels[key] ?? key.replaceAll('_', ' ');
     const change = (next: unknown) => draft.update({ ...value, [key]: next });
     const disabled = busy || !draft.ready || draft.submitted || draft.reviewRequired;
     if (existingPlayer && key === 'player_id') return <label key={key}>Player<select value={String(field)} onChange={event => change(event.target.value)} disabled={disabled}>{!roster.some(player => player.id === field) && <option value={String(field)}>Saved player</option>}{roster.map(player => <option key={player.id} value={player.id}>{player.display_name}</option>)}</select></label>;
+    const options = key === 'kind' ? recoveryKindOptions : key === 'method' || key === 'replacement_method' ? recoveryMethodOptions : null;
+    if (options && typeof field === 'string' && options.includes(field)) return <label key={key}>{label}<select value={field} onChange={event => change(event.target.value)} disabled={disabled}>{options.map(option => <option key={option} value={option}>{recoveryValueLabels[option]}</option>)}</select></label>;
+    if (typeof field === 'boolean') return <label key={key} className="check"><input type="checkbox" checked={field} onChange={event => change(event.target.checked)} disabled={disabled} />{label}</label>;
     return <label key={key}>{label}{typeof field === 'boolean' ? <input type="checkbox" checked={field} onChange={event => change(event.target.checked)} disabled={disabled} /> : field !== null && typeof field === 'object' ? <textarea value={json?.[key] ?? JSON.stringify(field)} onChange={event => draft.update({ ...value, __recovery_json: { ...json, [key]: event.target.value } })} disabled={disabled} /> : <input value={String(field ?? '')} onChange={event => change(typeof field === 'number' ? Number(event.target.value) : event.target.value === '' && field === null ? null : event.target.value)} disabled={disabled} />}</label>;
-  })}{recovery.request_error?.includes('currency is unavailable') && <><label>Session currency<select value={String(value.__recovery_currency ?? recovery.currency ?? '')} onChange={event => draft.update({ ...value, __recovery_currency: event.target.value })} disabled={busy || !draft.ready || draft.reviewRequired}><option value="">Choose the game's currency</option>{['USD', 'JPY', 'CAD', 'EUR', 'GBP', 'SGD', 'HKD', 'AUD'].map(currency => <option key={currency}>{currency}</option>)}</select></label><p className="hint">Choose the original session currency, then save this draft to review its amount before resubmitting.</p></>}{!recovery.request && <p>{recovery.request_error ?? 'The original request is unavailable. You can review, edit, copy, or discard these saved fields.'}</p>}<ErrorText text={draft.error || rosterError} />{draft.reviewRequired && <button type="button" disabled={busy} onClick={draft.acknowledgeReview}>Review saved draft</button>}<button type="button" disabled={busy || !draft.ready || draft.submitted || draft.reviewRequired} onClick={() => run('save')}>Save recovered draft</button>{recovery.request && <button type="button" disabled={busy || !draft.ready || draft.submitted || draft.reviewRequired} onClick={() => run('submit')}>Resubmit recovered draft</button>}<button type="button" disabled={busy || !draft.ready || draft.submitted} onClick={() => run('discard')}>Discard recovered draft</button></details>;
+  })}{recovery.request_error?.includes('currency is unavailable') && <><label>Session currency<select value={String(value.__recovery_currency ?? recovery.currency ?? '')} onChange={event => draft.update({ ...value, __recovery_currency: event.target.value })} disabled={busy || !draft.ready || draft.reviewRequired}><option value="">Choose the game's currency</option>{['USD', 'JPY', 'CAD', 'EUR', 'GBP', 'SGD', 'HKD', 'AUD'].map(currency => <option key={currency}>{currency}</option>)}</select></label><p className="hint">Choose the original session currency, then save this draft to review its amount before resubmitting.</p></>}{!recovery.request && <p>{recovery.request_error ?? 'The original request is unavailable. You can review, edit, copy, or discard these saved fields.'}</p>}<ErrorText text={draft.error || rosterError} /><div className="recovered-actions">{draft.reviewRequired && <button type="button" disabled={busy} onClick={draft.acknowledgeReview}>Review saved draft</button>}<button type="button" disabled={busy || !draft.ready || draft.submitted || draft.reviewRequired} onClick={() => run('save')}>Save recovered draft</button>{recovery.request && <button type="button" disabled={busy || !draft.ready || draft.submitted || draft.reviewRequired} onClick={() => run('submit')}>Resubmit recovered draft</button>}<button type="button" disabled={busy || !draft.ready || draft.submitted} onClick={() => run('discard')}>Discard recovered draft</button></div></details>;
 }
 
 export function DraftSaveStatus() {
@@ -459,7 +477,42 @@ if (typeof document !== 'undefined') document.addEventListener('focusin', event 
   if (target && !target.closest('[role="dialog"]')) externalFocus = target;
 }, true);
 
-export function Sheet({ title, children, close, closeLabel = 'Cancel', className = '' }: { title: string; children: ReactNode; close: () => void; leadingClose?: boolean; closeLabel?: string; className?: string }) {
+const lockedStyles = ['position', 'top', 'right', 'bottom', 'left', 'width', 'overflow'] as const;
+let openSheets = 0;
+let pageLock: { y: number; overflow: string; minHeight: string; body: Record<(typeof lockedStyles)[number], string> } | null = null;
+function fillViewport() {
+  document.documentElement.style.minHeight = `${window.innerHeight}px`;
+}
+function lockPage(y: number) {
+  openSheets += 1;
+  if (pageLock) return;
+  const root = document.documentElement.style;
+  const body = document.body.style;
+  pageLock = { y, overflow: root.overflow, minHeight: root.minHeight, body: Object.fromEntries(lockedStyles.map(name => [name, body[name]])) as Record<(typeof lockedStyles)[number], string> };
+  root.overflow = 'hidden';
+  fillViewport();
+  Object.assign(body, { position: 'fixed', top: `${-y}px`, right: '0px', bottom: '0px', left: '0px', width: '100%', overflow: 'hidden' });
+  window.addEventListener('resize', fillViewport);
+}
+function unlockPage() {
+  openSheets = Math.max(0, openSheets - 1);
+  if (openSheets > 0 || !pageLock) return;
+  const { y, overflow, minHeight, body } = pageLock;
+  pageLock = null;
+  window.removeEventListener('resize', fillViewport);
+  document.documentElement.style.overflow = overflow;
+  document.documentElement.style.minHeight = minHeight;
+  Object.assign(document.body.style, body);
+  window.scrollTo(0, y);
+}
+if (typeof window !== 'undefined' && window.visualViewport) {
+  const viewport = window.visualViewport;
+  const trackViewportTop = () => document.documentElement.style.setProperty('--viewport-top', `${Math.max(0, Math.round(viewport.offsetTop))}px`);
+  viewport.addEventListener('resize', trackViewportTop);
+  viewport.addEventListener('scroll', trackViewportTop);
+  trackViewportTop();
+}
+export function Sheet({ title, children, close, closeLabel = 'Cancel', className = '', hideClose = false }: { title: string; children: ReactNode; close: () => void; leadingClose?: boolean; closeLabel?: string; className?: string; hideClose?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const viewportNudge = useRef(false);
   const client = useContext(ClientContext);
@@ -469,6 +522,8 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
   busyRef.current = busy;
   const closeRef = useRef(close);
   closeRef.current = close;
+  const hideCloseRef = useRef(hideClose);
+  hideCloseRef.current = hideClose;
   useEffect(() => {
     sheetCloseCleanup?.();
     sheetCloseCleanup = null;
@@ -510,9 +565,10 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
     function keyboard(event: KeyboardEvent) {
       if (event.key === 'Escape') { event.preventDefault(); if (!busyRef.current) closeRef.current(); }
       if (event.key !== 'Tab' || !panel) return;
+      const scope = (hideCloseRef.current && panel.querySelector<HTMLElement>('[role="alertdialog"]')) || panel;
       event.preventDefault();
-      const fields = [...panel.querySelectorAll<HTMLElement>('button,input,select,textarea,a[href],summary,[tabindex]')].filter(element => element.tabIndex >= 0 && available(element));
-      if (!fields.length) { panel.focus(); return; }
+      const fields = [...scope.querySelectorAll<HTMLElement>('button,input,select,textarea,a[href],summary,[tabindex]')].filter(element => element.tabIndex >= 0 && available(element));
+      if (!fields.length) { scope.focus(); return; }
       const active = document.activeElement as HTMLElement | null;
       const index = active ? fields.indexOf(active) : -1;
       let cursor = event.shiftKey
@@ -524,7 +580,7 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
         if (document.activeElement === candidate) return;
         cursor = event.shiftKey ? (cursor - 1 + fields.length) % fields.length : (cursor + 1) % fields.length;
       }
-      panel.focus();
+      scope.focus();
     }
     document.addEventListener('keydown', keyboard);
     const trackInput = (event: Event) => {
@@ -532,17 +588,13 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
       if (target instanceof HTMLElement && target.matches('input,select,textarea')) hadInputFocus = true;
     };
     panel?.addEventListener('focusin', trackInput);
-    const oldOverflow = document.body.style.overflow;
-    const oldRootOverflow = document.documentElement.style.overflow;
-    document.body.style.overflow = 'hidden';
-    document.documentElement.style.overflow = 'hidden';
+    lockPage(savedScrollY);
     return () => {
       if (joinedSession) endSheetSession();
       observer.disconnect();
       document.removeEventListener('keydown', keyboard);
       panel?.removeEventListener('focusin', trackInput);
-      document.body.style.overflow = oldOverflow;
-      document.documentElement.style.overflow = oldRootOverflow;
+      unlockPage();
       sheetCloseCleanup?.();
       sheetCloseCleanup = null;
       const epoch = ++sheetCloseEpoch;
@@ -656,11 +708,14 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
         restoreMinHeight();
         releaseClose();
       }
+      function movedAway() {
+        if (Math.abs(window.scrollY - settledY) <= 1) return false;
+        const offset = window.visualViewport?.offsetTop ?? 0;
+        return !(offset > 0 || (startedWithViewport && Math.abs(window.scrollY - savedScrollY) <= 120));
+      }
       function onScroll() {
         if (Math.abs(window.scrollY - settledY) <= 1) return;
-        const offset = window.visualViewport?.offsetTop ?? 0;
-        const keyboardShift = offset > 0 || (startedWithViewport && Math.abs(window.scrollY - savedScrollY) <= 120);
-        if (keyboardShift) { scheduleViewportSettle(32); return; }
+        if (!movedAway()) { scheduleViewportSettle(32); return; }
         cancel();
       }
       const focused = document.activeElement as HTMLElement | null;
@@ -676,15 +731,13 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
       if (startedWithViewport || Math.abs(window.scrollY - savedScrollY) > 1) settleViewport();
       else settleScroll();
       viewportNudge.current = false;
-      later(() => {
+      const settleLater = () => {
+        if (movedAway()) { cancel(); return; }
         if (unsettled()) settleViewport();
-      }, 150);
-      later(() => {
-        if (unsettled()) settleViewport();
-      }, 300);
-      later(() => {
-        if (unsettled()) settleViewport();
-      }, 480);
+      };
+      later(settleLater, 150);
+      later(settleLater, 300);
+      later(settleLater, 480);
       frame(() => restore(true, true));
       later(() => restore(false, false), 80);
       later(() => {
@@ -698,42 +751,141 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
     const backdrop = panel?.parentElement;
     const viewport = window.visualViewport;
     let frame = 0;
-    const keepVisible = () => {
+    let reveal = false;
+    let userScrolled = false;
+    const viewportHeight = () => viewport?.height ?? window.innerHeight;
+    let lastHeight = viewportHeight();
+    const keepVisible = (adjust: boolean) => {
       cancelAnimationFrame(frame);
+      reveal = reveal || adjust;
       frame = requestAnimationFrame(() => {
+        const wanted = reveal && !userScrolled;
+        reveal = false;
         if (!panel || !backdrop) return;
-        const height = viewport?.height ?? window.innerHeight;
+        const height = viewportHeight();
         backdrop.dataset.compact = String(height < 480);
         backdrop.style.height = `${height}px`;
         backdrop.style.setProperty('--sheet-viewport-height', `${height}px`);
         backdrop.style.top = `${viewport?.offsetTop ?? 0}px`;
         backdrop.style.bottom = 'auto';
         if ((viewport?.offsetTop ?? 0) > 0) viewportNudge.current = true;
+        if (!wanted) return;
         const active = document.activeElement;
         if (!(active instanceof HTMLElement) || !panel.contains(active) || !active.matches('input,select,textarea')) return;
-        const body = active.closest<HTMLElement>('.form-body,.money-fields,.sheet-fields,.sheet-status');
+        const lines = active.closest<HTMLElement>('.photo-review-lines');
+        const body = lines && /auto|scroll/.test(getComputedStyle(lines).overflowY) ? lines : active.closest<HTMLElement>('.form-body,.money-fields,.sheet-fields,.sheet-status');
         if (!body) return;
         const field = active.getBoundingClientRect();
         const bounds = body.getBoundingClientRect();
+        const top = Math.max(16, parseFloat(getComputedStyle(body).scrollPaddingTop) || 0);
+        const anchor = active.closest<HTMLElement>('.chip-line, .amount-field, label, .segmented');
+        const anchorTop = anchor && body.contains(anchor) ? Math.min(field.top, anchor.getBoundingClientRect().top) : field.top;
+        const reach = field.bottom + bounds.top + top - anchorTop <= bounds.bottom - 16 ? anchorTop : field.top;
         if (field.bottom > bounds.bottom - 16) body.scrollTop += field.bottom - bounds.bottom + 16;
-        else if (field.top < bounds.top + 16) body.scrollTop -= bounds.top + 16 - field.top;
+        else if (reach < bounds.top + top) body.scrollTop -= bounds.top + top - reach;
       });
     };
-    keepVisible();
-    viewport?.addEventListener('resize', keepVisible);
-    viewport?.addEventListener('scroll', keepVisible);
-    window.addEventListener('resize', keepVisible);
-    panel?.addEventListener('focusin', keepVisible);
+    const resized = () => {
+      const height = viewportHeight();
+      const shrank = height < lastHeight - 1;
+      lastHeight = height;
+      keepVisible(shrank);
+    };
+    const moved = () => keepVisible(false);
+    const focused = () => {
+      userScrolled = false;
+      keepVisible(true);
+    };
+    const scrolledByUser = () => {
+      userScrolled = true;
+      reveal = false;
+    };
+    const pressed = (event: PointerEvent) => {
+      if (event.target instanceof HTMLElement && event.target.matches('.form-body,.money-fields,.sheet-fields,.photo-review-lines')) scrolledByUser();
+    };
+    keepVisible(false);
+    viewport?.addEventListener('resize', resized);
+    viewport?.addEventListener('scroll', moved);
+    window.addEventListener('resize', resized);
+    panel?.addEventListener('focusin', focused);
+    panel?.addEventListener('wheel', scrolledByUser, { passive: true });
+    panel?.addEventListener('touchmove', scrolledByUser, { passive: true });
+    panel?.addEventListener('pointerdown', pressed);
     return () => {
       cancelAnimationFrame(frame);
-      viewport?.removeEventListener('resize', keepVisible);
-      viewport?.removeEventListener('scroll', keepVisible);
-      window.removeEventListener('resize', keepVisible);
-      panel?.removeEventListener('focusin', keepVisible);
+      viewport?.removeEventListener('resize', resized);
+      viewport?.removeEventListener('scroll', moved);
+      window.removeEventListener('resize', resized);
+      panel?.removeEventListener('focusin', focused);
+      panel?.removeEventListener('wheel', scrolledByUser);
+      panel?.removeEventListener('touchmove', scrolledByUser);
+      panel?.removeEventListener('pointerdown', pressed);
+    };
+  }, []);
+  useEffect(() => {
+    const panel = ref.current;
+    if (!panel) return;
+    const tracked = new Set<HTMLElement>();
+    const sync = (element: HTMLElement) => {
+      const scrolled = String(element.scrollTop > 1);
+      const atBottom = String(element.scrollTop + element.clientHeight >= element.scrollHeight - 2);
+      if (element.dataset.scrolled !== scrolled) element.dataset.scrolled = scrolled;
+      if (element.dataset.atBottom !== atBottom) element.dataset.atBottom = atBottom;
+      const head = element.querySelector<HTMLElement>(':scope > .chip-lines-head, :scope > .photo-review-lines > .chip-lines-head');
+      if (!head) return;
+      const headStuck = String(element.scrollTop > 1 && head.getBoundingClientRect().top <= element.getBoundingClientRect().top + element.clientTop + 1);
+      if (element.dataset.headStuck !== headStuck) element.dataset.headStuck = headStuck;
+    };
+    const onScroll = (event: Event) => { if (event.currentTarget instanceof HTMLElement) sync(event.currentTarget); };
+    const resize = new ResizeObserver(entries => {
+      for (const entry of entries) {
+        const element = entry.target as HTMLElement;
+        const owner = tracked.has(element) ? element : element.parentElement;
+        if (owner && tracked.has(owner)) sync(owner);
+      }
+    });
+    const scan = () => {
+      const scrollable = new Set([...panel.querySelectorAll<HTMLElement>('.money-fields,.form-body,.photo-fields,.photo-review-lines,.sheet-fields')].filter(element => /auto|scroll/.test(getComputedStyle(element).overflowY)));
+      for (const element of tracked) {
+        if (scrollable.has(element) && element.isConnected) continue;
+        element.removeEventListener('scroll', onScroll);
+        element.removeEventListener('scrollend', onScroll);
+        delete element.dataset.scrolled;
+        delete element.dataset.atBottom;
+        delete element.dataset.headStuck;
+        tracked.delete(element);
+      }
+      resize.disconnect();
+      for (const element of scrollable) {
+        if (!tracked.has(element)) {
+          tracked.add(element);
+          element.addEventListener('scroll', onScroll, { passive: true });
+          element.addEventListener('scrollend', onScroll, { passive: true });
+        }
+        resize.observe(element);
+        for (const child of element.children) resize.observe(child);
+        sync(element);
+      }
+    };
+    let frame = 0;
+    const mutations = new MutationObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(scan);
+    });
+    mutations.observe(panel, { childList: true, subtree: true });
+    scan();
+    return () => {
+      cancelAnimationFrame(frame);
+      mutations.disconnect();
+      resize.disconnect();
+      for (const element of tracked) {
+        element.removeEventListener('scroll', onScroll);
+        element.removeEventListener('scrollend', onScroll);
+      }
     };
   }, []);
   const closeButton = <button type="button" className="icon-button sheet-close" aria-label={className.includes('money-sheet') ? closeLabel : 'Close sheet'} title={closeLabel} disabled={busy} onClick={close}><CloseIcon /></button>;
   return <div className="sheet-backdrop"><div className={`sheet ${className}`} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={ref}>
-    <div className="sheet-status">{updateBanner}<DraftSaveStatus /></div><header className="sheet-header"><h2 title={title}>{title}</h2>{closeButton}</header><div className="sheet-fields"><fieldset className="sheet-controls" disabled={busy}>{children}</fieldset></div>
+    <header className="sheet-header"><h2 title={title}>{title}</h2>{!hideClose && closeButton}</header><div className="sheet-status">{updateBanner}<DraftSaveStatus /></div><div className="sheet-fields"><fieldset className="sheet-controls" disabled={busy}>{children}</fieldset></div>
   </div></div>;
 }

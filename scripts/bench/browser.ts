@@ -170,7 +170,7 @@ export async function benchmarkBrowser(stack: Stack, engine: Engine, output: str
     await page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: paid ? 'Cash' : 'Unpaid', exact: true }).click();
     await page.getByText('Record an earlier time or note', { exact: true }).click();
     await typeInput(page.getByLabel('Note', { exact: true }), note);
-    const button = page.getByRole('button', { name: 'Save entry', exact: true });
+    const button = page.getByTestId('money-submit').or(page.getByRole('button', { name: 'Save entry', exact: true }));
     await button.evaluate(button => button.addEventListener('click', () => { performance.clearMarks('benchmark-save'); performance.mark('benchmark-save'); }, { once: true }));
     const displayed = page.evaluate(({ note, total }) => (window as ObservedWindow).__pbObserveSaved!(note, total), { note, total: formatMoney(BigInt(state.totals.on_table_minor ?? state.totals.discrepancy_minor ?? '0') + 100n, state.session.currency) });
     void displayed.catch(() => {});

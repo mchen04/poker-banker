@@ -108,7 +108,7 @@ export async function uxFollowups({ page, browser, baseURL, evidence, runId }: U
     const viewerContext = await newContextLike(page, browser, baseURL);
     try {
       const viewer = await viewerContext.newPage(); await viewer.goto(viewerLink);
-      await expect(viewer.getByTestId(`player-${owing.id}`)).toContainText('Owes $50.00');
+      await expect(viewer.getByTestId(`player-${owing.id}`)).toContainText('Owes bank $50.00');
       await expect(viewer.getByRole('navigation', { name: 'Table navigation' })).toHaveCount(0);
       for (const colorScheme of ['light', 'dark'] as const) {
         await viewer.emulateMedia({ colorScheme });
@@ -118,7 +118,7 @@ export async function uxFollowups({ page, browser, baseURL, evidence, runId }: U
       }
     } finally { await viewerContext.close(); }
     await nav.getByRole('button', { name: 'Players', exact: true }).click(); await expect(primary).toHaveText('Buy-in');
-    const rosterDebt = await page.getByTestId(`roster-player-${owing.id}`).getByText('Owes $50.00', { exact: true }).evaluate(element => ({ color: getComputedStyle(element).color, weight: Number(getComputedStyle(element).fontWeight), background: getComputedStyle(element.closest('.roster-list')!).backgroundColor }));
+    const rosterDebt = await page.getByTestId(`roster-player-${owing.id}`).getByText('Owes bank $50.00', { exact: true }).evaluate(element => ({ color: getComputedStyle(element).color, weight: Number(getComputedStyle(element).fontWeight), background: getComputedStyle(element.closest('.roster-list')!).backgroundColor }));
     await expect(page.getByTestId(`roster-player-${owing.id}`)).not.toContainText('Bank owes');
     const rosterZero = await page.getByTestId(`roster-player-${owing.id}`).locator('.roster-name > strong').evaluate(element => ({ color: getComputedStyle(element).color, weight: Number(getComputedStyle(element).fontWeight) }));
     expect(rosterDebt.color).not.toBe(rosterZero.color); expect(rosterDebt.weight).toBeGreaterThan(rosterZero.weight); expect(contrast(rosterDebt.color, rosterDebt.background)).toBeGreaterThanOrEqual(4.5);
@@ -129,7 +129,7 @@ export async function uxFollowups({ page, browser, baseURL, evidence, runId }: U
       await tap(page.getByTestId(`choose-buy-in-${owing.id}`)); await expect(page.getByTestId('money-player')).toHaveText(owing.display_name);
       await typeInput(page.getByTestId('money-amount'), '10');
       await tap(page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: 'Venmo', exact: true }));
-      await tap(page.getByRole('button', { name: 'Save entry', exact: true })); await settled();
+      await tap(page.getByTestId('money-submit')); await settled();
     });
     expect((await current(page)).session.id).toBe(session.session.id);
     await menu(page, 'Close session');
@@ -139,7 +139,7 @@ export async function uxFollowups({ page, browser, baseURL, evidence, runId }: U
     for (const row of blockerBounds) { expect(row.align).toBe('left'); expect(Math.abs(row.width - row.parent)).toBeLessThanOrEqual(1); expect(row.height).toBeGreaterThanOrEqual(44); }
     await page.getByRole('dialog').getByRole('button', { name: `Cash out ${owing.display_name}`, exact: true }).click();
     await expect(page.getByTestId('money-player')).toHaveText(owing.display_name);
-    await typeInput(page.getByTestId('money-amount'), '60'); await page.getByRole('button', { name: 'Save entry', exact: true }).click(); await settled();
+    await typeInput(page.getByTestId('money-amount'), '60'); await page.getByTestId('money-submit').click(); await settled();
     await money(page, paid.id, '50', { kind: 'Cash out', paid: true });
     await expect(primary).toHaveText('Buy-in');
     await measure('Close a balanced session', async tap => {

@@ -22,7 +22,7 @@ for (const failure of ['connection', 413] as const) {
     });
     await openMoney(page, player.id);
     await typeInput(page.getByTestId('money-amount'), '100');
-    await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+    await page.getByTestId('money-submit').click();
     await firstCommit;
     await expect(page.getByRole('button', { name: 'Check saved entry', exact: true })).toBeVisible();
     expect((await current(page)).entries.filter(entry => entry.kind === 'buy_in')).toHaveLength(1);

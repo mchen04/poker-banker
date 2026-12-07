@@ -24,12 +24,13 @@ async function mutate<T extends { op_id: string }>(c: AppContext, pool: Database
   return c.json(result.body, result.status as ContentfulStatusCode);
 }
 
-function assertOccurredAt(session: Pick<SessionSettings, 'started_at' | 'ended_at'>, occurredAt: string | null) {
+function assertOccurredAt(session: Pick<SessionSettings, 'started_at' | 'ended_at'>, occurredAt: string | null, serverNow: string, chip: boolean) {
   if (occurredAt === null) return;
-  if ((session.started_at !== null && Date.parse(occurredAt) < Date.parse(session.started_at)) ||
-      (session.ended_at !== null && Date.parse(occurredAt) > Date.parse(session.ended_at))) {
+  const at = Date.parse(occurredAt);
+  if (chip && ((session.started_at !== null && at < Date.parse(session.started_at)) || (session.ended_at !== null && at > Date.parse(session.ended_at)))) {
     throw new ApiError(400, 'outside_timer_bounds', 'Entry time must be inside the session timer');
   }
+  if (at > Date.parse(serverNow) + 120_000) throw new ApiError(400, 'outside_timer_bounds', 'Entry time cannot be in the future');
 }
 
 async function assertTimingEntries(db: Transaction, banker: string, id: string, start: string | null, end: string | null) {
@@ -256,7 +257,7 @@ export function createApp(pool: Database, config: Config = {}) {
     if (!seated.rowCount) notFound();
     if (seated.rows[0]!.removed_at !== null) conflict('player_removed', 'Restore this player before adding entries');
     const occurredAt = input.occurred_at ?? null;
-    if (input.kind === 'buy_in' || input.kind === 'cash_out') assertOccurredAt(row, occurredAt);
+    assertOccurredAt(row, occurredAt, await serverTime(db), input.kind === 'buy_in' || input.kind === 'cash_out');
     const revision = await bump(db, banker, id);
     if (input.kind === 'buy_in' && row.started_at === null && occurredAt !== null) {
       const started = await db.query(`UPDATE game_sessions SET started_at = $3 WHERE id = $1 AND banker_id = $2
@@ -310,7 +311,7 @@ export function createApp(pool: Database, config: Config = {}) {
     if (input.replacement_method !== undefined && !payment) throw new ApiError(400, 'invalid_request', 'Only a payment has a method');
     const replacing = input.replacement_amount_minor !== undefined || input.replacement_method !== undefined || input.replacement_occurred_at !== undefined;
     const replacementTime = input.replacement_occurred_at === undefined ? original.occurred_at : input.replacement_occurred_at;
-    if (replacing && (original.kind === 'buy_in' || original.kind === 'cash_out')) assertOccurredAt(row, replacementTime);
+    if (replacing) assertOccurredAt(row, replacementTime, await serverTime(db), original.kind === 'buy_in' || original.kind === 'cash_out');
     const revision = await bump(db, banker, id);
     await insertEntry(db, banker, id, revision, { ...original, voids_entry_id: original.id, restores_entry_id: null, removal_id: null });
     if (replacing) await insertEntry(db, banker, id, revision, {

@@ -335,7 +335,7 @@ export async function verifyUpdateReviewCases(options: UpdateJourneyOptions & { 
         await state.context.setOffline(true);
         await expect(queuePage.locator('meta[name="pb-release"]')).toHaveAttribute('content', legacyRelease);
         await draft(queuePage, queuedPlayer.id, '29', 'Venmo');
-        await queuePage.getByRole('button', { name: 'Save entry', exact: true }).click();
+        await queuePage.getByTestId('money-submit').or(queuePage.getByRole('button', { name: 'Save entry', exact: true })).click();
         await expect(queuePage.getByText('Not saved yet', { exact: true }).first()).toBeVisible();
         const queued = (await databaseSnapshot(queuePage)).outbox[0]!;
         expect(queued).toBeTruthy();

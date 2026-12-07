@@ -50,16 +50,16 @@ export function Auth({ signedIn, pendingCodes, pendingCursor, codesVisible, busy
     const key = draftKey(value.banker.id, 'account', 'recovery-codes');
     const problems: string[] = [];
     try { localStorage.setItem('pb-pending-codes', key); }
-    catch (problem) { problems.push(problem instanceof Error ? problem.message : 'Could not save the recovery-code reminder'); }
+    catch (problem) { problems.push(problem instanceof Error && (/quota/i.test(problem.name) || /quota/i.test(problem.message)) ? 'This device is out of storage space.' : problem instanceof Error ? problem.message : 'Could not save the recovery-code reminder'); }
     try { await writeDraft(key, value, codesCursor); if (retry) await flushDraftWrites(); }
     catch (problem) {
       if (problem instanceof DraftConflictError) {
         setBackupConflict(problem);
         setNotice('Recovery-code backup changed in another tab. Save the displayed codes before continuing.');
-      } else problems.push(problem instanceof Error ? problem.message : 'Could not save recovery codes on this device');
+      } else problems.push(problem instanceof Error && (/quota/i.test(problem.name) || /quota/i.test(problem.message)) ? 'This device is out of storage space.' : problem instanceof Error ? problem.message : 'Could not save recovery codes on this device');
     }
     setBackupFailed(problems.length > 0);
-    if (problems.length) setError(`Not saved on this device. Keep this page open and save your recovery codes. ${problems.join(' ')}`);
+    if (problems.length) setError(`Not saved on this device. Keep this page open and save your recovery codes. ${[...new Set(problems)].join(' ')}`);
     setWorking(false);
   }
   async function acknowledgeCodes() {
@@ -104,11 +104,11 @@ export function Auth({ signedIn, pendingCodes, pendingCursor, codesVisible, busy
     } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not sign in'); }
     finally { setWorking(false); }
   }
-  if (pending) return <main className="auth"><div className="brand-mark" aria-hidden="true">PB</div><p className="eyebrow">Keep your account</p><h1>Save your recovery codes</h1><p>Each code works once. Without your password or a code, your account cannot be recovered.</p><div className="recovery-codes" data-testid="recovery-codes">{pending.codes.map(value => <code key={value}>{value}</code>)}</div><ErrorText text={error} />{notice && <p role="status">{notice}</p>}{backupFailed && <button type="button" disabled={busy} onClick={() => { void saveCodes(pending, true); }}>{busy ? 'Saving draft…' : 'Retry saving draft'}</button>}<label className="check"><input type="checkbox" checked={saved} onChange={event => setSaved(event.target.checked)} />I saved these codes</label><button className="primary wide" disabled={!saved || busy} onClick={() => { void acknowledgeCodes(); }}>Continue to table</button></main>;
-  return <main className="auth"><div className="brand-mark" aria-hidden="true">PB</div><p className="eyebrow">Justin's home game</p><h1>{mode === 'login' ? 'Welcome to the bank' : mode === 'signup' ? 'Make room for game night' : 'Recover your account'}</h1><p>Track buy-ins, cash-outs, and payouts.</p><div className="segments" aria-label="Account access"><button type="button" aria-pressed={mode === 'login'} onClick={() => { setMode('login'); setError(''); }}>Sign in</button><button type="button" aria-pressed={mode === 'signup'} onClick={() => { setMode('signup'); setError(''); }}>Sign up</button></div><form onSubmit={submit}>
+  if (pending) return <main className="auth"><p className="brand-wordmark">Poker Banker</p><h1>Save your recovery codes</h1><p className="auth-lede">Each code works once. Without your password or a code, your account cannot be recovered.</p><div className="recovery-codes" data-testid="recovery-codes">{pending.codes.map(value => <code key={value}>{value}</code>)}</div><ErrorText text={error} />{notice && <p className="auth-notice" role="status">{notice}</p>}<div className={`recovery-actions${backupFailed ? ' has-retry' : ''}`}>{backupFailed && <button type="button" className="wide recovery-retry" disabled={busy} onClick={() => { void saveCodes(pending, true); }}>{busy ? 'Saving draft…' : 'Retry saving draft'}</button>}<label className="check"><input type="checkbox" checked={saved} onChange={event => setSaved(event.target.checked)} />I saved these codes</label><button className="primary wide" disabled={!saved || busy} onClick={() => { void acknowledgeCodes(); }}>Continue to table</button></div></main>;
+  return <main className="auth"><p className="brand-wordmark">Poker Banker</p><h1>{mode === 'login' ? 'Welcome to the bank' : mode === 'signup' ? 'Make room for game night' : 'Recover your account'}</h1><p className="auth-lede">Track buy-ins, cash-outs, and payouts.</p><div className="segments" aria-label="Account access"><button type="button" aria-pressed={mode === 'login'} onClick={() => { setMode('login'); setError(''); }}>Sign in</button><button type="button" aria-pressed={mode === 'signup'} onClick={() => { setMode('signup'); setError(''); }}>Sign up</button></div><form onSubmit={submit}>
     <label>Username<input autoComplete="username" autoCapitalize="none" value={username} onChange={event => setUsername(event.target.value)} required minLength={3} maxLength={32} /></label>
     {mode === 'recover' && <label>Recovery code<input autoComplete="off" value={code} onChange={event => setCode(event.target.value)} required /></label>}
     <label>{mode === 'recover' ? 'New password' : 'Password'}<input type="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} value={password} onChange={event => setPassword(event.target.value)} required minLength={mode === 'login' ? 1 : 10} /></label>
-    {mode !== 'login' && <p className="hint">Use at least 10 characters. Avoid a common password.</p>}<ErrorText text={error} />{notice && <p role="status">{notice}</p>}<button className="primary wide" disabled={busy}>{busy ? 'Please wait…' : mode === 'login' ? 'Sign in to table' : mode === 'signup' ? 'Create account' : 'Reset password'}</button>
-  </form><button className="text-button" type="button" onClick={() => { setMode('recover'); setError(''); }}>Recover account</button></main>;
+    {mode !== 'login' && <p className="hint">Use at least 10 characters. Avoid a common password.</p>}<ErrorText text={error} />{notice && <p className="auth-notice" role="status">{notice}</p>}<button className="primary wide" disabled={busy}>{busy ? 'Please wait…' : mode === 'login' ? 'Sign in to table' : mode === 'signup' ? 'Create account' : 'Reset password'}</button>
+  </form>{mode === 'recover' ? <button className="text-button auth-secondary" type="button" onClick={() => { setMode('login'); setError(''); }}>Back to sign in</button> : <button className="text-button auth-secondary" type="button" onClick={() => { setMode('recover'); setError(''); }}>Recover account</button>}</main>;
 }

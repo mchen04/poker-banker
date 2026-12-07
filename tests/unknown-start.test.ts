@@ -86,7 +86,9 @@ it('starts before future chip entries while ignoring voided chips, payments and 
   state = await request(`${path}/entries/${state.entries[0]!.id}/void`, { op_id: randomUUID() });
   for (const kind of ['payment_in', 'payment_out', 'expense']) state = await request(`${path}/entries`, { op_id: randomUUID(), player_id, kind, amount_minor: '100', ...(kind === 'expense' ? { note: 'Meal' } : { method: 'cash' }), occurred_at: '2026-11-10T19:00:00Z' });
   const future = (await database.pool.query<{ time: string }>(`SELECT to_char((clock_timestamp() + interval '1 hour') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS time`)).rows[0]!.time;
-  state = await request(`${path}/entries`, { op_id: randomUUID(), player_id, kind: 'cash_out', amount_minor: '10000', paid_now: false, occurred_at: future });
+  await database.pool.query(`INSERT INTO ledger_entries(id,banker_id,session_id,player_id,kind,amount_minor,occurred_at,revision)
+    SELECT $1,banker_id,id,$3,'cash_out',10000,$4,revision FROM game_sessions WHERE id = $2`, [randomUUID(), state.session.id, player_id, future]);
+  state = await request(path);
   const before = state;
   const op_id = randomUUID();
   state = await request(`${path}/start`, { op_id });

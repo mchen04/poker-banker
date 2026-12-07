@@ -300,7 +300,7 @@ test('offline queue excludes unconfirmed totals, survives reload, saves once and
     await page.context().setOffline(true);
     await openMoney(page, player.id);
     await typeInput(page.getByTestId('money-amount'), '20');
-    await page.getByRole('button', { name: 'Save entry', exact: true }).dblclick();
+    await page.getByTestId('money-submit').dblclick();
     await expect(page.getByText('Not saved yet', { exact: true }).first()).toBeVisible();
     await expect(page.getByTestId('totals')).not.toContainText('$20.00');
     const queued = await page.evaluate(async () => {

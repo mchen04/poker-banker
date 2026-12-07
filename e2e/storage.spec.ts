@@ -84,7 +84,7 @@ test('the offline picker opens owned cached sessions with their separate drafts 
   try {
     await openMoney(page, queuePlayer.id);
     await typeInput(page.getByTestId('money-amount'), '20');
-    await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+    await page.getByTestId('money-submit').click();
     await expect(page.getByRole('heading', { name: 'Not saved yet', exact: true })).toBeVisible();
     await page.goto(`/?session=${first.session.id}`);
     await expect(page.getByRole('heading', { name: first.session.name, exact: true })).toBeVisible();
@@ -149,7 +149,7 @@ test('rejected writes stay visible, block the session in order, and support retr
   for (const amount of ['20', '30']) {
     await openMoney(page, player.id);
     await typeInput(page.getByTestId('money-amount'), amount);
-    await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+    await page.getByTestId('money-submit').click();
   }
   state = await call<SessionState>(page, `/sessions/${state.session.id}/entries`, 'POST', { op_id: randomUUID(), player_id: player.id, kind: 'cash_out', amount_minor: '10000' });
   state = await call<SessionState>(page, `/sessions/${state.session.id}/close`, 'POST', { op_id: randomUUID(), expected_revision: state.revision });
@@ -174,7 +174,7 @@ test('rejected writes stay visible, block the session in order, and support retr
   await page.context().setOffline(true);
   await openMoney(page, player.id);
   await typeInput(page.getByTestId('money-amount'), '99');
-  await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+  await page.getByTestId('money-submit').click();
   await expect(page.getByRole('button', { name: 'Discard', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Discard', exact: true }).click();
   await page.context().setOffline(false);
@@ -208,7 +208,7 @@ test('signing out in another tab prevents a late acknowledged write from restori
   });
   await openMoney(page, player.id);
   await typeInput(page.getByTestId('money-amount'), '25');
-  await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+  await page.getByTestId('money-submit').click();
   await expect.poll(() => committed).toBe(true);
   const other = await context.newPage();
   try {

@@ -17,7 +17,7 @@ async function queueBuyIn(page: Page, playerId: string) {
   await page.getByTestId('session-bottom-bar').getByRole('button', { name: 'Buy-in', exact: true }).click();
   await page.getByTestId(`choose-buy-in-${playerId}`).click();
   await typeInput(page.getByTestId('money-amount'), '20');
-  await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+  await page.getByTestId('money-submit').click();
 }
 
 const roster = ['Ann', 'Ben', 'Cal', 'Dee', 'Eve', 'Fay', 'Gus', 'Hal', 'Ivy', 'Jo', 'Kai', 'Lia', 'Moe', 'Nia', 'Oli', 'Pia'];
@@ -61,7 +61,7 @@ test('a money sheet opened from a scrolled table keeps the table position on can
   const saved = await scrollToPlayer(page, players[9]!.id);
   await openMoneySheet(page, players[9]!.id, 'Buy-in');
   await typeInput(page.getByTestId('money-amount'), '20');
-  await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+  await page.getByTestId('money-submit').click();
   await expect(page.getByTestId('saved-confirmation')).toBeVisible();
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
   await expect(page.getByTestId(`player-${players[9]!.id}`)).toBeInViewport();
@@ -99,7 +99,7 @@ test('closing a local delete player sheet keeps the next money sheet scroll', as
   const scrolled = await scrollToPlayer(page, player.id);
   await openMoneySheet(page, player.id, 'Buy-in');
   await typeInput(page.getByTestId('money-amount'), '20');
-  await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+  await page.getByTestId('money-submit').click();
   await expect(page.getByTestId('saved-confirmation')).toBeVisible();
   await expectScroll(page, scrolled);
 });

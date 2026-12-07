@@ -37,13 +37,13 @@ test('a stale money submission refreshes the newer draft from another page befor
     await expect(other.getByTestId('money-amount')).toHaveValue('10');
     await typeInput(other.getByTestId('money-amount'), '25');
     await expect.poll(() => storedAmount(other, key)).toBe('25');
-    await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+    await page.getByTestId('money-submit').click();
     await expect(page.getByTestId('money-amount')).toHaveValue('25');
     await expect(page.getByText(/edited in another tab/i).first()).toBeVisible();
     expect((await current(page)).entries).toHaveLength(0);
     expect(await storedAmount(other, key)).toBe('25');
     await other.close();
-    await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+    await page.getByTestId('money-submit').click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByTestId('saved-confirmation')).toContainText('25.00');
     const saved = (await current(page)).entries.filter(entry => entry.kind === 'buy_in');
@@ -88,7 +88,7 @@ test('a failed edit recovered after another page saves reviews a fresh operation
     });
     await typeInput(page.getByTestId('money-amount'), '50');
     await expect(page.getByText(/not saved on this device/i).first()).toBeVisible();
-    await other.getByRole('button', { name: 'Save entry', exact: true }).click();
+    await other.getByTestId('money-submit').click();
     await expect(other.getByTestId('saved-confirmation')).toContainText('10.00');
     expect((await current(other)).entries.filter(entry => entry.kind === 'buy_in').map(entry => entry.amount_minor)).toEqual(['1000']);
     await other.close();
@@ -103,7 +103,7 @@ test('a failed edit recovered after another page saves reviews a fresh operation
     page.on('request', request => {
       if (request.method() === 'POST' && new URL(request.url()).pathname === `/api/sessions/${session.session.id}/entries`) submitted.push(request.postDataJSON().op_id as string);
     });
-    await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+    await page.getByTestId('money-submit').click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByTestId('saved-confirmation')).toContainText('50.00');
     expect(submitted).toHaveLength(1);
@@ -146,7 +146,7 @@ test('a mismatched entry and a newer saved draft both remain reviewable and pres
   });
   const other = await context.newPage();
   try {
-    await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+    await page.getByTestId('money-submit').click();
     await sent;
     await other.goto(`/?session=${session.session.id}`);
     await openMoney(other, player.id);
@@ -167,7 +167,7 @@ test('a mismatched entry and a newer saved draft both remain reviewable and pres
     await openMoney(page, player.id);
     await expect(page.getByTestId('money-amount')).toHaveValue('50');
     const saved = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname === `/api/sessions/${session.session.id}/entries` && request.postDataJSON().op_id !== operation);
-    await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+    await page.getByTestId('money-submit').click();
     const body = (await saved).postDataJSON();
     expect(body.occurred_at).toBe(submittedTime);
     expect(body.op_id).not.toBe(operation);

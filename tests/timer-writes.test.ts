@@ -37,6 +37,13 @@ async function entry(state: SessionState, kind: string, occurred_at: string | nu
     ...(chip ? { paid_now: false } : kind === 'expense' ? { note: 'Meal' } : { method: 'cash' }), ...extra,
   });
 }
+async function legacyEntry(state: SessionState, kind: string, occurred_at: string) {
+  const chip = kind === 'buy_in' || kind === 'cash_out';
+  await database.pool.query(`WITH bumped AS (UPDATE game_sessions SET revision = revision + 1 WHERE id = $2 RETURNING banker_id,id,revision)
+    INSERT INTO ledger_entries(id,banker_id,session_id,player_id,kind,amount_minor,method,note,occurred_at,revision)
+    SELECT $1,banker_id,id,$3,$4,$5,$6,$7,$8,revision FROM bumped`, [randomUUID(), state.session.id, state.players[0]!.id, kind, chip ? '10000' : '100', kind === 'payment_in' || kind === 'payment_out' ? 'cash' : null, kind === 'expense' ? 'Meal' : null, occurred_at]);
+  return ok<SessionState>(await request(`/sessions/${state.session.id}`));
+}
 async function assertUnchanged(before: SessionState, op_id: string) {
   const after = await ok<SessionState>(await request(`/sessions/${before.session.id}`));
   expect(after.session).toEqual(before.session);
@@ -107,14 +114,16 @@ it('auto-starts at an exact cash-out boundary while ignoring voided chips and ea
 it('rejects close before a future effective cash-out without changing any session records', async () => {
   const future = (await database.pool.query<{ time: string }>(`SELECT to_char((clock_timestamp() + interval '1 hour') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS time`)).rows[0]!.time;
   let state = await entry(await session(), 'buy_in', null);
-  state = await entry(state, 'cash_out', future);
+  state = await legacyEntry(state, 'cash_out', future);
   await rejectTiming(state, '/close', { expected_revision: state.revision });
 });
 
 it('reports excluded chip entries before invalid timing when closing a future-started game', async () => {
   const future = (await database.pool.query<{ time: string }>(`SELECT to_char((clock_timestamp() + interval '1 hour') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS time`)).rows[0]!.time;
-  let state = await entry(await session(), 'buy_in', future);
-  state = await entry(state, 'cash_out', future);
+  const created = await session();
+  await database.pool.query('UPDATE game_sessions SET started_at = $2 WHERE id = $1', [created.session.id, future]);
+  let state = await legacyEntry(created, 'buy_in', future);
+  state = await legacyEntry(state, 'cash_out', future);
   expect(state.session.started_at).toBe(future);
   await rejectTiming(state, '/close', { expected_revision: state.revision });
 });
@@ -122,9 +131,9 @@ it('reports excluded chip entries before invalid timing when closing a future-st
 it('closes while ignoring future voided chips, settlements and expenses', async () => {
   const future = (await database.pool.query<{ time: string }>(`SELECT to_char((clock_timestamp() + interval '1 hour') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS time`)).rows[0]!.time;
   let state = await entry(await session(), 'buy_in', null);
-  state = await entry(state, 'cash_out', future);
+  state = await legacyEntry(state, 'cash_out', future);
   state = await write(state, `/entries/${state.entries.find(item => item.kind === 'cash_out')!.id}/void`, {});
-  for (const kind of ['payment_in', 'payment_out', 'expense']) state = await entry(state, kind, future);
+  for (const kind of ['payment_in', 'payment_out', 'expense']) state = await legacyEntry(state, kind, future);
   state = await entry(state, 'cash_out', null);
   const before = state;
   state = await write(state, '/close', { expected_revision: state.revision });

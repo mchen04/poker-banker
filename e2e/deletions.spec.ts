@@ -353,7 +353,7 @@ test('an offline buy-in for a session deleted on another device stays listed unt
   await page.context().setOffline(true);
   await openMoney(page, sam.id);
   await typeInput(page.getByTestId('money-amount'), '40');
-  await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+  await page.getByTestId('money-submit').click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   const unsent = page.getByLabel('Unsent entries', { exact: true });
   await expect(unsent).toContainText('$40.00');
@@ -435,7 +435,7 @@ test('a long name with a nine-digit amount stays fully readable with reachable a
     const amount = await row.locator('.player-position').evaluate(element => ({ text: element.textContent, scroll: element.scrollWidth, client: element.clientWidth }));
     expect(amount.text).toBe('$123,456,789.00');
     expect(amount.scroll).toBeLessThanOrEqual(amount.client);
-    await expect(row.locator('.player-balance')).toHaveText('Owes $123,456,789.00');
+    await expect(row.locator('.player-balance')).toHaveText('Owes bank $123,456,789.00');
     const balance = await row.locator('.player-balance').evaluate(element => ({ scroll: element.scrollWidth, client: element.clientWidth, right: element.getBoundingClientRect().right }));
     expect(balance.scroll).toBeLessThanOrEqual(balance.client);
     expect(balance.right).toBeLessThanOrEqual(width);

@@ -52,7 +52,7 @@ test.describe("Money precision and reachable fields", () => {
     await page.getByTestId(`buy-in-${player.id}`).click();
     const amount = page.getByTestId('money-amount');
     await typeInput(amount, '12.005');
-    await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+    await page.getByTestId('money-submit').click();
     await expect(page.getByText('Enter no more than 2 decimal places for USD.', { exact: true })).toBeVisible();
     await expect(amount).toBeFocused();
     await expect(amount).toHaveValue('12.005');
@@ -60,7 +60,7 @@ test.describe("Money precision and reachable fields", () => {
     await expect.poll(async () => (await storedDraft<{ amount: string }>(page, key))?.amount).toBe('12.005');
     await typeInput(amount, '$12.50');
     await page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: 'Cash', exact: true }).click();
-    await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+    await page.getByTestId('money-submit').click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByText('Not saved yet', { exact: true })).toHaveCount(0);
     await expect(page.getByTestId('saved-confirmation')).toContainText('$12.50');
@@ -69,13 +69,13 @@ test.describe("Money precision and reachable fields", () => {
     expect(state.players[0]!.payment_in_minor).toBe('1250');
     await openMoney(page, player.id, 'Tips and meals');
     await typeInput(amount, '.75');
-    await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+    await page.getByTestId('money-submit').click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByText('Not saved yet', { exact: true })).toHaveCount(0);
     await openMoney(page, player.id, 'Cash out');
     await expect(amount).toHaveValue('');
     await page.getByRole('button', { name: 'No chips left · $0.00', exact: true }).click();
-    await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+    await page.getByTestId('money-submit').click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByText('Not saved yet', { exact: true })).toHaveCount(0);
     state = await current(page);
@@ -89,7 +89,9 @@ test.describe("Money precision and reachable fields", () => {
     await page.getByTestId(`roster-player-${player.id}`).click();
     await expect(page.getByTestId('report-profit_loss_minor')).toContainText('−$12.50');
     await expect(page.getByTestId('report-net_after_expenses_minor')).toContainText('−$13.25');
-    await expect(page.getByTestId('report-duration_ms')).toContainText('Under one minute; hourly rates use the exact time.');
+    await expect(page.getByTestId('report-duration_ms')).toContainText('Under one minute; hourly rates need at least 1 min played.');
+    await expect(page.getByTestId('report-duration_ms').locator('dd')).toHaveText('< 1 min');
+    await expect(page.getByTestId('report-per_hour_minor').locator('dd')).toHaveText('Not enough time');
     for (const label of ['Overall', 'Location', 'Game', 'Weekday', 'Month']) {
       const button = page.getByRole('button', { name: label, exact: true });
       expect(await button.evaluate(button => { const range = document.createRange(); range.selectNodeContents(button); return range.getClientRects().length === 1 && button.scrollWidth <= button.clientWidth; })).toBe(true);
@@ -120,10 +122,10 @@ test.describe("Money precision and reachable fields", () => {
     await typeInput(page.getByTestId('money-amount'), '12.50');
     await page.getByText('Record an earlier time or note', { exact: true }).click();
     await typeInput(page.getByLabel('Note', { exact: true }), 'Keyboard keeps this amount visible');
-    await expect(page.getByRole('button', { name: 'Save entry', exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('money-submit')).toBeInViewport({ ratio: 1 });
     await expect(page.getByLabel('Note', { exact: true })).toBeInViewport({ ratio: 1 });
     await screen(page, info, 'ux-keyboard-sheet');
-    await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+    await page.getByTestId('money-submit').click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByText('Not saved yet', { exact: true })).toHaveCount(0);
     await page.setViewportSize(viewport);
@@ -164,8 +166,12 @@ test.describe("Money precision and reachable fields", () => {
     await menu(page, 'Session settings');
     await expect(page.getByLabel('Session name', { exact: true })).toBeFocused();
     await page.getByRole('button', { name: 'Close sheet', exact: true }).focus();
-    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
     await expect(page.getByRole('dialog').getByText('Review recovered edit', { exact: true })).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.getByRole('button', { name: 'Close sheet', exact: true })).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    expect(await page.evaluate(() => !!document.activeElement?.closest('[role="dialog"]'))).toBe(true);
     await page.getByRole('button', { name: 'Close sheet', exact: true }).click();
     await page.getByTestId(`buy-in-${player.id}`).click();
     await page.setViewportSize({ width: 375, height: 430 });
@@ -175,7 +181,7 @@ test.describe("Money precision and reachable fields", () => {
     const discard = recovery.getByRole('button', { name: 'Discard recovered draft', exact: true });
     await discard.scrollIntoViewIfNeeded();
     await expect(discard).toBeInViewport({ ratio: 1 });
-    await expect(page.getByRole('button', { name: 'Save entry', exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('money-submit')).toBeInViewport({ ratio: 1 });
     await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeInViewport({ ratio: 1 });
   });
 
@@ -210,7 +216,8 @@ test.describe("Draft cancellation and remembered buy-ins", () => {
     await page.getByRole('button', { name: 'Last $60.00', exact: true }).click();
     await expect(amount).toHaveValue('60.00');
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await expect(page.getByText('Discard this typed amount?', { exact: true })).toBeVisible();
+    await expect(page.getByText('Discard unsaved changes?', { exact: true })).toBeVisible();
+    await expect(page.getByText('Nothing from this form has been saved to the ledger yet.', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Keep editing', exact: true }).click();
     await expect(amount).toHaveValue('60.00');
     const methods = page.getByRole('group', { name: 'Payment method', exact: true });
@@ -250,11 +257,13 @@ test.describe("Draft cancellation and remembered buy-ins", () => {
     await page.getByRole('button', { name: 'Discard draft', exact: true }).click();
     await page.getByTestId(`repeat-buy-in-${player.id}`).click();
     await expect(amount).toHaveValue('60.00');
-    await keepMoneyDraft(page);
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
     await page.reload();
     await openMoney(page, player.id);
-    await expect(amount).toHaveValue('60.00');
-    await keepMoneyDraft(page);
+    await expect(amount).toHaveValue('');
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
     await money(page, player.id, '100', { kind: 'Cash out' });
     for (const name of ['Total', 'Per hour', 'BB']) {
       const button = page.getByRole('button', { name, exact: true });
@@ -289,11 +298,210 @@ test.describe("Draft cancellation and remembered buy-ins", () => {
     await pressed('Unpaid');
     await expect(page.getByTestId('payment-default')).toHaveCount(0);
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await page.getByRole('button', { name: 'Discard draft', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await openMoney(page, fresh.id);
+    await expect(page.getByTestId('money-amount')).toHaveValue('');
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
     await money(page, fresh.id, '20', { method: 'cash' });
     expect((await current(page)).players.find(player => player.id === fresh.id)!.balance_minor).toBe('2000');
     await page.getByTestId(`repeat-buy-in-${fresh.id}`).click();
     await pressed('Unpaid');
+  });
+});
+
+test.describe('Edited drafts and pre-filled amounts', () => {
+  test('a failed discard keeps the draft dialog open, names the failure inside it and keeps every choice reachable', async ({ page }) => {
+    await page.setViewportSize({ width: 393, height: 852 });
+    const account = await createAccount(page);
+    const session = await newSession(page, 'Discard failure');
+    const player = await addPlayer(page, 'Justin');
+    await money(page, player.id, '20', { method: 'cash' });
+    await openMoney(page, player.id);
+    const amount = page.getByTestId('money-amount');
+    await typeInput(amount, '35');
+    const key = `${account.banker.id}/${session.session.id}/buy_in/${player.id}`;
+    await expect.poll(async () => (await storedDraft<{ amount: string }>(page, key))?.amount).toBe('35');
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    const prompt = page.getByRole('alertdialog', { name: 'Keep or discard this draft', exact: true });
+    await expect(prompt).toBeVisible();
+    const names = await prompt.locator('.cancel-draft-actions button').allTextContents();
+    expect(names).toEqual(['Keep editing', 'Keep draft and close', 'Discard draft']);
+    await expect(prompt.locator('.cancel-draft-actions button.primary')).toHaveText('Keep editing');
+    await page.evaluate(() => {
+      const original = IDBObjectStore.prototype.delete;
+      IDBObjectStore.prototype.delete = function (key: IDBValidKey | IDBKeyRange) {
+        if (this.name === 'drafts') throw new Error('Could not discard local draft');
+        return original.call(this, key);
+      };
+      window.addEventListener('discard-storage-recovered', () => { IDBObjectStore.prototype.delete = original; }, { once: true });
+    });
+    await prompt.getByRole('button', { name: 'Discard draft', exact: true }).click();
+    const failure = prompt.getByTestId('cancel-draft-error');
+    await expect(failure).toHaveAttribute('role', 'alert');
+    await expect(failure).toContainText('Draft not discarded.');
+    await expect(failure).toContainText('Could not discard local draft');
+    await expect(prompt).toBeVisible();
+    for (const name of ['Keep editing', 'Keep draft and close', 'Discard draft']) await expect(prompt.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(failure).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0);
+    await page.evaluate(() => window.dispatchEvent(new Event('discard-storage-recovered')));
+    await prompt.getByRole('button', { name: 'Discard draft', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(await storedDraft(page, key)).toBeUndefined();
+  });
+  test('changing paid, method, direction, note or time with the amount unchanged asks before closing and keeps, discards or saves the exact choice', async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    const account = await createAccount(page);
+    const session = await newSession(page, 'Edited choices');
+    const player = await addPlayer(page, 'Justin');
+    await money(page, player.id, '20', { method: 'venmo' });
+    const other = await addPlayer(page, 'Ana');
+    await money(page, other.id, '20', { method: 'venmo' });
+    const methods = page.getByRole('group', { name: 'Payment method', exact: true });
+    const sheet = page.getByRole('dialog');
+    const pressed = (name: string) => expect(sheet.getByRole('button', { name, exact: true })).toHaveAttribute('aria-pressed', 'true');
+    const cancel = page.getByRole('button', { name: 'Cancel', exact: true });
+    const prompt = page.getByRole('alertdialog', { name: 'Keep or discard this draft', exact: true });
+    const posts: Record<string, unknown>[] = [];
+    page.on('request', request => { if (request.method() === 'POST' && new URL(request.url()).pathname === `/api/sessions/${session.session.id}/entries`) posts.push(request.postDataJSON()); });
+    const entries = async () => (await current(page)).entries;
+    const snapshot = async (id: string) => { const state = await current(page); return { entries: state.entries.length, balance: state.players.find(row => row.id === id)!.balance_minor }; };
+    const details = async () => { if (!await sheet.locator('details').evaluate(element => (element as HTMLDetailsElement).open)) await sheet.getByText('Record an earlier time or note', { exact: true }).click(); };
+    const note = sheet.getByLabel('Note', { exact: true });
+    const time = sheet.getByLabel('Entry time', { exact: true });
+    await page.getByTestId(`repeat-buy-in-${player.id}`).click();
+    await pressed('Venmo');
+    await cancel.click();
+    await expect(sheet).toHaveCount(0);
+    expect(await storedDraft(page, `${account.banker.id}/${session.session.id}/buy_in/${player.id}`)).toBeUndefined();
+    const started = Date.parse((await current(page)).session.started_at!);
+    let at = Math.floor(started / 1000) * 1000 + 1000;
+    if (new Date(at).getUTCSeconds() === 0) at += 1000;
+    const earlier = new Date(at).toISOString().slice(0, 19);
+    const earlierIso = new Date(at).toISOString();
+    const remark = 'Paid at the door';
+    const cases = [
+      { name: 'method', player: player.id, open: () => page.getByTestId(`repeat-buy-in-${player.id}`).click(), change: () => methods.getByRole('button', { name: 'Cash', exact: true }).click(), edited: () => pressed('Cash'), standard: () => pressed('Venmo'), label: 'Record $20.00 rebuy · Justin · Cash', posted: { kind: 'buy_in', amount_minor: '2000', paid_now: true, method: 'cash' }, saved: [{ kind: 'buy_in', amount_minor: '2000' }, { kind: 'payment_in', amount_minor: '2000', method: 'cash' }], delta: 0n },
+      { name: 'paid', player: player.id, open: () => page.getByTestId(`repeat-buy-in-${player.id}`).click(), change: () => methods.getByRole('button', { name: 'Unpaid', exact: true }).click(), edited: () => pressed('Unpaid'), standard: () => pressed('Cash'), label: 'Record $20.00 rebuy · Justin · Unpaid', posted: { kind: 'buy_in', amount_minor: '2000', paid_now: false }, saved: [{ kind: 'buy_in', amount_minor: '2000' }], delta: 2000n },
+      { name: 'direction', player: player.id, open: () => openMoney(page, player.id, 'Record payment'), change: () => sheet.getByRole('button', { name: 'Bank pays player', exact: true }).click(), edited: () => pressed('Bank pays player'), standard: () => pressed('Player pays bank'), label: 'Pay $20.00 to Justin', posted: { kind: 'payment_out', amount_minor: '2000' }, saved: [{ kind: 'payment_out', amount_minor: '2000' }], delta: 2000n },
+      { name: 'note', player: other.id, open: () => page.getByTestId(`repeat-buy-in-${other.id}`).click(), change: async () => { await details(); await typeInput(note, remark); }, edited: async () => { await details(); await expect(note).toHaveValue(remark); }, standard: async () => { await pressed('Venmo'); await details(); await expect(note).toHaveValue(''); }, label: 'Record $20.00 rebuy · Ana · Venmo', posted: { kind: 'buy_in', amount_minor: '2000', paid_now: true, method: 'venmo', note: remark }, saved: [{ kind: 'buy_in', amount_minor: '2000', note: remark }, { kind: 'payment_in', amount_minor: '2000', method: 'venmo', note: null }], delta: 0n },
+      { name: 'time', player: other.id, open: () => page.getByTestId(`repeat-buy-in-${other.id}`).click(), change: async () => { await details(); await typeInput(time, earlier); }, edited: async () => { await details(); await expect(time).toHaveValue(earlier); }, standard: async () => { await pressed('Venmo'); await details(); await expect(time).not.toHaveValue(earlier); await expect(time).toHaveValue(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/); }, label: 'Record $20.00 rebuy · Ana · Venmo', posted: { kind: 'buy_in', amount_minor: '2000', paid_now: true, method: 'venmo', occurred_at: earlierIso }, saved: [{ kind: 'buy_in', amount_minor: '2000', occurred_at: earlierIso }, { kind: 'payment_in', amount_minor: '2000', method: 'venmo', occurred_at: earlierIso }], delta: 0n },
+    ];
+    for (const item of cases) {
+      const before = await entries();
+      const unchanged = await snapshot(item.player);
+      posts.length = 0;
+      await item.open();
+      await expect(page.getByTestId('money-amount')).toHaveValue('20.00');
+      await item.standard();
+      await item.change();
+      await item.edited();
+      await cancel.click();
+      await expect(prompt.getByRole('heading', { name: 'Discard unsaved changes?', exact: true }), item.name).toBeVisible();
+      await expect(prompt.getByText('Nothing from this form has been saved to the ledger yet.', { exact: true })).toBeVisible();
+      await expect(prompt.getByTestId('cancel-draft-player'), item.name).toHaveText(item.player === player.id ? 'Justin' : 'Ana');
+      await expect(prompt.locator('.cancel-draft-who .player-avatar'), item.name).toBeVisible();
+      await expect(prompt).toBeFocused();
+      await expect(cancel, item.name).toHaveCount(0);
+      const focus = () => page.evaluate(() => ({ inside: !!document.activeElement?.closest('[role="alertdialog"]'), name: document.activeElement?.textContent ?? '' }));
+      const order = ['Keep editing', 'Keep draft and close', 'Discard draft', 'Keep editing', 'Discard draft', 'Keep draft and close', 'Keep editing', 'Discard draft'];
+      const keys = ['Tab', 'Tab', 'Tab', 'Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab'];
+      for (const [index, key] of keys.entries()) {
+        await page.keyboard.press(key);
+        expect(await focus(), `${item.name} ${index} ${key}`).toEqual({ inside: true, name: order[index] });
+      }
+      await page.keyboard.press('Escape');
+      await expect(prompt, item.name).toHaveCount(0);
+      await expect(sheet).toBeVisible();
+      await expect(page.getByTestId('money-amount')).toHaveValue('20.00');
+      await item.edited();
+      expect(await snapshot(item.player), item.name).toEqual(unchanged);
+      await cancel.click();
+      await expect(prompt).toBeVisible();
+      await prompt.getByRole('button', { name: 'Keep editing', exact: true }).click();
+      await item.edited();
+      await expect(page.getByTestId('money-amount')).toHaveValue('20.00');
+      await keepMoneyDraft(page);
+      expect(await snapshot(item.player), item.name).toEqual(unchanged);
+      await page.reload();
+      await item.open();
+      await item.edited();
+      await expect(page.getByTestId('money-amount')).toHaveValue('20.00');
+      await cancel.click();
+      await page.getByRole('button', { name: 'Discard draft', exact: true }).click();
+      await expect(sheet).toHaveCount(0);
+      expect(await snapshot(item.player), item.name).toEqual(unchanged);
+      expect(posts, item.name).toHaveLength(0);
+      await item.open();
+      await item.standard();
+      await item.change();
+      await expect(page.getByTestId('money-submit')).toContainText(item.label);
+      await page.getByTestId('money-submit').click();
+      await expect(sheet).toHaveCount(0);
+      await expect.poll(async () => (await entries()).length, item.name).toBe(before.length + item.saved.length);
+      const added = (await entries()).filter(entry => !before.some(old => old.id === entry.id));
+      expect(added, item.name).toHaveLength(item.saved.length);
+      expect(added, item.name).toEqual(expect.arrayContaining(item.saved.map(saved => expect.objectContaining({ player_id: item.player, ...saved }))));
+      expect((await snapshot(item.player)).balance, item.name).toBe(String(BigInt(unchanged.balance) + item.delta));
+      expect(posts, item.name).toHaveLength(1);
+      expect(posts[0], item.name).toMatchObject({ player_id: item.player, ...item.posted });
+    }
+  });
+  test('a pre-filled amount takes exact cents by typing, paste, Clear amount and intentional caret edits', async ({ page, browserName }) => {
+    if (browserName === 'chromium') await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.setViewportSize({ width: 393, height: 852 });
+    await createAccount(page);
+    await newSession(page, 'Input modes');
+    const player = await addPlayer(page, 'Justin');
+    await money(page, player.id, '50', { paid: false });
+    const amount = page.getByTestId('money-amount');
+    const submit = page.getByTestId('money-submit');
+    const rebuy = async (prefill: string) => { await page.getByTestId(`repeat-buy-in-${player.id}`).click(); await expect(amount).toHaveValue(prefill); await expect(amount).toBeFocused(); };
+    const save = async (shown: string, minor: string) => {
+      const before = (await current(page)).entries.length;
+      await expect(submit).toContainText(`Record ${shown} rebuy · Justin`);
+      await submit.click();
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      await expect.poll(async () => (await current(page)).entries.length).toBe(before + 1);
+      expect((await current(page)).entries.filter(entry => entry.kind === 'buy_in').map(entry => entry.amount_minor)).toContain(minor);
+    };
+    await rebuy('50.00');
+    await amount.evaluate((input: HTMLInputElement) => input.setSelectionRange(0, 0));
+    await page.keyboard.type('75.50');
+    await expect(amount).toHaveValue('75.50');
+    await save('$75.50', '7550');
+    await rebuy('75.50');
+    const pasted: string[] = [];
+    await page.exposeFunction('pbPasteType', (type: string) => { pasted.push(type); });
+    await amount.evaluate((input: HTMLInputElement) => { input.addEventListener('beforeinput', event => { (window as unknown as { pbPasteType: (type: string) => void }).pbPasteType((event as InputEvent).inputType); }); });
+    await page.evaluate(() => navigator.clipboard.writeText('42.75'));
+    await amount.evaluate((input: HTMLInputElement) => input.setSelectionRange(0, 0));
+    await page.keyboard.press('Meta+V');
+    await expect(amount).toHaveValue('42.75');
+    expect(pasted).toContain('insertFromPaste');
+    await save('$42.75', '4275');
+    await rebuy('42.75');
+    await page.getByRole('button', { name: 'Clear amount', exact: true }).click();
+    await expect(amount).toHaveValue('');
+    await expect(amount).toBeFocused();
+    await page.keyboard.type('75.50');
+    await save('$75.50', '7550');
+    await rebuy('75.50');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.type('25');
+    await expect(amount).toHaveValue('75.25');
+    await save('$75.25', '7525');
+    await rebuy('75.25');
+    await amount.click();
+    await amount.click();
+    for (let index = 0; index < 5; index++) await page.keyboard.press('ArrowRight');
+    for (let index = 0; index < 5; index++) await page.keyboard.press('Backspace');
+    await page.keyboard.type('42.75');
+    await expect(amount).toHaveValue('42.75');
+    await save('$42.75', '4275');
   });
 });
 
@@ -304,7 +512,7 @@ test.describe("Zero-loss cash-outs and corrections", () => {
     const player = await addPlayer(page, 'Justin');
     await openMoney(page, player.id);
     await typeInput(page.getByTestId('money-amount'), '0');
-    await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+    await page.getByTestId('money-submit').click();
     await expect(page.getByRole('alert')).toContainText('Enter an amount above zero');
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
     await page.getByRole('button', { name: 'Discard draft', exact: true }).click();

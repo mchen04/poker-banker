@@ -165,7 +165,8 @@ export async function addPlayer(page: Page, name: string, testInfo?: TestInfo) {
 }
 export async function openMoney(page: Page, player: string, kind: 'Buy-in' | 'Cash out' | 'Record payment' | 'Tips and meals' = 'Buy-in') {
   await page.getByTestId(`player-${player}`).click();
-  await page.getByRole('dialog').getByRole('button', { name: kind, exact: true }).click();
+  if (kind === 'Record payment') await page.getByRole('dialog').getByTestId('player-payment-action').click();
+  else await page.getByRole('dialog').getByRole('button', { name: kind, exact: true }).click();
   await expect(page.getByTestId('money-amount')).toBeEnabled();
 }
 export async function money(page: Page, player: string, amount: string, options: { kind?: 'Buy-in' | 'Cash out' | 'Record payment' | 'Tips and meals'; paid?: boolean; method?: 'cash' | 'venmo' | 'zelle'; testInfo?: TestInfo } = {}) {
@@ -184,7 +185,9 @@ export async function money(page: Page, player: string, amount: string, options:
   }
   if (options.method) await page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: options.method[0]!.toUpperCase() + options.method.slice(1), exact: true }).click();
   if (options.testInfo) await screen(page, options.testInfo, kind === 'Buy-in' ? 'buy-in' : kind === 'Cash out' ? 'cash-out' : kind === 'Record payment' ? 'payment' : 'expense');
-  await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+  const submit = page.getByTestId('money-submit');
+  await expect(submit).toHaveText(/^(Record|Collect|Pay) \S*\d/);
+  await submit.click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByText('Not saved yet', { exact: true })).toHaveCount(0);
   const saved = await current(page);
