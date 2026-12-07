@@ -1,4 +1,5 @@
 import { observeServerTime } from './clock';
+import { currentTableScroll } from './scroll';
 import { MAX_MINOR, parseMoney } from '../domain/money';
 import type { SessionState } from '../domain/session';
 
@@ -1001,7 +1002,7 @@ async function enqueueRecord(input: EnqueueInput): Promise<OutboxItem | DraftCon
   const expected = reservation?.version;
   const op = input.body.op_id;
   if (typeof op !== 'string') throw new Error('An entry needs its operation ID');
-  enqueuedAt.set(op, { at: navigator.onLine ? Date.now() : 0, scrollY: window.scrollY });
+  enqueuedAt.set(op, { at: navigator.onLine ? Date.now() : 0, scrollY: currentTableScroll() });
   const db = await storage();
   if (epoch !== generation(input.banker_id)) throw new Error('Sign in again before saving this draft');
   const transaction = db.transaction(['outbox', 'drafts', 'snapshots'], 'readwrite');

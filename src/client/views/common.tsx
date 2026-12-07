@@ -5,6 +5,7 @@ import type { LedgerEntry, SessionState } from '../../domain/session';
 import { currencyExponent, formatMoney } from '../../domain/money';
 import { formatRational, formatSquareRoot, type Rational } from '../../domain/rational';
 import { CloseIcon } from './ui';
+import { beginSheetSession, endSheetSession, tableScroll } from '../scroll';
 
 export type SheetState = { kind: string; player?: string; entry?: string; amount?: string } | null;
 export type RestoreUndo = { path: string; done: string; sessionId: string | null; reopen?: string };
@@ -446,8 +447,21 @@ export function DraftSaveStatus() {
     <ErrorText text={recoveryError} />{failed && <div className="warning" role="status" aria-live="polite"><p>Not saved on this device. Keep this page open until your draft is saved or explicitly discarded.</p><button type="button" disabled={busy} onClick={() => { setBusy(true); void flushDraftWrites().then(() => window.dispatchEvent(new Event('pb-storage-saved'))).catch(storageFailure).finally(() => setBusy(false)); }}>{busy ? 'Saving draft…' : 'Retry saving draft'}</button></div>}</>;
 }
 export function ErrorText({ text, id }: { text: string; id?: string }) { return text ? <p id={id} role="alert" aria-live="polite" className="error" tabIndex={-1}>{text}</p> : null; }
+let externalFocus: HTMLElement | null = null;
+let sheetCloseEpoch = 0;
+let sheetCloseCleanup: (() => void) | null = null;
+export function cancelSheetCloseRestore() {
+  sheetCloseCleanup?.();
+  sheetCloseCleanup = null;
+}
+if (typeof document !== 'undefined') document.addEventListener('focusin', event => {
+  const target = event.target as HTMLElement | null;
+  if (target && !target.closest('[role="dialog"]')) externalFocus = target;
+}, true);
+
 export function Sheet({ title, children, close, closeLabel = 'Cancel', className = '' }: { title: string; children: ReactNode; close: () => void; leadingClose?: boolean; closeLabel?: string; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
+  const viewportNudge = useRef(false);
   const client = useContext(ClientContext);
   const updateBanner = client?.updateBanner;
   const busy = client?.formBusy ?? false;
@@ -456,10 +470,31 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
   const closeRef = useRef(close);
   closeRef.current = close;
   useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
+    sheetCloseCleanup?.();
+    sheetCloseCleanup = null;
+    sheetCloseEpoch += 1;
+    const self = ref.current;
+    const otherDialog = () => [...document.querySelectorAll('[role="dialog"]')].some(element => element !== self && element.isConnected);
+    const joinedSession = !otherDialog();
+    if (joinedSession) beginSheetSession(window.scrollY);
+    const savedScrollY = tableScroll();
+    const active = document.activeElement as HTMLElement | null;
+    const previous = active && active !== document.body && active !== document.documentElement ? active : externalFocus;
     const panel = ref.current;
     let focused = false;
-    const available = (element: HTMLElement) => element.getClientRects().length > 0 && !element.matches(':disabled') && getComputedStyle(element).visibility !== 'hidden';
+    let hadInputFocus = false;
+    const closedDetailsSummary = (element: HTMLElement) => {
+      const closed = element.closest('details:not([open])');
+      return !closed || (element.parentElement === closed && element.tagName === 'SUMMARY');
+    };
+    const available = (element: HTMLElement) => element.getClientRects().length > 0
+      && !element.matches(':disabled')
+      && element.getAttribute('aria-disabled') !== 'true'
+      && !element.closest('[inert]')
+      && !element.closest('[hidden]')
+      && getComputedStyle(element).visibility !== 'hidden'
+      && getComputedStyle(element).display !== 'none'
+      && closedDetailsSummary(element);
     function focusEditor() {
       if (focused || !panel) return;
       const editors = [...panel.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('input:not([type="checkbox"]),select,textarea')].filter(editor => available(editor) && editor.dataset.autofocus !== 'false');
@@ -475,17 +510,188 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
     function keyboard(event: KeyboardEvent) {
       if (event.key === 'Escape') { event.preventDefault(); if (!busyRef.current) closeRef.current(); }
       if (event.key !== 'Tab' || !panel) return;
+      event.preventDefault();
       const fields = [...panel.querySelectorAll<HTMLElement>('button,input,select,textarea,a[href],summary,[tabindex]')].filter(element => element.tabIndex >= 0 && available(element));
-      const first = fields[0], last = fields.at(-1);
-      if (!first) { event.preventDefault(); panel.focus(); return; }
-      if (!panel.contains(document.activeElement)) { event.preventDefault(); first.focus(); return; }
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-      if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+      if (!fields.length) { panel.focus(); return; }
+      const active = document.activeElement as HTMLElement | null;
+      const index = active ? fields.indexOf(active) : -1;
+      let cursor = event.shiftKey
+        ? index <= 0 ? fields.length - 1 : index - 1
+        : index < 0 || index === fields.length - 1 ? 0 : index + 1;
+      for (let attempt = 0; attempt < fields.length; attempt++) {
+        const candidate = fields[cursor]!;
+        candidate.focus();
+        if (document.activeElement === candidate) return;
+        cursor = event.shiftKey ? (cursor - 1 + fields.length) % fields.length : (cursor + 1) % fields.length;
+      }
+      panel.focus();
     }
     document.addEventListener('keydown', keyboard);
+    const trackInput = (event: Event) => {
+      const target = event.target;
+      if (target instanceof HTMLElement && target.matches('input,select,textarea')) hadInputFocus = true;
+    };
+    panel?.addEventListener('focusin', trackInput);
     const oldOverflow = document.body.style.overflow;
+    const oldRootOverflow = document.documentElement.style.overflow;
     document.body.style.overflow = 'hidden';
-    return () => { observer.disconnect(); document.removeEventListener('keydown', keyboard); document.body.style.overflow = oldOverflow; const fallback = document.querySelector<HTMLElement>('.notice button') ?? document.querySelector<HTMLElement>('main'); if (previous?.isConnected) previous.focus(); else if (fallback) { if (fallback.tagName === 'MAIN') fallback.tabIndex = -1; fallback.focus(); } };
+    document.documentElement.style.overflow = 'hidden';
+    return () => {
+      if (joinedSession) endSheetSession();
+      observer.disconnect();
+      document.removeEventListener('keydown', keyboard);
+      panel?.removeEventListener('focusin', trackInput);
+      document.body.style.overflow = oldOverflow;
+      document.documentElement.style.overflow = oldRootOverflow;
+      sheetCloseCleanup?.();
+      sheetCloseCleanup = null;
+      const epoch = ++sheetCloseEpoch;
+      const fallback = document.querySelector<HTMLElement>('.notice button') ?? document.querySelector<HTMLElement>('main');
+      const candidates = [previous, fallback].filter((element): element is HTMLElement => Boolean(element && element !== document.body && element !== document.documentElement && element.isConnected));
+      const maxScroll = () => Math.max(0, Math.max(document.documentElement.scrollHeight, document.body.scrollHeight) - window.innerHeight);
+      let cancelled = false;
+      let bumpedMinHeight: string | null = null;
+      let settledY = savedScrollY;
+      const viewport = window.visualViewport;
+      const startedWithViewport = (viewport?.offsetTop ?? 0) > 0 || hadInputFocus || viewportNudge.current;
+      const unsettled = () => (window.visualViewport?.offsetTop ?? 0) > 0 || Math.abs(window.scrollY - savedScrollY) > 1;
+      let viewportTick = 0;
+      const timers: number[] = [];
+      const frames: number[] = [];
+      const stale = () => cancelled || epoch !== sheetCloseEpoch || otherDialog();
+      function restoreMinHeight() {
+        if (bumpedMinHeight === null) return;
+        document.body.style.minHeight = bumpedMinHeight;
+        bumpedMinHeight = null;
+      }
+      const bump = () => {
+        if (maxScroll() < 1) {
+          if (bumpedMinHeight === null) bumpedMinHeight = document.body.style.minHeight;
+          document.body.style.minHeight = 'calc(100vh + 2px)';
+        }
+        const target = savedScrollY > 0 ? savedScrollY - 1 : 1;
+        settledY = target;
+        window.scrollTo(0, target);
+      };
+      const finish = () => {
+        settledY = savedScrollY;
+        window.scrollTo(0, savedScrollY);
+        settledY = window.scrollY;
+        restoreMinHeight();
+        if (savedScrollY === 0) document.documentElement.scrollIntoView({ block: 'start' });
+      };
+      const frame = (fn: () => void) => {
+        const id = requestAnimationFrame(() => { if (!stale()) fn(); });
+        frames.push(id);
+      };
+      const later = (fn: () => void, ms: number) => {
+        const id = window.setTimeout(() => { if (!stale()) fn(); }, ms);
+        timers.push(id);
+      };
+      const settleViewport = () => {
+        if (stale()) return;
+        bump();
+        frame(() => {
+          finish();
+          frame(() => {
+            if ((window.visualViewport?.offsetTop ?? 0) > 0 || Math.abs(window.scrollY - savedScrollY) > 1) {
+              bump();
+              frame(() => finish());
+            }
+          });
+        });
+      };
+      const settleScroll = () => {
+        if (stale()) return;
+        if ((window.visualViewport?.offsetTop ?? 0) > 0) { settleViewport(); return; }
+        if (Math.abs(window.scrollY - savedScrollY) > 1) {
+          settledY = savedScrollY;
+          window.scrollTo(0, savedScrollY);
+          settledY = window.scrollY;
+        }
+      };
+      const scheduleViewportSettle = (delay: number) => {
+        if (stale()) return;
+        const tick = ++viewportTick;
+        later(() => {
+          if (tick !== viewportTick || stale() || !unsettled()) return;
+          settleViewport();
+        }, delay);
+      };
+      const restore = (force: boolean, sync: boolean) => {
+        if (stale()) return;
+        if (sync) settleScroll();
+        const active = document.activeElement;
+        if (!force && active && active !== document.body && active !== document.documentElement) return;
+        const target = candidates.find(element => element.isConnected && !element.closest('[inert]') && available(element)) ?? candidates.find(element => element.isConnected && !element.closest('[inert]'));
+        if (!target) return;
+        if (target.tagName === 'MAIN') target.tabIndex = -1;
+        target.focus({ preventScroll: true });
+        if (unsettled()) scheduleViewportSettle(16);
+      };
+      function onViewportChange() {
+        if (stale() || !unsettled()) return;
+        scheduleViewportSettle(32);
+      }
+      function detach() {
+        window.removeEventListener('pointerdown', cancel, true);
+        window.removeEventListener('touchstart', cancel, true);
+        window.removeEventListener('wheel', cancel, true);
+        window.removeEventListener('keydown', cancel, true);
+        window.removeEventListener('scroll', onScroll, true);
+        viewport?.removeEventListener('resize', onViewportChange);
+        viewport?.removeEventListener('scroll', onViewportChange);
+      }
+      function releaseClose() {
+        detach();
+        if (sheetCloseCleanup === cancel) sheetCloseCleanup = null;
+      }
+      function cancel() {
+        if (cancelled) return;
+        cancelled = true;
+        for (const id of timers) window.clearTimeout(id);
+        for (const id of frames) cancelAnimationFrame(id);
+        timers.length = 0;
+        frames.length = 0;
+        restoreMinHeight();
+        releaseClose();
+      }
+      function onScroll() {
+        if (Math.abs(window.scrollY - settledY) <= 1) return;
+        const offset = window.visualViewport?.offsetTop ?? 0;
+        const keyboardShift = offset > 0 || (startedWithViewport && Math.abs(window.scrollY - savedScrollY) <= 120);
+        if (keyboardShift) { scheduleViewportSettle(32); return; }
+        cancel();
+      }
+      const focused = document.activeElement as HTMLElement | null;
+      if (focused && self?.contains(focused)) focused.blur();
+      sheetCloseCleanup = cancel;
+      window.addEventListener('pointerdown', cancel, true);
+      window.addEventListener('touchstart', cancel, true);
+      window.addEventListener('wheel', cancel, true);
+      window.addEventListener('keydown', cancel, true);
+      window.addEventListener('scroll', onScroll, true);
+      viewport?.addEventListener('resize', onViewportChange);
+      viewport?.addEventListener('scroll', onViewportChange);
+      if (startedWithViewport || Math.abs(window.scrollY - savedScrollY) > 1) settleViewport();
+      else settleScroll();
+      viewportNudge.current = false;
+      later(() => {
+        if (unsettled()) settleViewport();
+      }, 150);
+      later(() => {
+        if (unsettled()) settleViewport();
+      }, 300);
+      later(() => {
+        if (unsettled()) settleViewport();
+      }, 480);
+      frame(() => restore(true, true));
+      later(() => restore(false, false), 80);
+      later(() => {
+        restore(false, false);
+        releaseClose();
+      }, 600);
+    };
   }, []);
   useLayoutEffect(() => {
     const panel = ref.current;
@@ -502,6 +708,7 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
         backdrop.style.setProperty('--sheet-viewport-height', `${height}px`);
         backdrop.style.top = `${viewport?.offsetTop ?? 0}px`;
         backdrop.style.bottom = 'auto';
+        if ((viewport?.offsetTop ?? 0) > 0) viewportNudge.current = true;
         const active = document.activeElement;
         if (!(active instanceof HTMLElement) || !panel.contains(active) || !active.matches('input,select,textarea')) return;
         const body = active.closest<HTMLElement>('.form-body,.money-fields,.sheet-fields,.sheet-status');
