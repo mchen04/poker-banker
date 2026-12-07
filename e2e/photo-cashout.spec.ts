@@ -993,7 +993,7 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-confirm').click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     if (!(await second.getByTestId('photo-confirm').count()) && !(await second.getByTestId('photo-draft-conflict').count())) await second.getByTestId('photo-review').click();
-    if (await second.getByTestId('photo-confirm').count()) await second.getByTestId('photo-confirm').click();
+    if (await second.getByTestId('photo-confirm').count() && !(await second.getByTestId('photo-draft-conflict').count()) && await second.getByTestId('photo-confirm').isEnabled()) await second.getByTestId('photo-confirm').click({ force: true });
     await expect(second.getByTestId('photo-draft-conflict')).toBeVisible();
     await expect(second.getByTestId('photo-draft-conflict')).toBeInViewport();
     expect(await second.getByTestId('photo-draft-conflict').evaluate(element => Boolean(element.closest('footer')))).toBe(true);
@@ -1458,6 +1458,58 @@ test.describe('Photo cash out', () => {
     await expect(page.locator('.stack-jump-bar')).toBeInViewport();
     expect(layout.inspectBottom).toBeLessThanOrEqual(layout.footerTop + 1);
     expect(layout.jumpBottom).toBeLessThanOrEqual(layout.footerTop + 1);
+  });
+
+  test('keeps the photo entry actions reachable at 568x320', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo entry landscape');
+    await page.setViewportSize({ width: 568, height: 320 });
+    await openMoney(page, player.id, 'Cash out');
+    const baseline = await page.evaluate(() => ({ scrollY: window.scrollY, tableTop: document.querySelector('main')!.getBoundingClientRect().top }));
+    await page.getByTestId('photo-cashout-open').click();
+    await expect(page.getByTestId('photo-input-camera')).toBeVisible();
+    const layout = await page.evaluate(() => {
+      const sheet = document.querySelector('.sheet')!.getBoundingClientRect();
+      const fields = document.querySelector('.photo-fields') as HTMLElement;
+      const fieldsRect = fields.getBoundingClientRect();
+      const actions = document.querySelector('.photo-actions')!.getBoundingClientRect();
+      const manual = document.querySelector('[data-testid="photo-manual-back"]')!.getBoundingClientRect();
+      return {
+        sheetBottom: sheet.bottom,
+        fieldsTop: fieldsRect.top,
+        fieldsBottom: fieldsRect.bottom,
+        fieldsClient: fields.clientHeight,
+        fieldsScroll: fields.scrollHeight,
+        fieldsOverflowY: getComputedStyle(fields).overflowY,
+        actionsTop: actions.top,
+        actionsBottom: actions.bottom,
+        manualTop: manual.top,
+        manualBottom: manual.bottom,
+      };
+    });
+    expect(layout.fieldsBottom).toBeLessThanOrEqual(layout.sheetBottom + 1);
+    expect(layout.fieldsClient).toBeGreaterThan(0);
+    expect(layout.fieldsOverflowY).toBe('auto');
+    expect(layout.actionsTop).toBeGreaterThanOrEqual(layout.fieldsTop - 1);
+    expect(layout.actionsBottom).toBeLessThanOrEqual(layout.fieldsBottom + 1);
+    const manual = page.getByTestId('photo-manual-back');
+    if (layout.manualBottom > layout.fieldsBottom) {
+      expect(layout.fieldsScroll).toBeGreaterThan(layout.fieldsClient);
+      await manual.scrollIntoViewIfNeeded();
+    }
+    await expect(manual).toBeInViewport();
+    expect(await page.evaluate(() => {
+      const fields = document.querySelector('.photo-fields')!.getBoundingClientRect();
+      const button = document.querySelector('[data-testid="photo-manual-back"]')!.getBoundingClientRect();
+      return button.top >= fields.top - 1 && button.bottom <= fields.bottom + 1;
+    })).toBe(true);
+    await manual.click();
+    await expect(page.getByTestId('money-amount')).toBeVisible();
+    await expect(page.getByTestId('photo-input-camera')).toHaveCount(0);
+    expect(await page.evaluate(() => Boolean(document.activeElement?.closest('.sheet')))).toBe(true);
+    const returned = await page.evaluate(() => ({ scrollY: window.scrollY, tableTop: document.querySelector('main')!.getBoundingClientRect().top }));
+    expect(Math.abs(returned.scrollY - baseline.scrollY)).toBeLessThanOrEqual(1);
+    expect(Math.abs(returned.tableTop - baseline.tableTop)).toBeLessThanOrEqual(1);
+    expect((await current(page)).entries).toEqual([]);
   });
 
   test('warns on harmonic dots and subtle joined seams and lets the banker correct them', async ({ page }) => {

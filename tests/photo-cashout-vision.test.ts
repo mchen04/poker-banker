@@ -1635,3 +1635,89 @@ describe('photo cash-out downscaled harmonic layers', () => {
     expect(lines[0]!.countError).toBe('Enter the chip count for this stack.');
   });
 });
+
+type RimColor = readonly [number, number, number];
+function rimScene() {
+  const width = 1100, height = 760;
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < width * height; i++) { rgba[i * 4] = 24; rgba[i * 4 + 1] = 32; rgba[i * 4 + 2] = 28; rgba[i * 4 + 3] = 255; }
+  return { rgba, width, height };
+}
+function paintRimStack(image: { rgba: Uint8ClampedArray; width: number; height: number }, left: number, top: number, pitch: number, width: number, chips: number) {
+  const right = left + width - 1;
+  for (let chip = 0; chip < chips; chip++) {
+    const y0 = top + chip * pitch;
+    for (let y = y0; y < y0 + pitch - 2; y++) for (let x = left; x <= right; x++) {
+      const offset = (y * image.width + x) * 4;
+      image.rgba[offset] = 196; image.rgba[offset + 1] = 46; image.rgba[offset + 2] = 58; image.rgba[offset + 3] = 255;
+    }
+    for (let x = left; x <= right; x++) {
+      const offset = ((y0 + pitch - 2) * image.width + x) * 4;
+      image.rgba[offset] = 69; image.rgba[offset + 1] = 16; image.rgba[offset + 2] = 20; image.rgba[offset + 3] = 255;
+    }
+    const dotY = y0 + Math.round(pitch / 2);
+    for (let x = left + 8; x <= right - 8; x += 14) for (let dy = -2; dy <= 2; dy++) for (let dx = 0; dx <= 2; dx++) {
+      const offset = ((dotY + dy) * image.width + x + dx) * 4;
+      image.rgba[offset] = 246; image.rgba[offset + 1] = 244; image.rgba[offset + 2] = 236; image.rgba[offset + 3] = 255;
+    }
+  }
+}
+function touchingRimScene(seamWidth: number, drift: number, color: RimColor, gap = 0) {
+  const image = rimScene();
+  const left = 260, body = 200, pitch = 10, chips = 10, top = 152;
+  paintRimStack(image, left, top, pitch, body, chips);
+  paintRimStack(image, left + body + gap, top, pitch, body, chips);
+  const stackHeight = chips * pitch;
+  for (let y = top; y < top + stackHeight; y++) {
+    const center = left + body + gap + Math.round((y - top) * (drift / stackHeight) - drift / 2);
+    for (let x = center; x < center + seamWidth; x++) {
+      const offset = (y * image.width + x) * 4;
+      image.rgba[offset] = color[0]; image.rgba[offset + 1] = color[1]; image.rgba[offset + 2] = color[2]; image.rgba[offset + 3] = 255;
+    }
+  }
+  return image;
+}
+
+describe('photo cash-out slanted rim joins', () => {
+  const bright: RimColor = [241, 239, 233];
+  const dark: RimColor = [52, 18, 22];
+
+  it('flags thin bright or dark interior joins that drift across rows in either direction', () => {
+    const cases: [string, number, number, RimColor][] = [];
+    for (const seamWidth of [1, 2, 3, 4]) for (const drift of [5, -5, 8, -8, 2, -2]) cases.push([`bright ${seamWidth}px drift ${drift}`, seamWidth, drift, bright]);
+    for (const seamWidth of [1, 2, 3, 4]) for (const drift of [5, -5]) cases.push([`dark ${seamWidth}px drift ${drift}`, seamWidth, drift, dark]);
+    for (const [label, seamWidth, drift, color] of cases) {
+      const image = touchingRimScene(seamWidth, drift, color);
+      const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+      expect(stacks.length, label).toBeGreaterThan(0);
+      for (const stack of stacks) {
+        expect(stack.confidence, label).toBe('low');
+        expect(stack.flags, label).toContain('unseparated');
+      }
+      const lines = linesFromDetections(stacks, 'USD');
+      for (const line of lines) {
+        expect(line.count, label).toBe(0);
+        expect(line.countText, label).toBe('');
+        expect(line.countError ?? '', label).not.toBe('');
+      }
+    }
+  });
+
+  it('keeps a single wide dotted stack and separated stacks supported', () => {
+    const single = rimScene();
+    paintRimStack(single, 260, 152, 10, 400, 10);
+    const singleStacks = analyzeChipPixels(single.rgba, single.width, single.height);
+    expect(singleStacks).toHaveLength(1);
+    expect(singleStacks[0]!.rawCount).toBe(10);
+    expect(singleStacks[0]!.confidence).toBe('medium');
+    expect(singleStacks[0]!.flags).toEqual([]);
+    const separated = touchingRimScene(2, 5, bright, 8);
+    const separatedStacks = analyzeChipPixels(separated.rgba, separated.width, separated.height);
+    expect(separatedStacks).toHaveLength(2);
+    for (const stack of separatedStacks) {
+      expect(stack.rawCount).toBe(10);
+      expect(stack.confidence).toBe('medium');
+      expect(stack.flags).not.toContain('unseparated');
+    }
+  });
+});

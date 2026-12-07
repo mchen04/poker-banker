@@ -385,13 +385,80 @@ function interiorSeam(lum: Float32Array, width: number, x0: number, x1: number, 
   }
   if (runs.length === 1) {
     const run = runs[0]!;
-    return run.start - x0 >= minimumWidth && x1 - (run.start + run.width - 1) >= minimumWidth;
+    if (run.start - x0 >= minimumWidth && x1 - (run.start + run.width - 1) >= minimumWidth) return true;
+  } else if (runs.length === 2) {
+    const first = runs[0]!, second = runs[1]!;
+    if (first.start - x0 >= minimumWidth
+      && second.start - (first.start + first.width - 1) - 1 >= minimumWidth
+      && x1 - (second.start + second.width - 1) >= minimumWidth) return true;
   }
-  if (runs.length !== 2) return false;
-  const first = runs[0]!, second = runs[1]!;
-  return first.start - x0 >= minimumWidth
-    && second.start - (first.start + first.width - 1) - 1 >= minimumWidth
-    && x1 - (second.start + second.width - 1) >= minimumWidth;
+  return interiorDriftSeam(lum, width, x0, x1, top, bottom, minimumWidth);
+}
+
+function interiorDriftSeam(lum: Float32Array, width: number, x0: number, x1: number, top: number, bottom: number, minimumWidth: number) {
+  const start = x0 + minimumWidth;
+  const end = x1 - minimumWidth;
+  const rows = bottom - top + 1;
+  if (end - start < 4 || rows < 10) return false;
+  const span = x1 - x0 + 1;
+  const seamCap = Math.min(14, Math.max(8, Math.round(span * 0.06)));
+  const values = new Float32Array(end - start + 1);
+  const sorted = new Float32Array(values.length);
+  const maxStep = Math.max(2, Math.round(rows * 0.02));
+  const requiredRows = Math.max(10, Math.ceil(rows * 0.8));
+  for (const sign of [1, -1] as const) {
+    let previous = Number.NaN;
+    let previousWidth = 0;
+    let length = 0;
+    let runMin = 0, runMax = 0;
+    let bestLength = 0, bestMin = Number.POSITIVE_INFINITY, bestMax = Number.NEGATIVE_INFINITY;
+    for (let y = top; y <= bottom; y++) {
+      for (let x = start, index = 0; x <= end; x++, index++) values[index] = lum[y * width + x]!;
+      sorted.set(values);
+      sorted.sort();
+      const middle = sorted.length >> 1;
+      const baseline = sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
+      const threshold = sign > 0 ? Math.max(1.5, baseline * 0.02) : Math.max(1.2, baseline * 0.012);
+      let nearCenter = Number.NaN, nearWidth = 0, nearStrength = Number.NEGATIVE_INFINITY;
+      let farCenter = Number.NaN, farWidth = 0, farStrength = Number.NEGATIVE_INFINITY;
+      let runStart = -1;
+      for (let x = start; x <= end + 1; x++) {
+        const on = x <= end && sign * (lum[y * width + x]! - baseline) >= threshold;
+        if (on) { if (runStart < 0) runStart = x; continue; }
+        if (runStart < 0) continue;
+        const runWidth = x - runStart;
+        if (runWidth <= seamCap) {
+          const center = (runStart + x - 1) / 2;
+          let strength = 0;
+          for (let column = runStart; column < x; column++) strength += sign * (lum[y * width + column]! - baseline);
+          strength /= runWidth;
+          const near = !Number.isNaN(previous) && Math.abs(center - previous) <= maxStep;
+          if (near) {
+            if (strength > nearStrength) { nearCenter = center; nearWidth = runWidth; nearStrength = strength; }
+          } else if (strength > farStrength) {
+            farCenter = center; farWidth = runWidth; farStrength = strength;
+          }
+        }
+        runStart = -1;
+      }
+      const candidate = Number.isNaN(nearCenter) ? farCenter : nearCenter;
+      const candidateWidth = Number.isNaN(nearCenter) ? farWidth : nearWidth;
+      if (Number.isNaN(candidate)) {
+        previous = Number.NaN;
+        length = 0;
+        continue;
+      }
+      const smooth = !Number.isNaN(previous) && Math.abs(candidate - previous) <= maxStep && Math.abs(candidateWidth - previousWidth) <= 3;
+      length = smooth ? length + 1 : 1;
+      if (length === 1) { runMin = candidate; runMax = candidate; }
+      else { runMin = Math.min(runMin, candidate); runMax = Math.max(runMax, candidate); }
+      if (length > bestLength) { bestLength = length; bestMin = runMin; bestMax = runMax; }
+      previous = candidate;
+      previousWidth = candidateWidth;
+    }
+    if (bestLength >= requiredRows && bestMin - x0 >= minimumWidth && x1 - bestMax >= minimumWidth) return true;
+  }
+  return false;
 }
 
 type Span = { top: number; bottom: number };

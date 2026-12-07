@@ -650,23 +650,25 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
 
   if (photo.phase === 'capture') {
     return <Sheet title={title} close={close} leadingClose className="photo-cashout">
-      <div className="photo-fields money-fields">
-        <p className="money-player" data-testid="photo-player">{player.display_name}</p>
-        <p className="hint">Photos stay on this device and are never uploaded. Nothing is saved until you confirm.</p>
-        <div className="photo-actions">
-          <label className={`button-like primary${photo.loadingPhoto ? ' is-busy' : ''}`} aria-busy={photo.loadingPhoto}>{captureLabel}{captureInput}</label>
-          <label className="button-like">Attach existing photo{uploadInput}</label>
+      <div className="photo-form money-form">
+        <div className="photo-fields money-fields">
+          <p className="money-player" data-testid="photo-player">{player.display_name}</p>
+          <p className="hint">Photos stay on this device and are never uploaded. Nothing is saved until you confirm.</p>
+          <div className="photo-actions">
+            <label className={`button-like primary${photo.loadingPhoto ? ' is-busy' : ''}`} aria-busy={photo.loadingPhoto}>{captureLabel}{captureInput}</label>
+            <label className="button-like">Attach existing photo{uploadInput}</label>
+          </div>
+          {photo.loadingPhoto && <p className="hint" role="status" data-testid="photo-loading">Reading the photo. Stacks stay cleared until it finishes.</p>}
+          {(draft.error || error) && <ErrorText text={draft.error || error} />}
+          {photo.photo && <>
+            {photo.detections.length === 0 && <p className="hint" data-testid="photo-no-detection-hint">No clear stacks were found. Inspect the photo, add stacks by hand, or go back to manual cash-out.</p>}
+            {imageUrl && photo.detections.length === 0 && <div className="photo-stage-tools"><button type="button" className="photo-inspect-open" data-testid="photo-inspect-open" ref={inspectOpenRef} aria-haspopup="dialog" aria-expanded={inspecting} onClick={openInspector}>Inspect photo</button></div>}
+            <button type="button" className="wide" data-testid="photo-add-by-hand" onClick={() => dispatch({ type: 'hand' })}>Add stacks by hand</button>
+          </>}
+          <button type="button" className="wide" data-testid="photo-manual-back" onClick={() => open({ kind: 'cash_out', player: playerId })}>Back to manual cash-out</button>
+          <p className="hint">Line the camera up level with the stacks for an exact count. Unclear or hidden stacks always need a check.</p>
+          {imageUrl && photo.detections.length === 0 && <img className="photo-preview" src={imageUrl} alt="Selected chip stacks" onClick={openInspector} />}
         </div>
-        {photo.loadingPhoto && <p className="hint" role="status" data-testid="photo-loading">Reading the photo. Stacks stay cleared until it finishes.</p>}
-        {(draft.error || error) && <ErrorText text={draft.error || error} />}
-        {photo.photo && <>
-          {photo.detections.length === 0 && <p className="hint" data-testid="photo-no-detection-hint">No clear stacks were found. Inspect the photo, add stacks by hand, or go back to manual cash-out.</p>}
-          {imageUrl && photo.detections.length === 0 && <div className="photo-stage-tools"><button type="button" className="photo-inspect-open" data-testid="photo-inspect-open" ref={inspectOpenRef} aria-haspopup="dialog" aria-expanded={inspecting} onClick={openInspector}>Inspect photo</button></div>}
-          <button type="button" className="wide" data-testid="photo-add-by-hand" onClick={() => dispatch({ type: 'hand' })}>Add stacks by hand</button>
-        </>}
-        <button type="button" className="wide" data-testid="photo-manual-back" onClick={() => open({ kind: 'cash_out', player: playerId })}>Back to manual cash-out</button>
-        <p className="hint">Line the camera up level with the stacks for an exact count. Unclear or hidden stacks always need a check.</p>
-        {imageUrl && photo.detections.length === 0 && <img className="photo-preview" src={imageUrl} alt="Selected chip stacks" onClick={openInspector} />}
       </div>
       {inspecting && imageUrl && <PhotoInspector imageUrl={imageUrl} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} stacks={photo.detections} lines={photo.lines} markers={inspectMarkers} zoomed={inspectZoom} colors={markerColors} selectedId={selectedId} onSelect={setSelectedStackId} onToggleMarkers={() => setInspectMarkers(value => !value)} onToggleZoom={() => setInspectZoom(value => !value)} onClose={closeInspector} />}
     </Sheet>;
