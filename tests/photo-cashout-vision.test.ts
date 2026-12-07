@@ -1549,3 +1549,21 @@ describe('photo cash-out single-stack evidence', () => {
     expect(lines.every(line => line.countError === 'Enter the chip count for this stack.')).toBe(true);
   });
 });
+
+describe('photo cash-out native-scale layer counts', () => {
+  it('counts five native-scale chips without inventing a boundary layer', () => {
+    for (const width of [300, 320, 340, 360, 380]) {
+      const image = syntheticDownscaledStack(5, width, 175, 5, width - 220);
+      const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+      expect(stacks, `width ${width}`).toHaveLength(1);
+      expect(stacks[0]!.rawCount, `width ${width}`).toBe(5);
+    }
+  });
+
+  it('never presents a heavily shrunken 20-chip stack as a supported four-chip suggestion', () => {
+    const image = syntheticDownscaledStack(20, 2400, 768, 8, 300);
+    const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+    expect(stacks.length).toBeGreaterThan(0);
+    expect(stacks.filter(stack => stack.rawCount === 4 && stack.confidence !== 'low' && stack.flags.length === 0)).toEqual([]);
+  });
+});

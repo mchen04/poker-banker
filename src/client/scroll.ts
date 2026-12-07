@@ -10,5 +10,7 @@ export function tableScroll() {
 
 export function currentTableScroll() {
   if (typeof window === 'undefined') return 0;
-  return document.querySelector('[role="dialog"]') ? saved : window.scrollY;
+  const dialog = typeof document !== 'undefined' && typeof document.querySelector === 'function' ? document.querySelector('[role="dialog"]') : null;
+  if (dialog) return saved;
+  return typeof window.scrollY === 'number' && Number.isFinite(window.scrollY) ? window.scrollY : 0;
 }

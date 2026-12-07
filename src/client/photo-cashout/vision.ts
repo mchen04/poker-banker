@@ -1116,7 +1116,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     const boundaryRecovery = run.family !== 'white' && !occludedBoundary && detectedPeaks >= 2 && droppedPeaks.length === 1 && droppedPeak !== undefined && fromPitch === detectedPeaks + 1 && droppedPeak > bottom - pitch * 0.75 && droppedPeak < bottom - edgeTolerance && signal[droppedPeak]! >= peakCeiling * 0.9;
     const fromPeaks = detectedPeaks + (boundaryRecovery ? 1 : 0);
     const repeatedSeams = fromPeaks >= 2;
-    let count = Math.max(1, Math.min(999, weak ? fromPitch : run.family === 'black' ? Math.max(fromPitch, fromPeaks + (fromPeaks <= 3 ? 1 : 0)) : repeatedSeams ? fromPeaks : fromPitch));
+    let count = Math.max(1, Math.min(999, weak ? fromPitch : run.family === 'black' ? Math.max(fromPitch, fromPeaks + (fromPeaks <= 3 ? 1 : 0)) : repeatedSeams ? Math.min(fromPeaks, fromPitch) : fromPitch));
     if (harmonicSeam) count = Math.max(1, Math.min(999, Math.round(stackHeight / seamPitch)));
     const disagreement = repeatedSeams ? Math.abs(fromPeaks - fromPitch) : Math.abs(fromPitch - Math.max(1, fromPeaks));
 
@@ -1221,6 +1221,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     }
     if (scaled.scale < 0.7 && confidence !== 'low' && ((pitch <= 10 && count >= 5) || (pitch > 10 && disagreement > 0))) { confidence = 'low'; if (!flags.includes('pitch_mismatch')) flags.push('pitch_mismatch'); }
 
+    if (scaled.scale <= 0.5 && repeatedSeams && confidence !== 'low' && count <= 6) { confidence = 'low'; if (!flags.includes('pitch_mismatch')) flags.push('pitch_mismatch'); }
     if (flags.length > 0) confidence = 'low';
     const edgeFragment = run.forceLow && flags.includes('edge_cut') && stackWidth < workWidth * 0.1;
     if (edgeFragment) continue;
