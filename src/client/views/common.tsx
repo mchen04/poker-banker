@@ -5,7 +5,7 @@ import type { LedgerEntry, SessionState } from '../../domain/session';
 import { currencyExponent, formatMoney } from '../../domain/money';
 import { formatRational, formatSquareRoot, type Rational } from '../../domain/rational';
 import { CloseIcon } from './ui';
-import { rememberTableScroll, tableScroll } from '../scroll';
+import { beginSheetSession, rememberTableScroll, sheetSessionActive, tableScroll } from '../scroll';
 
 export type SheetState = { kind: string; player?: string; entry?: string; amount?: string } | null;
 export type RestoreUndo = { path: string; done: string; sessionId: string | null; reopen?: string };
@@ -471,7 +471,10 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
     sheetCloseEpoch += 1;
     const self = ref.current;
     const otherDialog = () => [...document.querySelectorAll('[role="dialog"]')].some(element => element !== self && element.isConnected);
-    if (!otherDialog()) rememberTableScroll(window.scrollY);
+    if (!otherDialog() && !sheetSessionActive()) {
+      rememberTableScroll(window.scrollY);
+      beginSheetSession();
+    }
     const savedScrollY = tableScroll();
     const active = document.activeElement as HTMLElement | null;
     const previous = active && active !== document.body && active !== document.documentElement ? active : externalFocus;
@@ -546,6 +549,10 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
       let cancelled = false;
       let bumpedMinHeight: string | null = null;
       let settledY = savedScrollY;
+      const viewport = window.visualViewport;
+      const startedWithViewport = (viewport?.offsetTop ?? 0) > 0 || hadInputFocus || viewportNudge.current;
+      const unsettled = () => (window.visualViewport?.offsetTop ?? 0) > 0 || Math.abs(window.scrollY - savedScrollY) > 1;
+      let viewportTick = 0;
       const timers: number[] = [];
       const frames: number[] = [];
       const stale = () => cancelled || epoch !== sheetCloseEpoch || otherDialog();
@@ -560,10 +567,11 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
           document.body.style.minHeight = 'calc(100vh + 2px)';
         }
         const target = savedScrollY > 0 ? savedScrollY - 1 : 1;
-        window.scrollTo(0, target);
         settledY = target;
+        window.scrollTo(0, target);
       };
       const finish = () => {
+        settledY = savedScrollY;
         window.scrollTo(0, savedScrollY);
         settledY = window.scrollY;
         restoreMinHeight();
@@ -594,9 +602,18 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
         if (stale()) return;
         if ((window.visualViewport?.offsetTop ?? 0) > 0) { settleViewport(); return; }
         if (Math.abs(window.scrollY - savedScrollY) > 1) {
+          settledY = savedScrollY;
           window.scrollTo(0, savedScrollY);
           settledY = window.scrollY;
         }
+      };
+      const scheduleViewportSettle = (delay: number) => {
+        if (stale()) return;
+        const tick = ++viewportTick;
+        later(() => {
+          if (tick !== viewportTick || stale() || !unsettled()) return;
+          settleViewport();
+        }, delay);
       };
       const restore = (force: boolean, sync: boolean) => {
         if (stale()) return;
@@ -607,13 +624,20 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
         if (!target) return;
         if (target.tagName === 'MAIN') target.tabIndex = -1;
         target.focus({ preventScroll: true });
+        if (unsettled()) scheduleViewportSettle(16);
       };
+      function onViewportChange() {
+        if (stale() || !unsettled()) return;
+        scheduleViewportSettle(32);
+      }
       function detach() {
         window.removeEventListener('pointerdown', cancel, true);
         window.removeEventListener('touchstart', cancel, true);
         window.removeEventListener('wheel', cancel, true);
         window.removeEventListener('keydown', cancel, true);
         window.removeEventListener('scroll', onScroll, true);
+        viewport?.removeEventListener('resize', onViewportChange);
+        viewport?.removeEventListener('scroll', onViewportChange);
       }
       function releaseClose() {
         detach();
@@ -630,7 +654,11 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
         releaseClose();
       }
       function onScroll() {
-        if (Math.abs(window.scrollY - settledY) > 1) cancel();
+        if (Math.abs(window.scrollY - settledY) <= 1) return;
+        const offset = window.visualViewport?.offsetTop ?? 0;
+        const keyboardShift = offset > 0 || (startedWithViewport && Math.abs(window.scrollY - savedScrollY) <= 120);
+        if (keyboardShift) { scheduleViewportSettle(32); return; }
+        cancel();
       }
       const focused = document.activeElement as HTMLElement | null;
       if (focused && self?.contains(focused)) focused.blur();
@@ -640,18 +668,26 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
       window.addEventListener('wheel', cancel, true);
       window.addEventListener('keydown', cancel, true);
       window.addEventListener('scroll', onScroll, true);
-      if ((window.visualViewport?.offsetTop ?? 0) > 0 || Math.abs(window.scrollY - savedScrollY) > 1 || hadInputFocus || viewportNudge.current) settleViewport();
+      viewport?.addEventListener('resize', onViewportChange);
+      viewport?.addEventListener('scroll', onViewportChange);
+      if (startedWithViewport || Math.abs(window.scrollY - savedScrollY) > 1) settleViewport();
       else settleScroll();
       viewportNudge.current = false;
       later(() => {
-        if ((window.visualViewport?.offsetTop ?? 0) > 0) settleViewport();
+        if (unsettled()) settleViewport();
       }, 150);
+      later(() => {
+        if (unsettled()) settleViewport();
+      }, 300);
+      later(() => {
+        if (unsettled()) settleViewport();
+      }, 480);
       frame(() => restore(true, true));
       later(() => restore(false, false), 80);
       later(() => {
         restore(false, false);
         releaseClose();
-      }, 240);
+      }, 600);
     };
   }, []);
   useLayoutEffect(() => {

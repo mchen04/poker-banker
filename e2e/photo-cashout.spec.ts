@@ -2197,6 +2197,50 @@ test.describe('Photo cash out', () => {
     expect(state.entries.filter(entry => entry.kind === 'cash_out' && entry.voids_entry_id === null && entry.amount_minor === '4100')).toHaveLength(1);
   });
 
+  test('settles a delayed post-close keyboard scroll shift back to the saved table position', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo keyboard settle');
+    await seatOverflowingTable(page);
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await verifyEveryStack(page);
+    await page.getByTestId('photo-review').click();
+    await page.evaluate(() => {
+      const poll = () => {
+        if (document.querySelector('[role="dialog"]')) { requestAnimationFrame(poll); return; }
+        window.setTimeout(() => window.scrollTo(0, 52), 120);
+      };
+      requestAnimationFrame(poll);
+    });
+    await page.getByTestId('photo-confirm').click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByTestId('saved-confirmation')).toContainText('$60.00');
+    await expect.poll(() => page.evaluate(() => Boolean(document.activeElement?.closest('.notice') || document.activeElement?.tagName === 'MAIN'))).toBe(true);
+    await page.waitForTimeout(700);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    expect(await page.evaluate(() => document.querySelector('.totals')!.getBoundingClientRect().top)).toBeGreaterThanOrEqual(0);
+  });
+
+  test('keeps the table position across a sheet-to-sheet photo cash-out transition', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo sheet session scroll');
+    await seatOverflowingTable(page);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await openMoney(page, player.id, 'Cash out');
+    await expect(page.getByTestId('money-amount')).toBeVisible();
+    await page.evaluate(() => window.scrollTo(0, 52));
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(52);
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await verifyEveryStack(page);
+    await page.getByTestId('photo-review').click();
+    await page.getByTestId('photo-confirm').click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByTestId('saved-confirmation')).toContainText('$60.00');
+    await page.waitForTimeout(700);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    expect(await page.evaluate(() => document.querySelector('.totals')!.getBoundingClientRect().top)).toBeGreaterThanOrEqual(0);
+  });
+
   test('warns that photo counts are estimates before any count on every viewport', async ({ page }) => {
     const { player } = await startTable(page, 'Photo estimate warning');
     await openMoney(page, player.id, 'Cash out');

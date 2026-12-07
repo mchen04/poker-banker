@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { currentTableScroll } from './scroll';
+import { currentTableScroll, endSheetSession } from './scroll';
 import type { SessionState } from '../domain/session';
 import { bankerClient, blockBankerWork, clearBankerData, discoverAccount, discardItem, draftKey, enqueuedAt, outboxUncertain, invalidateBankerWork, listOutbox, listSubmittedDrafts, listSnapshots, pollSession, readBankerWork, readDraft, readSnapshot, replaySubmittedDraft, requestPersistence, resumeBankerWork, retryItem, storeSnapshot, syncOutbox, verifyBankerWork, type Banker, type BankerWork, type DraftCursor, type OutboxItem, type SubmittedDraft } from './data';
 import { usePwaUpdate } from './pwa';
@@ -147,6 +147,9 @@ export function App() {
   }, []);
   useEffect(() => { if (carryNotice.current) { carryNotice.current = false; return; } setNotice(''); setUndoSave(null); setRestoreUndo(null); setNoticeTiming(false); }, [screen, sessionId]);
   const open = useCallback((next: SheetState) => setSheet(next), []);
+  useEffect(() => {
+    if (!sheet) endSheetSession();
+  }, [sheet]);
   useEffect(() => {
     function connection() { setOnline(navigator.onLine); }
     function storageError(event: Event) { setError((event as CustomEvent<string>).detail || 'Local storage is unavailable. Keep this page open until your entry is saved.'); }

@@ -14,3 +14,17 @@ export function currentTableScroll() {
   if (dialog) return saved;
   return typeof window.scrollY === 'number' && Number.isFinite(window.scrollY) ? window.scrollY : 0;
 }
+
+let sheet = false;
+
+export function sheetSessionActive() {
+  return sheet;
+}
+
+export function beginSheetSession() {
+  sheet = true;
+}
+
+export function endSheetSession() {
+  sheet = false;
+}
