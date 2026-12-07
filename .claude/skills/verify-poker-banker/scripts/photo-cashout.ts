@@ -65,7 +65,7 @@ export default async function (context: RecipeContext) {
   expect(reviewView.hintBottom).toBeLessThanOrEqual(reviewView.height + 1);
   const tagCount = await page.locator('[data-testid^="stack-tag-"]').count();
   expect(tagCount).toBeGreaterThan(1);
-  await page.locator('[data-testid^="stack-tag-"]').nth(1).click();
+  await page.getByTestId('stack-badge-2').focus();
   await expect(page.locator('.photo-stage .stack-box.is-selected')).toHaveCount(1);
   await page.getByTestId('stack-badge-1').press('Enter');
   await expect(page.getByTestId('photo-line-count-1')).toBeFocused();
@@ -105,7 +105,11 @@ export default async function (context: RecipeContext) {
   await expect(page.getByTestId('photo-inspect')).toBeVisible();
   await expect(page.getByTestId('photo-inspect-close')).toBeFocused();
   expect(await page.locator('[data-testid^="inspect-tag-"]').count()).toBeGreaterThan(0);
-  await page.locator('[data-testid^="inspect-tag-"]').first().click();
+  expect(await page.locator('[data-testid^="inspect-badge-"]').count()).toBeGreaterThan(0);
+  const inspectBadgeSize = await page.getByTestId('inspect-badge-1').boundingBox();
+  expect(inspectBadgeSize!.width).toBeGreaterThanOrEqual(44);
+  expect(inspectBadgeSize!.height).toBeGreaterThanOrEqual(44);
+  await page.getByTestId('inspect-badge-1').click();
   await expect(page.getByTestId('photo-inspect-selection')).toContainText('Stack 1');
   await expect(page.locator('.photo-inspect .stack-box.is-selected')).toHaveCount(1);
 
@@ -129,7 +133,9 @@ export default async function (context: RecipeContext) {
   await expect(page.getByTestId('photo-inspect-markers')).toHaveText('Show markers');
   await expect(page.locator('.photo-inspect .stack-box')).toHaveCount(0);
   await expect(page.locator('[data-testid^="inspect-tag-"]')).toHaveCount(0);
+  await expect(page.locator('[data-testid^="inspect-badge-"]')).toHaveCount(0);
   await page.getByTestId('photo-inspect-markers').click();
+  await expect(page.locator('[data-testid^="inspect-badge-"]').first()).toBeVisible();
   const fitBox = await page.locator('.photo-inspect img').boundingBox();
   await page.getByTestId('photo-inspect-zoom').click();
   const zoomBox = await page.locator('.photo-inspect img').boundingBox();
