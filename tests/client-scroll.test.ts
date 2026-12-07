@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { currentTableScroll, rememberTableScroll } from '../src/client/scroll.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beginSheetSession, currentTableScroll, endSheetSession, rememberTableScroll, setAppSheetOpen, sheetSessionActive, tableScroll } from '../src/client/scroll.js';
 
 describe('currentTableScroll', () => {
   afterEach(() => {
@@ -37,5 +37,101 @@ describe('currentTableScroll', () => {
     vi.stubGlobal('window', { scrollY: Number.NaN });
     vi.stubGlobal('document', { querySelector: () => null });
     expect(currentTableScroll()).toBe(0);
+  });
+});
+
+describe('sheet scroll session', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal('window', {});
+  });
+
+  afterEach(() => {
+    setAppSheetOpen(false);
+    for (let attempt = 0; attempt < 8 && sheetSessionActive(); attempt++) {
+      endSheetSession();
+      vi.advanceTimersByTime(0);
+    }
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    rememberTableScroll(0);
+  });
+
+  it('starts a session with the table scroll of the first sheet', () => {
+    beginSheetSession(240);
+    expect(sheetSessionActive()).toBe(true);
+    expect(tableScroll()).toBe(240);
+    endSheetSession();
+    vi.advanceTimersByTime(0);
+  });
+
+  it('keeps the first scroll through a sheet-to-sheet transition', () => {
+    beginSheetSession(240);
+    endSheetSession();
+    beginSheetSession(52);
+    vi.advanceTimersByTime(0);
+    expect(sheetSessionActive()).toBe(true);
+    expect(tableScroll()).toBe(240);
+    endSheetSession();
+    vi.advanceTimersByTime(0);
+  });
+
+  it('ends the session once the last mounted sheet closes', () => {
+    beginSheetSession(300);
+    endSheetSession();
+    expect(sheetSessionActive()).toBe(true);
+    vi.advanceTimersByTime(0);
+    expect(sheetSessionActive()).toBe(false);
+  });
+
+  it('keeps the session while another sheet stays mounted', () => {
+    beginSheetSession(300);
+    beginSheetSession(300);
+    endSheetSession();
+    vi.advanceTimersByTime(0);
+    expect(sheetSessionActive()).toBe(true);
+    endSheetSession();
+    vi.advanceTimersByTime(0);
+    expect(sheetSessionActive()).toBe(false);
+  });
+
+  it('captures a fresh scroll for a later visit', () => {
+    beginSheetSession(300);
+    endSheetSession();
+    vi.advanceTimersByTime(0);
+    beginSheetSession(120);
+    expect(sheetSessionActive()).toBe(true);
+    expect(tableScroll()).toBe(120);
+    endSheetSession();
+    vi.advanceTimersByTime(0);
+  });
+
+  it('keeps an app sheet session through a replacement gap', () => {
+    setAppSheetOpen(true);
+    beginSheetSession(240);
+    endSheetSession();
+    vi.advanceTimersByTime(0);
+    expect(sheetSessionActive()).toBe(true);
+    beginSheetSession(52);
+    expect(tableScroll()).toBe(240);
+    setAppSheetOpen(false);
+    endSheetSession();
+    vi.advanceTimersByTime(0);
+    expect(sheetSessionActive()).toBe(false);
+  });
+
+  it('ends the session when an app sheet closes', () => {
+    setAppSheetOpen(true);
+    beginSheetSession(420);
+    endSheetSession();
+    vi.advanceTimersByTime(0);
+    expect(sheetSessionActive()).toBe(true);
+    setAppSheetOpen(false);
+    vi.advanceTimersByTime(0);
+    expect(sheetSessionActive()).toBe(false);
+    beginSheetSession(180);
+    expect(tableScroll()).toBe(180);
+    endSheetSession();
+    vi.advanceTimersByTime(0);
   });
 });

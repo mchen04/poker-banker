@@ -5,7 +5,7 @@ import type { LedgerEntry, SessionState } from '../../domain/session';
 import { currencyExponent, formatMoney } from '../../domain/money';
 import { formatRational, formatSquareRoot, type Rational } from '../../domain/rational';
 import { CloseIcon } from './ui';
-import { beginSheetSession, rememberTableScroll, sheetSessionActive, tableScroll } from '../scroll';
+import { beginSheetSession, endSheetSession, tableScroll } from '../scroll';
 
 export type SheetState = { kind: string; player?: string; entry?: string; amount?: string } | null;
 export type RestoreUndo = { path: string; done: string; sessionId: string | null; reopen?: string };
@@ -471,10 +471,8 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
     sheetCloseEpoch += 1;
     const self = ref.current;
     const otherDialog = () => [...document.querySelectorAll('[role="dialog"]')].some(element => element !== self && element.isConnected);
-    if (!otherDialog() && !sheetSessionActive()) {
-      rememberTableScroll(window.scrollY);
-      beginSheetSession();
-    }
+    const joinedSession = !otherDialog();
+    if (joinedSession) beginSheetSession(window.scrollY);
     const savedScrollY = tableScroll();
     const active = document.activeElement as HTMLElement | null;
     const previous = active && active !== document.body && active !== document.documentElement ? active : externalFocus;
@@ -535,6 +533,7 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
     document.body.style.overflow = 'hidden';
     document.documentElement.style.overflow = 'hidden';
     return () => {
+      if (joinedSession) endSheetSession();
       observer.disconnect();
       document.removeEventListener('keydown', keyboard);
       panel?.removeEventListener('focusin', trackInput);

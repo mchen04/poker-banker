@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { currentTableScroll, endSheetSession } from './scroll';
+import { currentTableScroll, setAppSheetOpen } from './scroll';
 import type { SessionState } from '../domain/session';
 import { bankerClient, blockBankerWork, clearBankerData, discoverAccount, discardItem, draftKey, enqueuedAt, outboxUncertain, invalidateBankerWork, listOutbox, listSubmittedDrafts, listSnapshots, pollSession, readBankerWork, readDraft, readSnapshot, replaySubmittedDraft, requestPersistence, resumeBankerWork, retryItem, storeSnapshot, syncOutbox, verifyBankerWork, type Banker, type BankerWork, type DraftCursor, type OutboxItem, type SubmittedDraft } from './data';
 import { usePwaUpdate } from './pwa';
@@ -78,6 +78,7 @@ export function App() {
     else element.removeAttribute('aria-hidden');
   }, [sheet]);
   sheetOpen.current = sheet !== null;
+  useEffect(() => { setAppSheetOpen(sheet !== null); }, [sheet]);
   const noticeBudget = useRef({ sequence: 0, remaining: 8000 });
   const noticeParts = notice.split(' · ');
   const noticeSplit = noticeParts.length === 3 && /^(Saved|Deleted|Restored) /.test(notice);
@@ -122,8 +123,9 @@ export function App() {
   useEffect(() => { setNoticeFocused(!!noticeElement.current?.contains(document.activeElement)); }, [noticeSequence, undoSave]);
   useEffect(() => {
     const target = noticeTarget.current;
+    if (!notice || !target) return;
+    if (sheetOpen.current) return;
     noticeTarget.current = null;
-    if (!target) return;
     const candidates = [target.selector, target.entryId ? `[data-testid="entry-${target.entryId}"]` : undefined, target.playerId ? `[data-player="${target.playerId}"]` : undefined].filter((value): value is string => !!value);
     if (!candidates.length) return;
     const timer = window.setTimeout(() => {
@@ -139,7 +141,7 @@ export function App() {
       window.scrollBy(0, rect.bottom > limit ? rect.bottom - limit : rect.top - paddingTop);
     }, 100);
     return () => window.clearTimeout(timer);
-  }, [notice, noticeSequence]);
+  }, [notice, noticeSequence, sheet]);
   useEffect(() => {
     const released = () => setNoticePressed(false);
     window.addEventListener('pointerup', released); window.addEventListener('pointercancel', released);
@@ -147,9 +149,6 @@ export function App() {
   }, []);
   useEffect(() => { if (carryNotice.current) { carryNotice.current = false; return; } setNotice(''); setUndoSave(null); setRestoreUndo(null); setNoticeTiming(false); }, [screen, sessionId]);
   const open = useCallback((next: SheetState) => setSheet(next), []);
-  useEffect(() => {
-    if (!sheet) endSheetSession();
-  }, [sheet]);
   useEffect(() => {
     function connection() { setOnline(navigator.onLine); }
     function storageError(event: Event) { setError((event as CustomEvent<string>).detail || 'Local storage is unavailable. Keep this page open until your entry is saved.'); }

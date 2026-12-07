@@ -16,15 +16,39 @@ export function currentTableScroll() {
 }
 
 let sheet = false;
+let mounted = 0;
+let appSheet = false;
+let pendingEnd: ReturnType<typeof setTimeout> | null = null;
 
 export function sheetSessionActive() {
   return sheet;
 }
 
-export function beginSheetSession() {
+function scheduleEnd() {
+  if (pendingEnd !== null) return;
+  pendingEnd = setTimeout(() => {
+    pendingEnd = null;
+    if (mounted === 0 && !appSheet) sheet = false;
+  }, 0);
+}
+
+export function setAppSheetOpen(open: boolean) {
+  appSheet = open;
+  if (!open && mounted === 0) scheduleEnd();
+}
+
+export function beginSheetSession(scrollY: number) {
+  mounted += 1;
+  if (pendingEnd !== null) {
+    clearTimeout(pendingEnd);
+    pendingEnd = null;
+  }
+  if (sheet) return;
   sheet = true;
+  rememberTableScroll(scrollY);
 }
 
 export function endSheetSession() {
-  sheet = false;
+  mounted = Math.max(0, mounted - 1);
+  if (mounted === 0) scheduleEnd();
 }
