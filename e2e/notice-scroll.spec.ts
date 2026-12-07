@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from './fixtures';
-import { addPlayer, createAccount, current, newSession } from './helpers';
+import { addPlayer, createAccount, current, money, newSession } from './helpers';
 import { typeInput } from './input';
 
 async function addDuplicate(page: Page, name: string) {
@@ -176,4 +176,27 @@ test('a replayed offline entry does not scroll the page with no sheet open', asy
   await expect(page.getByTestId('saved-confirmation')).toBeVisible({ timeout: 20000 });
   await page.waitForTimeout(900);
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
+});
+
+test('a sheet opened right after an Activity correction on a scrolled table takes taps where it is drawn', async ({ page }) => {
+  await createAccount(page);
+  await newSession(page, 'Correction then sheet');
+  const players = [];
+  for (const name of ['Ann', 'Ben', 'Cal', 'Dee']) {
+    const player = await addPlayer(page, name);
+    await money(page, player.id, '100', { method: 'cash' });
+    players.push(player);
+  }
+  await money(page, players[0]!.id, '195', { kind: 'Cash out' });
+  const cashOut = (await current(page)).entries.find(entry => entry.kind === 'cash_out')!;
+  await page.getByTestId(`entry-${cashOut.id}`).getByRole('button').click();
+  await page.getByRole('dialog').locator('input.amount-input').fill('196');
+  await page.getByRole('button', { name: 'Save correction', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await openMoneySheet(page, players[1]!.id, 'Cash out');
+  const hit = await page.getByTestId('money-amount').evaluate(element => {
+    const box = element.getBoundingClientRect();
+    return document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) === element;
+  });
+  expect(hit).toBe(true);
 });

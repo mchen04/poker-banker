@@ -492,6 +492,7 @@ function lockPage(y: number) {
   root.overflow = 'hidden';
   fillViewport();
   Object.assign(body, { position: 'fixed', top: `${-y}px`, right: '0px', bottom: '0px', left: '0px', width: '100%', overflow: 'hidden' });
+  if (window.scrollY !== 0) window.scrollTo(0, 0);
   window.addEventListener('resize', fillViewport);
 }
 function unlockPage() {
