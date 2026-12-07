@@ -33,7 +33,7 @@ The banker can count chip stacks from a photo inside a selected player's Cash ou
 - `photo-cashout-replacement-invalidation` clears the previous photo's preview, annotations, counts, values and completeness the moment a replacement is selected, keeps review, confirm and hand entry unavailable while it decodes, ignores late or out-of-order results from superseded decodes, and starts a successful replacement with a fresh unconfirmed review.
 - `photo-cashout-cancel-readonly` guarantees cancelling or closing at any step writes nothing to the ledger or outbox.
 - `photo-cashout-confirm-idempotent` names the selected player, shows every `count × denomination = line total` plus exact session-currency sum, and states that the counted chips are for the `$` cash-out payout with `Nothing has been saved yet.` before explicit confirm, binding the player/session/op_id so rapid double-tap or retry records one cash-out only.
-- `photo-cashout-correction` preserves post-confirm auditable adjustments through the existing void-and-replacement Correction sheet.
+- `photo-cashout-correction` preserves post-confirm auditable adjustments through the existing void-and-replacement Correction sheet, opening on the very first deliberate tap on the Activity cash-out row immediately after payout (including while the saved notice is visible and after post-close scroll or rapid open/close) without delayed sheet-close timers snapping scroll back out from under the tap.
 
 ## How to get to it (user POV)
 

@@ -377,6 +377,19 @@ export default async function (context: RecipeContext) {
   expect(bobCashouts).toHaveLength(0);
   await step('photo-confirmed-single-entry');
 
+  const cashoutEntryId = aliceCashouts[0]!.id;
+  await page.getByTestId(`entry-${cashoutEntryId}`).getByRole('button').click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.getByRole('dialog').locator('input.amount-input').fill('196');
+  await page.getByRole('button', { name: 'Save correction', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect.poll(async () => (await checkState()).players.find(candidate => candidate.id === alice.id)!.cashed_out_minor).toBe('19600');
+  const afterCorrection = await checkState();
+  expect(afterCorrection.entries.some(entry => entry.voids_entry_id === cashoutEntryId)).toBe(true);
+  expect(afterCorrection.entries.filter(entry => entry.player_id === alice.id && entry.kind === 'cash_out' && entry.voids_entry_id === null && entry.amount_minor === '19600')).toHaveLength(1);
+  expect(afterCorrection.entries.filter(entry => entry.player_id === bob.id && entry.kind === 'cash_out')).toHaveLength(0);
+  await step('photo-first-tap-correction');
+
   await openMoney(page, bob.id, 'Cash out');
   await page.getByTestId('photo-cashout-open').click();
   await page.getByTestId('photo-input-upload').setInputFiles(clearPhoto);
