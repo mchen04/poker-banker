@@ -70,4 +70,3 @@ Run the built-in recipe across all three owned contexts:
 - Home Screen installation requires a real iOS device or an owned iOS Simulator; label emulated, simulator, and physical evidence separately.
 - `photo-cashout-rail-fit` keeps the numbered rail above the photo with per-tag widths: 0px tag-to-tag overlap and no tag outside the rail at 320×568, 393×852, 568×320 and desktop; the inspector keeps `scrollWidth <= clientWidth` in Fit mode, and the app background (`.app-background`) is `inert` while the sheet or inspector is open.
 - `photo-ambiguous-boundary` never proposes a payable count for an undecidable same-height same-color stack boundary or edge-spot stripe: the row starts with an empty count, the per-row confirm shortcut is disabled, `—` is shown in the row and subtotal, `Review cash-out` is blocked, and the banker must enter an explicit whole-number count and denomination (or add separate stacks by hand) before exact cents reach the confirm step.
-
