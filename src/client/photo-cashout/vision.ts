@@ -1069,6 +1069,48 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
         ? (seamEstimate.strength >= 0.4 || (run.family === 'black' && seamRatio >= 1.6))
         : seamEstimate.strength >= 0.75);
     const harmonicSeam = seamMismatch && seamRatio >= 1.6 && (seamPeaks.length >= 3 || run.family === 'black');
+    let downscaleAmbiguous = false;
+    if (scaled.scale < 1 && pitch >= 4) {
+      const halfLag = Math.max(2, Math.round(pitch / 2));
+      const halfFine = autocorrelationPitch(signal, top, bottom, Math.max(2, halfLag - 1), halfLag + 1);
+      const halfSeam = seamAmplitude > 0 ? autocorrelationPitch(seamSignal, top, bottom, Math.max(2, halfLag - 1), halfLag + 1) : { pitch: 0, strength: 0 };
+      const fineStrength = Math.max(halfFine.strength, halfSeam.strength);
+      const finePitch = halfSeam.strength >= halfFine.strength ? halfSeam.pitch : halfFine.pitch;
+      let nativeHarmonic = false;
+      const nativeTop = Math.max(0, Math.min(height - 1, Math.round(top / scaled.scale)));
+      const nativeBottom = Math.max(0, Math.min(height - 1, Math.round(bottom / scaled.scale)));
+      const nativeLeft = Math.max(0, Math.min(width - 1, Math.round(run.x0 / scaled.scale)));
+      const nativeRight = Math.max(0, Math.min(width - 1, Math.round(run.x1 / scaled.scale)));
+      const inset = run.family === 'black' ? 0.05 : 0.24;
+      const bandLeftNative = Math.round(nativeLeft + (nativeRight - nativeLeft) * inset);
+      const bandRightNative = Math.round(nativeRight - (nativeRight - nativeLeft) * inset);
+      if (nativeBottom - nativeTop >= 18 && bandRightNative >= bandLeftNative + 2) {
+        const nativeRow = new Float32Array(height);
+        for (let y = nativeTop; y <= nativeBottom; y++) {
+          let total = 0;
+          for (let x = bandLeftNative; x <= bandRightNative; x++) {
+            const offset = (y * width + x) * 4;
+            total += 0.2126 * rgba[offset]! + 0.7152 * rgba[offset + 1]! + 0.0722 * rgba[offset + 2]!;
+          }
+          nativeRow[y] = total / (bandRightNative - bandLeftNative + 1);
+        }
+        const nativeSeam = new Float32Array(height);
+        for (let y = nativeTop; y <= nativeBottom; y++) {
+          const above = nativeRow[Math.max(nativeTop, y - 2)]!;
+          const below = nativeRow[Math.min(nativeBottom, y + 2)]!;
+          nativeSeam[y] = Math.max(0, (above + below) / 2 - nativeRow[y]!);
+        }
+        const nativeEstimate = autocorrelationPitch(nativeSeam, nativeTop, nativeBottom, 3, Math.max(4, Math.round((nativeBottom - nativeTop) / 3)));
+        if (nativeEstimate.pitch >= 5 && nativeEstimate.strength >= 0.55 && nativeEstimate.pitch * 3 <= nativeBottom - nativeTop + 1) {
+          const ratio = pitch / (nativeEstimate.pitch * scaled.scale);
+          const harmonic = Math.round(ratio);
+          nativeHarmonic = harmonic >= 2 && harmonic <= 4 && Math.abs(ratio - harmonic) <= harmonic * 0.12;
+        }
+      }
+      downscaleAmbiguous = nativeHarmonic
+        || (finePitch >= 4 && fineStrength >= 0.35 && fineStrength >= estimate.strength * 0.35)
+        || (seamPeaks.length >= 2 && estimate.strength < 0.28);
+    }
     let peakRows = rawPeaks;
     const edgeTolerance = Math.max(1, pitch * 0.15);
     peakRows = peakRows.filter(y => y >= top + pitch * 0.45 && (y <= bottom - minPeakDistance || y >= bottom - edgeTolerance));
@@ -1153,6 +1195,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (!repeatedSeams) flags.push('no_layers');
     if (disagreement > 2 || (repeatedSeams && disagreement >= 1 && scaled.scale < 1)) flags.push('pitch_mismatch');
     if (seamMismatch && !flags.includes('pitch_mismatch')) flags.push('pitch_mismatch');
+    if (downscaleAmbiguous && !flags.includes('pitch_mismatch')) flags.push('pitch_mismatch');
     if (nearEdge || top <= 1 || bottom >= workHeight - 2) flags.push('edge_cut');
     if (top > boundaryDepth && brightBoundary(pixels, workWidth, workHeight, innerLeft, innerRight, top, -1, boundaryDepth, bodyLum, clues.bgLum)) flags.push('reflection');
     if (bottom + boundaryDepth < workHeight && brightBoundary(pixels, workWidth, workHeight, innerLeft, innerRight, bottom, 1, boundaryDepth, bodyLum, clues.bgLum)) flags.push('reflection');

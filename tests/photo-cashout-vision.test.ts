@@ -1567,3 +1567,71 @@ describe('photo cash-out native-scale layer counts', () => {
     expect(stacks.filter(stack => stack.rawCount === 4 && stack.confidence !== 'low' && stack.flags.length === 0)).toEqual([]);
   });
 });
+
+function whiteLayerStack(width: number, height: number, chips: number, chipHeight: number, bodyWidth: number, top: number, dotEvery: number) {
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < width * height; i++) { rgba[i * 4] = 24; rgba[i * 4 + 1] = 32; rgba[i * 4 + 2] = 28; rgba[i * 4 + 3] = 255; }
+  const left = Math.round((width - bodyWidth) / 2);
+  for (let chip = 0; chip < chips; chip++) {
+    const y0 = top + chip * chipHeight;
+    for (let y = y0; y < Math.min(height, y0 + chipHeight - 1); y++) for (let x = left; x <= left + bodyWidth && x < width; x++) {
+      const i = (y * width + x) * 4;
+      const edge = x < left + 3 || x > left + bodyWidth - 3;
+      rgba[i] = edge ? 161 : 230; rgba[i + 1] = edge ? 160 : 228; rgba[i + 2] = edge ? 155 : 222;
+    }
+    const seamY = y0 + chipHeight - 1;
+    if (seamY < height) for (let x = left; x <= left + bodyWidth && x < width; x++) { const i = (seamY * width + x) * 4; rgba[i] = 60; rgba[i + 1] = 58; rgba[i + 2] = 54; }
+    if (chip % dotEvery === 0) {
+      const dotY = y0 + Math.floor(chipHeight / 2);
+      for (let x = left + 8; x <= left + bodyWidth - 8 && x < width; x += 14) for (let dy = -2; dy <= 2; dy++) for (let dx = 0; dx <= 2; dx++) {
+        const y = dotY + dy; if (y < 0 || y >= height) continue;
+        const i = (y * width + x + dx) * 4; rgba[i] = 70; rgba[i + 1] = 70; rgba[i + 2] = 70;
+      }
+    }
+  }
+  return { rgba, width, height };
+}
+
+describe('photo cash-out downscaled harmonic layers', () => {
+  const harmonicCases: [string, number, number, number, number, number, number][] = [
+    ['saved 1042x309 37x7 alternating dots', 1042, 309, 37, 7, 200, 2],
+    ['1042x309 30x7 alternating dots', 1042, 309, 30, 7, 200, 2],
+    ['1042x309 25x9 alternating dots', 1042, 309, 25, 9, 200, 2],
+    ['1280x400 37x8 alternating dots', 1280, 400, 37, 8, 240, 2],
+    ['1400x400 30x9 alternating dots', 1400, 400, 30, 9, 260, 2],
+    ['1280x320 40x6 alternating dots', 1280, 320, 40, 6, 256, 2],
+    ['1600x309 25x9 alternating dots', 1600, 309, 25, 9, 320, 2],
+    ['1600x309 20x10 alternating dots', 1600, 309, 20, 10, 320, 2],
+    ['1920x309 30x7 every-third dots', 1920, 309, 30, 7, 384, 3],
+    ['1920x376 37x8 every-third dots', 1920, 376, 37, 8, 384, 3],
+  ];
+
+  it('never returns an unflagged supported undercount for downscaled alternating-dot harmonics', () => {
+    for (const [label, width, height, chips, chipHeight, bodyWidth, dotEvery] of harmonicCases) {
+      const image = whiteLayerStack(width, height, chips, chipHeight, bodyWidth, 40, dotEvery);
+      const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+      for (const stack of stacks) {
+        expect(stack.confidence, label).toBe('low');
+        expect(stack.flags, label).toContain('pitch_mismatch');
+      }
+      const lines = linesFromDetections(stacks, 'USD');
+      for (const line of lines) {
+        expect(line.count, label).toBe(0);
+        expect(line.countText, label).toBe('');
+        expect(line.countError ?? '', label).not.toBe('');
+      }
+    }
+  });
+
+  it('keeps a clear downscaled stack usable when the fundamental pitch resolves', () => {
+    const image = whiteLayerStack(1280, 400, 37, 8, 240, 40, 1);
+    const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+    expect(stacks).toHaveLength(1);
+    expect(stacks[0]!.rawCount).toBe(37);
+    expect(stacks[0]!.flags).not.toContain('pitch_mismatch');
+    expect(stacks[0]!.confidence).not.toBe('low');
+    const lines = linesFromDetections(stacks, 'USD');
+    expect(lines[0]!.count).toBe(0);
+    expect(lines[0]!.countError).toBe('Enter the chip count for this stack.');
+  });
+});
