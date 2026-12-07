@@ -628,7 +628,8 @@ select:disabled { opacity: 1; color: var(--muted); background-color: var(--subtl
 .verification-state.is-verified { color: var(--muted); }
 .chip-line-controls { display: grid; grid-template-columns: 154px minmax(72px, 1fr) auto; align-items: start; gap: var(--space-2); margin-top: var(--space-2); }
 .count-field, .value-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.count-stepper { display: grid; grid-template-columns: 44px 64px 44px; width: 154px; margin-top: calc(var(--leading-caption) + var(--space-1) + 2px); align-items: stretch; border: 1px solid var(--line-strong); border-radius: var(--radius-control); overflow: hidden; }
+.count-field > .count-label { margin: 0 0 var(--space-1); font-size: var(--text-caption); line-height: var(--leading-caption); color: var(--muted); font-weight: 600; }
+.count-stepper { display: grid; grid-template-columns: 44px 64px 44px; width: 154px; align-items: stretch; border: 1px solid var(--line-strong); border-radius: var(--radius-control); overflow: hidden; }
 .count-stepper button { min-height: 44px; padding: 0; border: 0; border-radius: 0; background: var(--subtle); font-size: 1.25rem; }
 .count-stepper input { min-width: 0; width: 100%; min-height: 44px; padding: 0 4px; border: 0; border-inline: 1px solid var(--line); border-radius: 0; background: var(--surface); color: var(--text); font-size: 1rem; text-align: center; font-variant-numeric: tabular-nums; }
 .denomination-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -712,7 +713,7 @@ select:disabled { opacity: 1; color: var(--muted); background-color: var(--subtl
 @media (max-width: 374px) {
   .chip-line-controls { grid-template-columns: 1fr; }
   .line-total { justify-content: flex-start; margin-top: 0; }
-  .count-stepper { grid-template-columns: 44px minmax(0, 1fr) 44px; width: 100%; margin-top: 0; }
+  .count-stepper { grid-template-columns: 44px minmax(0, 1fr) 44px; width: 100%; }
 }
 @media (prefers-contrast: more) {
   .stack-box { stroke-width: 3.5; }

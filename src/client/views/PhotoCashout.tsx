@@ -358,9 +358,10 @@ function LineRow({ line, index, currency, colorMode, rawCount, unsupportedReason
     </div>
     <div className="chip-line-controls">
       <div className="count-field">
+        <label className="count-label" htmlFor={`photo-line-input-${index + 1}`} data-testid={`photo-line-count-label-${index + 1}`}>Count</label>
         <div className="count-stepper" role="group" aria-label={`${line.label} chip count`}>
           <button type="button" aria-label={`Remove one chip from ${line.label}`} disabled={countInvalid || line.count <= 1} onClick={() => onCount(String(line.count - 1))}>−</button>
-          <input ref={onFocusRef} id={`photo-line-input-${index + 1}`} data-testid={`photo-line-count-${index + 1}`} aria-label={`${line.label} chip count`} aria-invalid={countInvalid} aria-describedby={line.countError ? countErrorId : undefined} inputMode="numeric" pattern="[0-9]*" placeholder="Enter count" autoComplete="off" value={line.countText} onChange={event => onCount(event.target.value)} />
+          <input ref={onFocusRef} id={`photo-line-input-${index + 1}`} data-testid={`photo-line-count-${index + 1}`} aria-label={`${line.label} chip count`} aria-invalid={countInvalid} aria-describedby={line.countError ? countErrorId : undefined} inputMode="numeric" pattern="[0-9]*" autoComplete="off" value={line.countText} onChange={event => onCount(event.target.value)} />
           <button type="button" aria-label={`Add one chip to ${line.label}`} disabled={countInvalid || line.count >= MAX_STACK_COUNT} onClick={() => onCount(String(line.count + 1))}>+</button>
         </div>
         {line.countError && <p className="line-value-error" id={countErrorId} role="status" data-testid={countErrorId}>{line.countError}</p>}

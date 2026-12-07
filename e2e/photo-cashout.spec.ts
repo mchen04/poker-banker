@@ -602,7 +602,9 @@ test.describe('Photo cash out', () => {
     for (const index of [1, 2]) {
       const count = page.getByTestId(`photo-line-count-${index}`);
       await expect(count).toHaveValue('');
-      await expect(count).toHaveAttribute('placeholder', 'Enter count');
+      await expect(page.getByTestId(`photo-line-count-label-${index}`)).toHaveText('Count');
+      expect(await count.getAttribute('placeholder')).toBeNull();
+      await expect(count).toHaveAccessibleName(`Stack ${index} chip count`);
       await expect(count).toHaveAttribute('pattern', '[0-9]*');
       await expect(count).toHaveAttribute('inputmode', 'numeric');
       await expect(page.getByTestId(`photo-line-count-state-${index}`)).toHaveText('Count required');
@@ -633,6 +635,82 @@ test.describe('Photo cash out', () => {
     await expect(page.getByTestId('photo-line-verification-1')).toContainText('Count entered: 10 chips (photo suggestion: 10)');
     await expect(page.getByTestId('photo-line-count-2')).toHaveValue('');
     await expect(page.getByTestId('photo-review')).toBeDisabled();
+  });
+
+  test('keeps the count entry label legible and unclipped across phone, landscape, and desktop', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo count label');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await expect(page.locator('.chip-line')).toHaveCount(2);
+    const measure = () => page.evaluate(() => {
+      const fit = (element: Element | null) => {
+        if (!element) return null;
+        const box = element.getBoundingClientRect();
+        return { left: box.left, right: box.right, height: box.height, scrollWidth: (element as HTMLElement).scrollWidth, clientWidth: (element as HTMLElement).clientWidth };
+      };
+      return [...document.querySelectorAll('.chip-line')].map(line => {
+        const lineBox = line.getBoundingClientRect();
+        const input = line.querySelector('.count-stepper input') as HTMLInputElement;
+        const label = line.querySelector('.count-label');
+        return {
+          line: { left: lineBox.left, right: lineBox.right },
+          labelText: label?.textContent ?? null,
+          label: fit(label),
+          countField: fit(line.querySelector('.count-field')),
+          valueField: fit(line.querySelector('.value-field')),
+          lineTotal: fit(line.querySelector('.line-total')),
+          input: { value: input.value, placeholder: input.getAttribute('placeholder') },
+          buttons: [...line.querySelectorAll('.count-stepper button')].map(button => { const box = button.getBoundingClientRect(); return { width: box.width, height: box.height }; }),
+        };
+      });
+    });
+    const assertRows = (rows: Awaited<ReturnType<typeof measure>>, width: number, blank: boolean) => {
+      expect(rows.length, `rows ${width}`).toBe(2);
+      for (const row of rows) {
+        expect(row.labelText, `label text ${width}`).toBe('Count');
+        expect(row.label, `label ${width}`).not.toBeNull();
+        expect(row.label!.scrollWidth, `label clipped ${width}`).toBeLessThanOrEqual(row.label!.clientWidth + 1);
+        expect(row.label!.height, `label height ${width}`).toBeGreaterThan(0);
+        expect(row.label!.left, `label left ${width}`).toBeGreaterThanOrEqual(row.line.left - 1);
+        expect(row.label!.right, `label right ${width}`).toBeLessThanOrEqual(row.line.right + 1);
+        if (blank) expect(row.input.value, `blank ${width}`).toBe('');
+        expect(row.input.placeholder, `placeholder ${width}`).toBeNull();
+        for (const key of ['countField', 'valueField', 'lineTotal'] as const) {
+          const control = row[key]!;
+          expect(control.scrollWidth, `${key} overflow ${width}`).toBeLessThanOrEqual(control.clientWidth + 1);
+          expect(control.left, `${key} left ${width}`).toBeGreaterThanOrEqual(row.line.left - 1);
+          expect(control.right, `${key} right ${width}`).toBeLessThanOrEqual(Math.min(row.line.right, width) + 1);
+        }
+        expect(row.buttons.length, `steppers ${width}`).toBe(2);
+        for (const button of row.buttons) {
+          expect(button.width, `stepper width ${width}`).toBeGreaterThanOrEqual(44);
+          expect(button.height, `stepper height ${width}`).toBeGreaterThanOrEqual(44);
+        }
+      }
+    };
+    const sizes = [[320, 568], [393, 852], [568, 320], [1440, 1000]] as const;
+    for (const [width, height] of sizes) {
+      await page.setViewportSize({ width, height });
+      await expect(page.getByTestId('photo-line-count-label-1')).toBeVisible();
+      await expect(page.getByTestId('photo-line-count-label-2')).toBeVisible();
+      await expect(page.getByTestId('photo-line-count-1')).toHaveAccessibleName('Stack 1 chip count');
+      await expect(page.getByTestId('photo-line-count-2')).toHaveAccessibleName('Stack 2 chip count');
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `document overflow ${width}`).toBe(true);
+      assertRows(await measure(), width, true);
+    }
+    await page.getByTestId('photo-line-count-1').fill('10');
+    await page.getByTestId('photo-line-count-2').fill('4');
+    await page.getByTestId('photo-line-denomination-1').fill('5');
+    await page.getByTestId('photo-line-denomination-2').fill('5');
+    for (const [width, height] of sizes) {
+      await page.setViewportSize({ width, height });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `populated document overflow ${width}`).toBe(true);
+      await expect(page.getByTestId('photo-line-total-1')).toContainText('50.00');
+      await expect(page.getByTestId('photo-line-total-2')).toContainText('20.00');
+      await expect(page.getByTestId('photo-total')).toContainText('70.00');
+      assertRows(await measure(), width, false);
+    }
   });
 
   test('refuses a non-image file without creating a cash out', async ({ page }) => {
