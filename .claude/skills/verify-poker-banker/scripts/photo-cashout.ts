@@ -125,9 +125,24 @@ export default async function (context: RecipeContext) {
   expect(inspectClearance).toBe(0);
   const inspectFit = await page.evaluate(() => {
     const scroll = document.querySelector('.photo-inspect-scroll') as HTMLElement;
-    return { scrollWidth: scroll.scrollWidth, clientWidth: scroll.clientWidth };
+    const img = document.querySelector('.photo-inspect img.photo-frame') as HTMLElement;
+    const sr = scroll.getBoundingClientRect();
+    const ir = img.getBoundingClientRect();
+    return {
+      scrollWidth: scroll.scrollWidth,
+      clientWidth: scroll.clientWidth,
+      scrollHeight: scroll.scrollHeight,
+      clientHeight: scroll.clientHeight,
+      imgTopClip: sr.top - ir.top,
+      imgBottomClip: ir.bottom - sr.bottom,
+      imgHeight: ir.height,
+    };
   });
   expect(inspectFit.scrollWidth).toBeLessThanOrEqual(inspectFit.clientWidth + 1);
+  expect(inspectFit.scrollHeight).toBeLessThanOrEqual(inspectFit.clientHeight + 1);
+  expect(inspectFit.imgTopClip).toBeLessThanOrEqual(1);
+  expect(inspectFit.imgBottomClip).toBeLessThanOrEqual(1);
+  expect(inspectFit.imgHeight).toBeGreaterThan(60);
   expect(await page.evaluate(() => Boolean(document.querySelector('.sheet-controls')?.querySelector(':scope > :not(.photo-inspect)[inert]')))).toBe(true);
   await page.getByTestId('photo-inspect-markers').click();
   await expect(page.getByTestId('photo-inspect-markers')).toHaveText('Show markers');
@@ -162,6 +177,31 @@ export default async function (context: RecipeContext) {
   expect(landscape.jumpBottom).toBeLessThanOrEqual(landscape.height);
   expect(landscape.inspectBottom).toBeLessThanOrEqual(landscape.footerTop + 1);
   expect(landscape.jumpBottom).toBeLessThanOrEqual(landscape.footerTop + 1);
+  await page.getByTestId('photo-inspect-open').click();
+  await expect(page.getByTestId('photo-inspect')).toBeVisible();
+  await page.getByTestId('inspect-badge-1').click();
+  const landscapeInspect = await page.evaluate(() => {
+    const scroll = document.querySelector('.photo-inspect-scroll') as HTMLElement;
+    const img = document.querySelector('.photo-inspect img.photo-frame') as HTMLElement;
+    const sr = scroll.getBoundingClientRect();
+    const ir = img.getBoundingClientRect();
+    return {
+      scrollWidth: scroll.scrollWidth,
+      clientWidth: scroll.clientWidth,
+      scrollHeight: scroll.scrollHeight,
+      clientHeight: scroll.clientHeight,
+      imgTopClip: sr.top - ir.top,
+      imgBottomClip: ir.bottom - sr.bottom,
+      imgHeight: ir.height,
+    };
+  });
+  expect(landscapeInspect.scrollWidth).toBeLessThanOrEqual(landscapeInspect.clientWidth + 1);
+  expect(landscapeInspect.scrollHeight).toBeLessThanOrEqual(landscapeInspect.clientHeight + 1);
+  expect(landscapeInspect.imgTopClip).toBeLessThanOrEqual(1);
+  expect(landscapeInspect.imgBottomClip).toBeLessThanOrEqual(1);
+  expect(landscapeInspect.imgHeight).toBeGreaterThan(60);
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('photo-inspect')).toHaveCount(0);
   if (previousViewport) await page.setViewportSize(previousViewport);
   if (previousCompact === null) await expect(page.locator('.sheet-backdrop')).not.toHaveAttribute('data-compact', 'true');
   else await expect(page.locator('.sheet-backdrop')).toHaveAttribute('data-compact', previousCompact);
