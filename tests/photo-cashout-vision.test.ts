@@ -1309,3 +1309,78 @@ describe('photo cash-out region evidence', () => {
     }
   });
 });
+
+describe('photo cash-out narrow stripes and cylinder shading', () => {
+  type Img = { rgba: Uint8ClampedArray; width: number; height: number };
+  const RED: [number, number, number] = [196, 46, 58];
+  const WHITE: [number, number, number] = [241, 239, 233];
+  const FELT: [number, number, number] = [24, 32, 28];
+  function scene(width: number, height: number): Img {
+    const image = { rgba: new Uint8ClampedArray(width * height * 4), width, height };
+    for (let index = 0; index < width * height; index++) {
+      image.rgba[index * 4] = FELT[0]; image.rgba[index * 4 + 1] = FELT[1]; image.rgba[index * 4 + 2] = FELT[2]; image.rgba[index * 4 + 3] = 255;
+    }
+    return image;
+  }
+  function put(image: Img, x: number, y: number, color: readonly [number, number, number], scale = 1) {
+    if (x < 0 || y < 0 || x >= image.width || y >= image.height) return;
+    const offset = (y * image.width + x) * 4;
+    image.rgba[offset] = color[0] * scale; image.rgba[offset + 1] = color[1] * scale; image.rgba[offset + 2] = color[2] * scale; image.rgba[offset + 3] = 255;
+  }
+  function paintStack(image: Img, chips: number, left: number, top: number, pitch: number, width: number, body: readonly [number, number, number], dot: readonly [number, number, number]) {
+    const right = left + width - 1;
+    for (let chip = 0; chip < chips; chip++) {
+      const y0 = top + chip * pitch;
+      for (let y = y0; y < Math.min(image.height, y0 + pitch - 2); y++) for (let x = left; x <= right && x < image.width; x++) put(image, x, y, body, x < left + 3 || x > right - 3 ? 0.7 : 1);
+      const dotY = y0 + Math.round(pitch / 2);
+      for (let x = left + 8; x <= right - 8; x += 14) for (let dy = -2; dy <= 2; dy++) for (let dx = 0; dx <= 2; dx++) put(image, x + dx, dotY + dy, dot);
+      for (let x = left; x <= right && x < image.width; x++) put(image, x, y0 + pitch - 2, body, 0.35);
+    }
+  }
+  function paintCylinder(image: Img, chips: number, left: number, top: number, pitch: number, width: number, body: readonly [number, number, number], dot: readonly [number, number, number]) {
+    const right = left + width - 1;
+    const shade = (x: number) => 0.5 + 0.5 * Math.sin(Math.PI * (width > 1 ? (x - left) / (width - 1) : 0.5));
+    for (let chip = 0; chip < chips; chip++) {
+      const y0 = top + chip * pitch;
+      for (let y = y0; y < Math.min(image.height, y0 + pitch); y++) for (let x = left; x <= right && x < image.width; x++) put(image, x, y, body, shade(x));
+      const dotY = y0 + Math.round(pitch / 2);
+      for (let x = left + 8; x <= right - 8; x += 14) for (let dy = -2; dy <= 2; dy++) for (let dx = 0; dx <= 2; dx++) put(image, x + dx, dotY + dy, dot, shade(x + dx));
+      for (let x = left; x <= right && x < image.width; x++) put(image, x, y0 + pitch - 1, body, 0.35 * shade(x));
+    }
+  }
+  it('keeps a narrow solid stripe on one white stack as one non-payable region', () => {
+    for (const stripeWidth of [4, 5, 6, 8, 9, 10, 12]) {
+      const image = scene(1100, 760);
+      paintStack(image, 12, 300, 152, 12, 220, WHITE, [70, 68, 64]);
+      const stripeStart = 300 + Math.floor((220 - stripeWidth) / 2);
+      for (let y = 152; y < 152 + 12 * 12; y++) for (let x = stripeStart; x < stripeStart + stripeWidth; x++) put(image, x, y, [60, 60, 60]);
+      const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+      const label = `stripe=${stripeWidth}`;
+      expect(stacks, label).toHaveLength(1);
+      expect(stacks[0]!.confidence, label).toBe('low');
+      expect(stacks[0]!.flags, label).toContain('unseparated');
+    }
+  });
+  it('keeps separate stacks apart across a felt gap with scattered stray columns', () => {
+    const image = scene(1100, 760);
+    paintStack(image, 10, 260, 152, 10, 200, RED, [246, 244, 236]);
+    paintStack(image, 10, 476, 152, 10, 200, RED, [246, 244, 236]);
+    for (const offset of [2, 6, 10, 13]) for (let dx = 0; dx < 2; dx++) for (let y = 152; y < 252; y++) put(image, 460 + offset + dx, y, [100, 100, 100]);
+    const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+    expect(stacks).toHaveLength(2);
+    expect(stacks.map(stack => stack.rawCount).sort((left, right) => left - right)).toEqual([10, 10]);
+  });
+  it('does not treat cylindrical shading on one isolated stack as a seam', () => {
+    for (const [body, dot] of [[WHITE, [70, 68, 64] as [number, number, number]], [RED, [246, 244, 236] as [number, number, number]]] as const) {
+      for (const width of [100, 160, 220]) {
+        const image = scene(1100, 760);
+        paintCylinder(image, 10, 300, 152, 12, width, body, dot);
+        const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+        const label = `width=${width} body=${body.join(',')}`;
+        expect(stacks, label).toHaveLength(1);
+        expect(stacks[0]!.confidence, label).toBe('medium');
+        expect(stacks[0]!.flags, label).toEqual([]);
+      }
+    }
+  });
+});

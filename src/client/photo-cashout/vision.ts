@@ -347,7 +347,10 @@ function interiorSeam(lum: Float32Array, width: number, x0: number, x1: number, 
       if (left >= x0) values.push(lum[y * width + left]!);
       if (right <= x1) values.push(lum[y * width + right]!);
     }
-    return values.length ? median(values) : lum[y * width + x]!;
+    if (!values.length) return lum[y * width + x]!;
+    values.sort((first, second) => first - second);
+    const middle = values.length >> 1;
+    return values.length % 2 ? values[middle]! : (values[middle - 1]! + values[middle]!) / 2;
   };
   const runs: { start: number; width: number }[] = [];
   let runStart = -1;
@@ -618,22 +621,17 @@ function mergeFlankedStripes(mask: Mask, pixels: Uint8ClampedArray, bg: [number,
           for (let y = overlapTop; y <= overlapBottom; y++) {
             rows++;
             const i = y * width + x;
-            if (mask.values[i]) { foreground++; continue; }
+            if (mask.surfaces[i]) { foreground++; continue; }
             const offset = i * 4;
             const distance = Math.abs(pixels[offset]! - bg[0]) + Math.abs(pixels[offset + 1]! - bg[1]) + Math.abs(pixels[offset + 2]! - bg[2]);
             if (distance >= 44) foreground++;
           }
           const fraction = rows ? foreground / rows : 0;
-          if (fraction >= 0.03) gapShares.push(fraction);
+          gapShares.push(fraction);
         }
       }
-      let banded = 0, solidRun = 0, solidMax = 0, solidColumns = 0;
-      for (const share of gapShares) {
-        if (share > 0.6) { solidColumns++; solidRun++; solidMax = Math.max(solidMax, solidRun); }
-        else { solidRun = 0; if (share >= 0.05) banded++; }
-      }
-      const supportedColumns = banded + (solidMax >= 8 ? solidColumns : 0);
-      const solidGap = gap === 0 || (gapColumns > 0 && supportedColumns * 2 > gapColumns);
+      const supportedColumns = gapShares.filter(share => share >= 0.05).length;
+      const solidGap = gap === 0 || (gapColumns > 0 && supportedColumns * 4 >= gapColumns * 3 && gapShares.every(share => share >= 0.05));
       if (leftSpan && rightSpan && solidGap && Math.abs(leftSpan.top - rightSpan.top) <= spanTolerance && Math.abs(leftSpan.bottom - rightSpan.bottom) <= spanTolerance) {
         const base = bodyTone(left, leftSpan.top, leftSpan.bottom);
         const continuity = gap === 0 ? 0 : continuityOf(left.x1 + 1, right.x0 - 1, overlapTop, overlapBottom, base);
@@ -1041,7 +1039,9 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     const seamRatio = seamPitch >= 2 ? pitch / seamPitch : 1;
     const seamDisagrees = seamRatio >= 1.35 || seamRatio <= 1 / 1.35;
     const seamMismatch = seamPitch >= 2 && seamDisagrees
-      && (seamEstimate.strength >= 0.4 || (run.family === 'black' && seamRatio >= 1.6));
+      && (seamRatio >= 1.35
+        ? (seamEstimate.strength >= 0.4 || (run.family === 'black' && seamRatio >= 1.6))
+        : seamEstimate.strength >= 0.75);
     const harmonicSeam = seamMismatch && seamRatio >= 1.6 && (seamPeaks.length >= 3 || run.family === 'black');
     let peakRows = rawPeaks;
     const edgeTolerance = Math.max(1, pitch * 0.15);
@@ -1141,10 +1141,11 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     }
     if (reflection > 45) flags.push('reflection');
 
+    const scale = scaled.scale;
     const overlapping = found.some(other => {
-      const a = other.stack.bbox, b = { x: run.x0, y: top, width: stackWidth, height: stackHeight };
-      const overlapX = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x));
-      return overlapX > b.width * 0.25;
+      const a = other.stack.bbox;
+      const overlapX = Math.max(0, Math.min((a.x + a.width) * scale, run.x0 + stackWidth) - Math.max(a.x * scale, run.x0));
+      return overlapX > stackWidth * 0.25;
     });
     if (overlapping) flags.push('unseparated');
     if (aspect < 0.8 && strength < 0.32) flags.push('top_down');
