@@ -523,25 +523,48 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
     };
     panel?.addEventListener('focusin', trackInput);
     const oldOverflow = document.body.style.overflow;
+    const oldRootOverflow = document.documentElement.style.overflow;
     document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
     return () => {
       observer.disconnect();
       document.removeEventListener('keydown', keyboard);
       panel?.removeEventListener('focusin', trackInput);
       document.body.style.overflow = oldOverflow;
+      document.documentElement.style.overflow = oldRootOverflow;
       const fallback = document.querySelector<HTMLElement>('.notice button') ?? document.querySelector<HTMLElement>('main');
       const candidates = [previous, fallback].filter((element): element is HTMLElement => Boolean(element && element !== document.body && element !== document.documentElement && element.isConnected));
       const maxScroll = () => Math.max(0, Math.max(document.documentElement.scrollHeight, document.body.scrollHeight) - window.innerHeight);
       const settleViewport = () => {
         if (otherDialog()) return;
-        const shift = Math.max(1, Math.round(window.visualViewport?.offsetTop ?? 0));
-        window.scrollTo(0, savedScrollY + shift <= maxScroll() ? savedScrollY + shift : Math.max(0, savedScrollY - shift));
-        requestAnimationFrame(() => {
-          if (otherDialog()) return;
+        const oldMinHeight = document.body.style.minHeight;
+        const bump = () => {
+          const room = maxScroll() < 1;
+          if (room) document.body.style.minHeight = 'calc(100vh + 2px)';
+          window.scrollTo(0, savedScrollY > 0 ? savedScrollY - 1 : 1);
+          return room;
+        };
+        const finish = (room: boolean) => {
           window.scrollTo(0, savedScrollY);
+          if (room) document.body.style.minHeight = oldMinHeight;
+          if (savedScrollY === 0) document.documentElement.scrollIntoView({ block: 'start' });
+        };
+        const abandon = (room: boolean) => {
+          if (room) document.body.style.minHeight = oldMinHeight;
+        };
+        const room = bump();
+        requestAnimationFrame(() => {
+          if (otherDialog()) { abandon(room); return; }
+          finish(room);
           requestAnimationFrame(() => {
             if (otherDialog()) return;
-            if ((window.visualViewport?.offsetTop ?? 0) > 0 || Math.abs(window.scrollY - savedScrollY) > 1) window.scrollTo(0, savedScrollY);
+            if ((window.visualViewport?.offsetTop ?? 0) > 0 || Math.abs(window.scrollY - savedScrollY) > 1) {
+              const again = bump();
+              requestAnimationFrame(() => {
+                if (otherDialog()) { abandon(again); return; }
+                finish(again);
+              });
+            }
           });
         });
       };
