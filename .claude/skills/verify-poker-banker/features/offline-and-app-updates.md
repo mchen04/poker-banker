@@ -66,7 +66,7 @@ export default async function ({ page, context, browser, baseURL, runId, step, c
     for (const amount of ['20', '30']) {
       await openMoney(page, player.id);
       await typeInput(page.getByTestId('money-amount'), amount);
-      await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+      await page.getByTestId('money-submit').click();
     }
     await closeSession(other);
     await context.setOffline(false);
@@ -90,7 +90,7 @@ export default async function ({ page, context, browser, baseURL, runId, step, c
     await context.setOffline(true);
     await openMoney(page, player.id);
     await typeInput(page.getByTestId('money-amount'), '99');
-    await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+    await page.getByTestId('money-submit').click();
     await page.getByRole('button', { name: 'Discard', exact: true }).click();
     await context.setOffline(false);
     await expect(page.getByText('Not saved yet', { exact: true })).toHaveCount(0);

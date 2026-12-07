@@ -14,7 +14,7 @@ export default async function ({ page, context, baseURL, runId, step, checkState
   try {
     await openMoney(page, player.id);
     await typeInput(page.getByTestId('money-amount'), '20');
-    await page.getByRole('button', { name: 'Save entry', exact: true }).dblclick();
+    await page.getByTestId('money-submit').dblclick();
     await expect(page.getByText('Not saved yet', { exact: true }).first()).toBeVisible();
     await expect(page.getByTestId('totals')).not.toContainText('$20.00');
     await step('offline-unconfirmed-excluded');
