@@ -448,6 +448,8 @@ export function DraftSaveStatus() {
 }
 export function ErrorText({ text, id }: { text: string; id?: string }) { return text ? <p id={id} role="alert" aria-live="polite" className="error" tabIndex={-1}>{text}</p> : null; }
 let externalFocus: HTMLElement | null = null;
+let sheetCloseEpoch = 0;
+let sheetCloseCleanup: (() => void) | null = null;
 if (typeof document !== 'undefined') document.addEventListener('focusin', event => {
   const target = event.target as HTMLElement | null;
   if (target && !target.closest('[role="dialog"]')) externalFocus = target;
@@ -464,6 +466,9 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
   const closeRef = useRef(close);
   closeRef.current = close;
   useEffect(() => {
+    sheetCloseCleanup?.();
+    sheetCloseCleanup = null;
+    sheetCloseEpoch += 1;
     const self = ref.current;
     const otherDialog = () => [...document.querySelectorAll('[role="dialog"]')].some(element => element !== self && element.isConnected);
     if (!otherDialog()) rememberTableScroll(window.scrollY);
@@ -532,50 +537,70 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
       panel?.removeEventListener('focusin', trackInput);
       document.body.style.overflow = oldOverflow;
       document.documentElement.style.overflow = oldRootOverflow;
+      sheetCloseCleanup?.();
+      sheetCloseCleanup = null;
+      const epoch = ++sheetCloseEpoch;
       const fallback = document.querySelector<HTMLElement>('.notice button') ?? document.querySelector<HTMLElement>('main');
       const candidates = [previous, fallback].filter((element): element is HTMLElement => Boolean(element && element !== document.body && element !== document.documentElement && element.isConnected));
       const maxScroll = () => Math.max(0, Math.max(document.documentElement.scrollHeight, document.body.scrollHeight) - window.innerHeight);
+      let cancelled = false;
+      let bumpedMinHeight: string | null = null;
+      let settledY = savedScrollY;
+      const timers: number[] = [];
+      const frames: number[] = [];
+      const stale = () => cancelled || epoch !== sheetCloseEpoch || otherDialog();
+      function restoreMinHeight() {
+        if (bumpedMinHeight === null) return;
+        document.body.style.minHeight = bumpedMinHeight;
+        bumpedMinHeight = null;
+      }
+      const bump = () => {
+        if (maxScroll() < 1) {
+          if (bumpedMinHeight === null) bumpedMinHeight = document.body.style.minHeight;
+          document.body.style.minHeight = 'calc(100vh + 2px)';
+        }
+        const target = savedScrollY > 0 ? savedScrollY - 1 : 1;
+        window.scrollTo(0, target);
+        settledY = target;
+      };
+      const finish = () => {
+        window.scrollTo(0, savedScrollY);
+        settledY = window.scrollY;
+        restoreMinHeight();
+        if (savedScrollY === 0) document.documentElement.scrollIntoView({ block: 'start' });
+      };
+      const frame = (fn: () => void) => {
+        const id = requestAnimationFrame(() => { if (!stale()) fn(); });
+        frames.push(id);
+      };
+      const later = (fn: () => void, ms: number) => {
+        const id = window.setTimeout(() => { if (!stale()) fn(); }, ms);
+        timers.push(id);
+      };
       const settleViewport = () => {
-        if (otherDialog()) return;
-        const oldMinHeight = document.body.style.minHeight;
-        const bump = () => {
-          const room = maxScroll() < 1;
-          if (room) document.body.style.minHeight = 'calc(100vh + 2px)';
-          window.scrollTo(0, savedScrollY > 0 ? savedScrollY - 1 : 1);
-          return room;
-        };
-        const finish = (room: boolean) => {
-          window.scrollTo(0, savedScrollY);
-          if (room) document.body.style.minHeight = oldMinHeight;
-          if (savedScrollY === 0) document.documentElement.scrollIntoView({ block: 'start' });
-        };
-        const abandon = (room: boolean) => {
-          if (room) document.body.style.minHeight = oldMinHeight;
-        };
-        const room = bump();
-        requestAnimationFrame(() => {
-          if (otherDialog()) { abandon(room); return; }
-          finish(room);
-          requestAnimationFrame(() => {
-            if (otherDialog()) return;
+        if (stale()) return;
+        bump();
+        frame(() => {
+          finish();
+          frame(() => {
             if ((window.visualViewport?.offsetTop ?? 0) > 0 || Math.abs(window.scrollY - savedScrollY) > 1) {
-              const again = bump();
-              requestAnimationFrame(() => {
-                if (otherDialog()) { abandon(again); return; }
-                finish(again);
-              });
+              bump();
+              frame(() => finish());
             }
           });
         });
       };
       const settleScroll = () => {
-        if (otherDialog()) return;
+        if (stale()) return;
         if ((window.visualViewport?.offsetTop ?? 0) > 0) { settleViewport(); return; }
-        if (Math.abs(window.scrollY - savedScrollY) > 1) window.scrollTo(0, savedScrollY);
+        if (Math.abs(window.scrollY - savedScrollY) > 1) {
+          window.scrollTo(0, savedScrollY);
+          settledY = window.scrollY;
+        }
       };
-      const restore = (force: boolean) => {
-        if (otherDialog()) return;
-        settleScroll();
+      const restore = (force: boolean, sync: boolean) => {
+        if (stale()) return;
+        if (sync) settleScroll();
         const active = document.activeElement;
         if (!force && active && active !== document.body && active !== document.documentElement) return;
         const target = candidates.find(element => element.isConnected && !element.closest('[inert]') && available(element)) ?? candidates.find(element => element.isConnected && !element.closest('[inert]'));
@@ -583,18 +608,50 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
         if (target.tagName === 'MAIN') target.tabIndex = -1;
         target.focus({ preventScroll: true });
       };
+      function detach() {
+        window.removeEventListener('pointerdown', cancel, true);
+        window.removeEventListener('touchstart', cancel, true);
+        window.removeEventListener('wheel', cancel, true);
+        window.removeEventListener('keydown', cancel, true);
+        window.removeEventListener('scroll', onScroll, true);
+      }
+      function releaseClose() {
+        detach();
+        if (sheetCloseCleanup === cancel) sheetCloseCleanup = null;
+      }
+      function cancel() {
+        if (cancelled) return;
+        cancelled = true;
+        for (const id of timers) window.clearTimeout(id);
+        for (const id of frames) cancelAnimationFrame(id);
+        timers.length = 0;
+        frames.length = 0;
+        restoreMinHeight();
+        releaseClose();
+      }
+      function onScroll() {
+        if (Math.abs(window.scrollY - settledY) > 1) cancel();
+      }
       const focused = document.activeElement as HTMLElement | null;
       if (focused && self?.contains(focused)) focused.blur();
+      sheetCloseCleanup = cancel;
+      window.addEventListener('pointerdown', cancel, true);
+      window.addEventListener('touchstart', cancel, true);
+      window.addEventListener('wheel', cancel, true);
+      window.addEventListener('keydown', cancel, true);
+      window.addEventListener('scroll', onScroll, true);
       if ((window.visualViewport?.offsetTop ?? 0) > 0 || Math.abs(window.scrollY - savedScrollY) > 1 || hadInputFocus || viewportNudge.current) settleViewport();
       else settleScroll();
       viewportNudge.current = false;
-      setTimeout(() => {
-        if (otherDialog()) return;
-        if ((window.visualViewport?.offsetTop ?? 0) > 0 || Math.abs(window.scrollY - savedScrollY) > 1) settleViewport();
+      later(() => {
+        if ((window.visualViewport?.offsetTop ?? 0) > 0) settleViewport();
       }, 150);
-      requestAnimationFrame(() => restore(true));
-      setTimeout(() => restore(false), 80);
-      setTimeout(() => restore(false), 240);
+      frame(() => restore(true, true));
+      later(() => restore(false, false), 80);
+      later(() => {
+        restore(false, false);
+        releaseClose();
+      }, 240);
     };
   }, []);
   useLayoutEffect(() => {

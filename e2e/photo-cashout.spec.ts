@@ -2012,6 +2012,70 @@ test.describe('Photo cash out', () => {
     await expect(page.getByTestId('photo-total')).toContainText('50');
   });
 
+  test('opens the Activity correction on the first tap right after a photo cash-out', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo first tap correction');
+    await addPlayer(page, 'Third Player');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await verifyEveryStack(page);
+    await page.getByTestId('photo-review').click();
+    await page.getByTestId('photo-confirm').click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByTestId('saved-confirmation')).toContainText('$60.00');
+    const row = page.locator('[data-testid^="entry-"]').first();
+    const entryId = (await row.getAttribute('data-testid'))!.replace('entry-', '');
+    await row.evaluate(element => element.scrollIntoView({ block: 'center' }));
+    const scrolled = await page.evaluate(() => window.scrollY);
+    expect(scrolled).toBeGreaterThan(0);
+    await page.evaluate(() => new Promise<void>(resolve => {
+      let frames = 0;
+      const tick = () => { frames += 1; if (frames >= 24) resolve(); else requestAnimationFrame(tick); };
+      requestAnimationFrame(tick);
+    }));
+    expect(await page.evaluate(() => window.scrollY)).toBe(scrolled);
+    await row.getByRole('button').click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await page.getByRole('dialog').locator('input.amount-input').fill('61');
+    await page.getByRole('button', { name: 'Save correction', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    const state = await current(page);
+    expect(state.entries.some(entry => entry.voids_entry_id === entryId)).toBe(true);
+    expect(state.entries.filter(entry => entry.kind === 'cash_out' && entry.voids_entry_id === null && entry.amount_minor === '6100')).toHaveLength(1);
+    expect(state.entries.filter(entry => entry.kind === 'cash_out' && entry.voids_entry_id === null && entry.amount_minor === '6000')).toHaveLength(1);
+    expect(state.entries.filter(entry => entry.player_id !== player.id)).toHaveLength(0);
+  });
+
+  test('opens the Activity correction on the first tap after a rapid photo sheet reopen', async ({ page }) => {
+    const { player, other } = await startTable(page, 'Photo rapid correction');
+    await addPlayer(page, 'Third Player');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await verifyEveryStack(page);
+    await page.getByTestId('photo-review').click();
+    await page.getByTestId('photo-confirm').click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByTestId('saved-confirmation')).toContainText('$60.00');
+    await openMoney(page, other.id, 'Buy-in');
+    await expect(page.getByTestId('money-amount')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    const row = page.locator('[data-testid^="entry-"]').first();
+    await row.evaluate(element => element.scrollIntoView({ block: 'center' }));
+    const scrolled = await page.evaluate(() => window.scrollY);
+    expect(scrolled).toBeGreaterThan(0);
+    await page.evaluate(() => new Promise<void>(resolve => {
+      let frames = 0;
+      const tick = () => { frames += 1; if (frames >= 24) resolve(); else requestAnimationFrame(tick); };
+      requestAnimationFrame(tick);
+    }));
+    expect(await page.evaluate(() => window.scrollY)).toBe(scrolled);
+    await row.getByRole('button').click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await expect(page.getByRole('dialog').locator('input.amount-input')).toHaveValue('60.00');
+  });
+
   test('returns to the table without a scroll jump after saving and correcting a cash-out', async ({ page }) => {
     const { player } = await startTable(page, 'Photo scroll restore');
     await openMoney(page, player.id, 'Cash out');
