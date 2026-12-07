@@ -285,15 +285,14 @@ export function linesFromDetections(detections: readonly DetectedStack[], curren
     const occluded = stack.flags.includes('occluded');
     const unresolved = stackCountUnsupported(stack);
     const uncertain = true;
-    const count = unresolved ? 0 : Math.max(1, normalizeCount(stack.rawCount));
     return {
       id: `detected-${index + 1}`,
       stackId: stack.id,
       label: stack.label || `Stack ${index + 1}`,
       colorFamily: stack.colorFamily,
-      count,
-      countText: unresolved ? '' : String(count),
-      countError: ambiguous ? 'Undecidable stack boundary. Inspect the photo and enter the chip count, or add separate stacks by hand.' : occluded ? 'Partly hidden stack. Inspect the photo and enter the chip count, or add separate stacks by hand.' : invalidCount ? `Photo count is not a whole number from 1 to ${MAX_STACK_COUNT}. Enter the count.` : unresolved ? `The photo cannot support a count for this stack (${countUnsupportedReason(stack)}). Inspect the photo and enter the chip count, or add separate stacks by hand.` : null,
+      count: 0,
+      countText: '',
+      countError: ambiguous ? 'Undecidable stack boundary. Inspect the photo and enter the chip count, or add separate stacks by hand.' : occluded ? 'Partly hidden stack. Inspect the photo and enter the chip count, or add separate stacks by hand.' : invalidCount ? `Photo count is not a whole number from 1 to ${MAX_STACK_COUNT}. Enter the count.` : unresolved ? `The photo cannot support a count for this stack (${countUnsupportedReason(stack)}). Inspect the photo and enter the chip count, or add separate stacks by hand.` : 'Enter the chip count for this stack.',
       denomination: '0',
       denominationText: '',
       denominationError: parseDenominationInput('', currency).error,
@@ -373,16 +372,25 @@ function applyDenominationText(line: PhotoCashoutLine, text: string, currency: s
   };
 }
 
-function applyCountText(line: PhotoCashoutLine, text: string): PhotoCashoutLine {
+function applyCountText(line: PhotoCashoutLine, text: string, stack: DetectedStack | undefined): PhotoCashoutLine {
   const check = parseCountInput(text);
-  return {
+  if (check.count === null) return {
     ...line,
-    count: check.count ?? 0,
+    count: 0,
     countText: text,
     countError: check.error,
-    countConfirmed: check.count !== null,
-    flags: check.count === null ? line.flags : line.flags.filter(flag => flag !== 'invalid_count'),
+    countConfirmed: false,
     source: line.source === 'manual' ? 'manual' : 'edited',
+  };
+  const matched = line.source !== 'manual' && Boolean(stack && !stackCountUnsupported(stack) && check.count === stack.rawCount);
+  return {
+    ...line,
+    count: check.count,
+    countText: text,
+    countError: null,
+    countConfirmed: true,
+    flags: line.flags.filter(flag => flag !== 'invalid_count'),
+    source: line.source === 'manual' ? 'manual' : matched ? 'verified' : 'edited',
   };
 }
 
@@ -398,9 +406,9 @@ function manualLine(seq: number): PhotoCashoutLine {
     stackId: null,
     label: `Missed stack ${seq}`,
     colorFamily: 'unknown',
-    count: 1,
-    countText: '1',
-    countError: null,
+    count: 0,
+    countText: '',
+    countError: 'Enter the chip count for this stack.',
     denomination: '0',
     denominationText: '',
     denominationError: 'Enter the value of one chip.',
@@ -421,7 +429,6 @@ export type PhotoCashoutAction =
   | { type: 'hand' }
   | { type: 'mode'; mode: AssignmentMode }
   | { type: 'count'; id: string; count: string }
-  | { type: 'confirmCount'; id: string }
   | { type: 'denomination'; id: string; denomination: string }
   | { type: 'colorDenomination'; color: ColorFamily; denomination: string }
   | { type: 'assign'; denomination: string }
@@ -471,17 +478,8 @@ export function photoCashoutReducer(state: PhotoCashoutState, action: PhotoCasho
     case 'mode':
       return { ...state, mode: action.mode, error: null };
     case 'count': {
-      const lines = applyLine(state.lines, action.id, line => applyCountText(line, action.count));
+      const lines = applyLine(state.lines, action.id, line => applyCountText(line, action.count, state.detections.find(stack => stack.id === line.stackId)));
       return { ...state, lines, error: hugeTotal(lines) ? 'The cash-out total is too large' : null };
-    }
-    case 'confirmCount': {
-      const target = state.lines.find(line => line.id === action.id);
-      if (!target || lineCountInvalid(target)) {
-        const stack = target ? state.detections.find(item => item.id === target.stackId) : undefined;
-        return { ...state, error: stack && stackCountUnsupported(stack) ? countUnsupportedError(stack) : `Enter a whole number of chips from 1 to ${MAX_STACK_COUNT} before confirming the count` };
-      }
-      const lines = applyLine(state.lines, action.id, line => ({ ...line, countConfirmed: true, source: line.source === 'manual' ? 'manual' : 'verified' }));
-      return { ...state, lines, error: null };
     }
     case 'denomination': {
       const lines = applyLine(state.lines, action.id, line => applyDenominationText(line, action.denomination, state.currency));

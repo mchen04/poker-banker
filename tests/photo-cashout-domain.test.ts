@@ -57,7 +57,11 @@ function priceAll(state: PhotoCashoutState, text = '5'): PhotoCashoutState {
   return state.lines.reduce((current, line) => enter(current, line.id, text), state);
 }
 function confirmAllCounts(state: PhotoCashoutState): PhotoCashoutState {
-  return state.lines.reduce((current, line) => photoCashoutReducer(current, { type: 'confirmCount', id: line.id }), state);
+  return state.lines.reduce((current, line) => {
+    const stack = current.detections.find(item => item.id === line.stackId);
+    const count = stack && !stackCountUnsupported(stack) ? stack.rawCount : Math.max(1, line.count);
+    return photoCashoutReducer(current, { type: 'count', id: line.id, count: String(count) });
+  }, state);
 }
 function complete(state: PhotoCashoutState, confirmed = true): PhotoCashoutState {
   return photoCashoutReducer(state, { type: 'completeness', confirmed });
@@ -87,8 +91,7 @@ function pricedFlagged(): PhotoCashoutState {
   let state = enter(flaggedReview(), 'detected-1', '5');
   state = enter(state, 'detected-2', '1.25');
   state = photoCashoutReducer(state, { type: 'count', id: 'detected-2', count: '20' });
-  state = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-1' });
-  state = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-2' });
+  state = photoCashoutReducer(state, { type: 'count', id: 'detected-1', count: '10' });
   return complete(state);
 }
 
@@ -106,6 +109,7 @@ describe('photo cash-out exact money', () => {
     let state = review();
     expect(state.lines.map(lineComplete)).toEqual([false, false, false]);
     expect(completeLineCount(state.lines)).toBe(0);
+    state = photoCashoutReducer(state, { type: 'count', id: 'detected-1', count: '15' });
     state = enter(state, 'detected-1', '5');
     expect(completeLineCount(state.lines)).toBe(1);
     expect(lineComplete(state.lines[0]!)).toBe(true);
@@ -121,6 +125,8 @@ describe('photo cash-out exact money', () => {
 
   it('multiplies counts and denominations in minor units without floating point', () => {
     let state = review();
+    state = photoCashoutReducer(state, { type: 'count', id: 'detected-1', count: '15' });
+    state = photoCashoutReducer(state, { type: 'count', id: 'detected-2', count: '8' });
     state = enter(state, 'detected-1', '5');
     state = enter(state, 'detected-2', '1');
     expect(state.lines[0]!.denomination).toBe(scaleDenomination(5, currency));
@@ -129,7 +135,7 @@ describe('photo cash-out exact money', () => {
   });
 
   it('keeps cent precision and formats large totals as exact BigInt minor units', () => {
-    const state = enter(review(), 'detected-1', '12.50');
+    const state = enter(photoCashoutReducer(review(), { type: 'count', id: 'detected-1', count: '15' }), 'detected-1', '12.50');
     expect(lineTotal(state.lines[0]!)).toBe(18750n);
     expect(cashoutTotal(state.lines)).toBe(18750n);
   });
@@ -307,10 +313,8 @@ describe('photo cash-out denomination validation', () => {
     expect(lineProvenance(state.lines[1]!)).toBe('Photo estimate');
     state = photoCashoutReducer(state, { type: 'count', id: 'detected-2', count: '20' });
     expect(lineProvenance(state.lines[1]!)).toBe('Edited');
-    state = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-2' });
-    expect(lineProvenance(state.lines[1]!)).toBe('Verified');
     state = enter(state, 'detected-2', '5');
-    expect(lineProvenance(state.lines[1]!)).toBe('Verified');
+    expect(lineProvenance(state.lines[1]!)).toBe('Edited');
     state = photoCashoutReducer(state, { type: 'count', id: 'detected-2', count: '25' });
     expect(lineProvenance(state.lines[1]!)).toBe('Edited');
     state = photoCashoutReducer(state, { type: 'add' });
@@ -329,10 +333,10 @@ describe('photo cash-out impossible detection counts', () => {
       expect(line!.countText, label).toBe('');
       expect(line!.countConfirmed, label).toBe(false);
       expect(lineCountInvalid(line!), label).toBe(true);
-      const confirmAttempt = photoCashoutReducer(initialPhotoCashout(bindPhotoCashout(table(), 'p1', 'op-1'), currency), { type: 'detections', currency, photo: { width: 30, height: 30 }, detections: [stack('a', 'red', { x: 0, y: 0, width: 10, height: 10 }, rawCount)] });
-      const blocked = photoCashoutReducer(confirmAttempt, { type: 'confirmCount', id: 'detected-1' });
+      const capture = photoCashoutReducer(initialPhotoCashout(bindPhotoCashout(table(), 'p1', 'op-1'), currency), { type: 'detections', currency, photo: { width: 30, height: 30 }, detections: [stack('a', 'red', { x: 0, y: 0, width: 10, height: 10 }, rawCount)] });
+      const blocked = photoCashoutReducer(capture, { type: 'count', id: 'detected-1', count: '' });
       expect(blocked.lines[0]!.countConfirmed, label).toBe(false);
-      expect(blocked.error, label).toContain('whole number of chips');
+      expect(lineCountInvalid(blocked.lines[0]!), label).toBe(true);
     }
   });
 
@@ -358,14 +362,11 @@ describe('photo cash-out impossible detection counts', () => {
     expect(line!.countError).toContain('Partly hidden');
     expect(lineTotal(line!)).toBe(0n);
     let state = photoCashoutReducer(initialPhotoCashout(bindPhotoCashout(table(), 'p1', 'op-1'), currency), { type: 'detections', currency, photo: { width: 300, height: 200 }, detections: [hidden()] });
-    const attempted = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-1' });
-    expect(attempted.lines[0]!.countConfirmed).toBe(false);
-    expect(attempted.error).toBeTruthy();
-    state = photoCashoutReducer(attempted, { type: 'count', id: 'detected-1', count: '6' });
+    expect(state.lines[0]!.countConfirmed).toBe(false);
+    state = photoCashoutReducer(state, { type: 'count', id: 'detected-1', count: '6' });
     expect(state.lines[0]!.count).toBe(6);
     expect(state.lines[0]!.countError).toBeNull();
     state = photoCashoutReducer(state, { type: 'denomination', id: 'detected-1', denomination: '5' });
-    state = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-1' });
     expect(state.lines[0]!.countConfirmed).toBe(true);
     state = complete(state);
     const reviewed = photoCashoutReducer(state, { type: 'review' });
@@ -384,20 +385,17 @@ describe('photo cash-out impossible detection counts', () => {
     expect(line!.countConfirmed).toBe(false);
     expect(lineTotal(line!)).toBe(0n);
     let state = photoCashoutReducer(initialPhotoCashout(bindPhotoCashout(table(), 'p1', 'op-1'), currency), { type: 'detections', currency, photo: { width: 300, height: 200 }, detections: [ambiguous()] });
-    const attempted = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-1' });
-    expect(attempted.lines[0]!.countConfirmed).toBe(false);
-    expect(attempted.error).toContain('undecidable stack boundary');
-    const blockedReview = photoCashoutReducer(attempted, { type: 'review' });
+    expect(state.lines[0]!.countConfirmed).toBe(false);
+    const blockedReview = photoCashoutReducer(state, { type: 'review' });
     expect(blockedReview.phase).toBe('review');
     expect(blockedReview.error).toContain('undecidable');
-    state = photoCashoutReducer(attempted, { type: 'count', id: 'detected-1', count: '12' });
+    state = photoCashoutReducer(state, { type: 'count', id: 'detected-1', count: '12' });
     expect(state.lines[0]!.count).toBe(12);
     expect(state.lines[0]!.countError).toBeNull();
     state = photoCashoutReducer(state, { type: 'denomination', id: 'detected-1', denomination: '5' });
     const minor = BigInt(state.lines[0]!.denomination);
     expect(lineTotal(state.lines[0]!)).toBe(12n * minor);
     expect(planCashout(state, table()).ok).toBe(false);
-    state = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-1' });
     expect(state.lines[0]!.countConfirmed).toBe(true);
     state = complete(state);
     const reviewed = photoCashoutReducer(state, { type: 'review' });
@@ -412,11 +410,11 @@ describe('photo cash-out impossible detection counts', () => {
       const [line] = linesFromDetections([stack('a', 'red', { x: 0, y: 0, width: 10, height: 10 }, rawCount)], currency);
       expect(line!.needsVerification, String(rawCount)).toBe(true);
       expect(line!.countConfirmed, String(rawCount)).toBe(false);
-      expect(line!.countError, String(rawCount)).toBeNull();
+      expect(line!.countError, String(rawCount)).toBe('Enter the chip count for this stack.');
       expect(line!.flags, String(rawCount)).not.toContain('invalid_count');
-      expect(line!.count, String(rawCount)).toBe(rawCount);
-      expect(line!.countText, String(rawCount)).toBe(String(rawCount));
-      expect(lineCountInvalid(line!), String(rawCount)).toBe(false);
+      expect(line!.count, String(rawCount)).toBe(0);
+      expect(line!.countText, String(rawCount)).toBe('');
+      expect(lineCountInvalid(line!), String(rawCount)).toBe(true);
     }
   });
 
@@ -448,9 +446,8 @@ describe('photo cash-out whole-chip count validation', () => {
       expect(lineTotal(line)).toBe(0n);
       expect(cashoutTotal(state.lines)).toBe(6000n);
       expect(confirmableTotalText(state.lines)).toBe('6000');
-      const confirmAttempt = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-1' });
+      const confirmAttempt = photoCashoutReducer(state, { type: 'count', id: 'detected-1', count: value });
       expect(confirmAttempt.lines[0]!.countConfirmed).toBe(false);
-      expect(confirmAttempt.error).toContain('whole number of chips');
       const blockedReview = photoCashoutReducer(state, { type: 'review' });
       expect(blockedReview.phase).toBe('review');
       expect(blockedReview.error).toContain('whole number of chips');
@@ -528,7 +525,7 @@ describe('photo cash-out state machine', () => {
   it('adds missed stacks and removes lines', () => {
     const added = photoCashoutReducer(review(), { type: 'add' });
     expect(added.lines).toHaveLength(4);
-    expect(added.lines[3]).toMatchObject({ source: 'manual', stackId: null, count: 1, denomination: '0', denominationText: '' });
+    expect(added.lines[3]).toMatchObject({ source: 'manual', stackId: null, count: 0, countText: '', denomination: '0', denominationText: '', countConfirmed: false });
     expect(added.lines[3]!.denominationError).toBeTruthy();
     const removed = photoCashoutReducer(added, { type: 'remove', id: 'detected-1' });
     expect(removed.lines.map(line => line.id)).toEqual(['detected-2', 'detected-3', 'manual-1']);
@@ -607,7 +604,7 @@ describe('photo cash-out completeness check', () => {
     expect(hand.phase).toBe('review');
     expect(hand.photo).toEqual({ width: 320, height: 240 });
     expect(hand.lines).toHaveLength(1);
-    expect(hand.lines[0]).toMatchObject({ id: 'manual-1', source: 'manual', count: 1, denomination: '0', denominationText: '', countConfirmed: false });
+    expect(hand.lines[0]).toMatchObject({ id: 'manual-1', source: 'manual', count: 0, countText: '', denomination: '0', denominationText: '', countConfirmed: false });
     expect(hand.lines[0]!.denominationError).toBeTruthy();
     const priced = complete(photoCashoutReducer(enter(hand, 'manual-1', '5'), { type: 'count', id: 'manual-1', count: '3' }));
     const plan = planCashout(priced, table());
@@ -626,10 +623,10 @@ describe('photo cash-out line verification', () => {
     let state = priceAll(capture);
     expect(lineNeedsAction(state.lines[0]!)).toBe(true);
     expect(photoCashoutReducer(state, { type: 'review' }).phase).toBe('review');
-    expect(photoCashoutReducer(state, { type: 'review' }).error).toContain('explicit count and value confirmation');
+    expect(photoCashoutReducer(state, { type: 'review' }).error).toContain('whole number of chips');
     expect(planCashout(state, table()).ok).toBe(false);
     expect(photoCashoutReducer(state, { type: 'freeze', currency }).frozen).toBe(false);
-    state = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-1' });
+    state = photoCashoutReducer(state, { type: 'count', id: 'detected-1', count: '15' });
     expect(confirmableTotalText(state.lines)).toBe('7500');
     expect(confirmableLines(state.lines)).toHaveLength(1);
     state = photoCashoutReducer(state, { type: 'count', id: 'detected-2', count: '9' });
@@ -648,7 +645,7 @@ describe('photo cash-out line verification', () => {
     state = enter(state, 'detected-2', '1');
     expect(unconfirmedCount(state.lines)).toBe(2);
     expect(confirmableTotalText(state.lines)).toBe('0');
-    state = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-1' });
+    state = photoCashoutReducer(state, { type: 'count', id: 'detected-1', count: '10' });
     expect(unconfirmedCount(state.lines)).toBe(1);
     expect(confirmableTotalText(state.lines)).toBe('5000');
     expect(cashoutTotalText(state.lines)).toBe('5000');
@@ -674,10 +671,9 @@ describe('photo cash-out line verification', () => {
   it('passes once the count and value are explicitly verified or the flagged line is removed', () => {
     let state = enter(flaggedReview(), 'detected-1', '5');
     state = photoCashoutReducer(state, { type: 'count', id: 'detected-2', count: '20' });
-    state = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-1' });
-    state = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-2' });
+    state = photoCashoutReducer(state, { type: 'count', id: 'detected-1', count: '10' });
     state = enter(state, 'detected-2', '1');
-    expect(state.lines[1]).toMatchObject({ countConfirmed: true, denominationConfirmed: true, source: 'verified' });
+    expect(state.lines[1]).toMatchObject({ countConfirmed: true, denominationConfirmed: true, source: 'edited' });
     expect(unconfirmedCount(state.lines)).toBe(0);
     state = complete(state);
     const confirm = photoCashoutReducer(state, { type: 'review' });
@@ -695,14 +691,13 @@ describe('photo cash-out line verification', () => {
     const unresolved = photoCashoutReducer(photoCashoutReducer(flaggedReview(), { type: 'mode', mode: 'color' }), { type: 'mode', mode: 'stack' });
     expect(unresolved.lines[1]).toMatchObject({ needsVerification: true, countConfirmed: false, denominationConfirmed: false, confidence: 'low', flags: ['no_layers'] });
     let state = photoCashoutReducer(flaggedReview(), { type: 'count', id: 'detected-2', count: '20' });
-    state = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-2' });
     state = enter(state, 'detected-2', '1');
     state = photoCashoutReducer(photoCashoutReducer(state, { type: 'mode', mode: 'color' }), { type: 'mode', mode: 'stack' });
-    expect(state.lines[1]).toMatchObject({ needsVerification: true, countConfirmed: true, denominationConfirmed: true, source: 'verified' });
-    const valid = complete(photoCashoutReducer(enter(state, 'detected-1', '5'), { type: 'confirmCount', id: 'detected-1' }));
+    expect(state.lines[1]).toMatchObject({ needsVerification: true, countConfirmed: true, denominationConfirmed: true, source: 'edited' });
+    const valid = complete(photoCashoutReducer(enter(state, 'detected-1', '5'), { type: 'count', id: 'detected-1', count: '10' }));
     const back = photoCashoutReducer(photoCashoutReducer(valid, { type: 'review' }), { type: 'back' });
     expect(back.phase).toBe('review');
-    expect(back.lines[1]).toMatchObject({ countConfirmed: true, denominationConfirmed: true, source: 'verified' });
+    expect(back.lines[1]).toMatchObject({ countConfirmed: true, denominationConfirmed: true, source: 'edited' });
   });
 
   it('confirms a denomination by color without confirming the counts of those lines', () => {
@@ -795,7 +790,7 @@ describe('photo cash-out replacement generation', () => {
     expect(photoCashoutReducer(current, { type: 'detections', requestId: 4, currency, photo: { width: 300, height: 200 }, detections: [stack('a', 'red', { x: 10, y: 10, width: 40, height: 80 }, 15), stack('b', 'red', { x: 60, y: 20, width: 40, height: 60 }, 8)] })).toBe(current);
     expect(photoCashoutReducer(current, { type: 'noDetections', requestId: 4, message: 'stale', photo: null })).toBe(current);
     expect(photoCashoutReducer(current, { type: 'unsupported', requestId: 4, message: 'stale' })).toBe(current);
-    expect(current.lines[0]).toMatchObject({ count: 6, countConfirmed: false, denomination: '0', denominationConfirmed: false });
+    expect(current.lines[0]).toMatchObject({ count: 0, countText: '', countConfirmed: false, denomination: '0', denominationConfirmed: false });
   });
 
   it('lets a newer failed selection supersede an older in-flight decode', () => {
@@ -811,7 +806,7 @@ describe('photo cash-out replacement generation', () => {
     const replacement = photoCashoutReducer(loading, { type: 'detections', requestId: 8, currency, photo: { width: 200, height: 100 }, detections: [stack('z', 'green', { x: 10, y: 10, width: 30, height: 40 }, 6)] });
     expect(replacement).toMatchObject({ phase: 'review', loadingPhoto: false, photoSeq: 8, completenessConfirmed: false });
     expect(replacement.lines).toHaveLength(1);
-    expect(replacement.lines[0]).toMatchObject({ count: 6, countConfirmed: false, denomination: '0', denominationText: '', denominationConfirmed: false, source: 'detected' });
+    expect(replacement.lines[0]).toMatchObject({ count: 0, countText: '', countConfirmed: false, denomination: '0', denominationText: '', denominationConfirmed: false, source: 'detected' });
     expect(photoCashoutReducer(replacement, { type: 'review' }).phase).toBe('review');
     expect(planCashout(replacement, table()).ok).toBe(false);
   });
@@ -840,22 +835,25 @@ describe('photo cash-out unsupported silhouette regions', () => {
     expect(unresolved!.countText).toBe('');
     expect(unresolved!.countError).toBeTruthy();
     expect(lineTotal(unresolved!)).toBe(0n);
-    expect(clean!.countText).toBe('9');
+    expect(clean!.count).toBe(0);
+    expect(clean!.countText).toBe('');
+    expect(clean!.countError).toContain('Enter the chip count');
     state = photoCashoutReducer(state, { type: 'mode', mode: 'color' });
     state = photoCashoutReducer(state, { type: 'colorDenomination', color: 'red', denomination: '25' });
     const priced = state.lines.find(line => line.stackId === 'a')!;
     const pricedClean = state.lines.find(line => line.stackId === 'b')!;
     expect(priced.count).toBe(0);
     expect(lineTotal(priced)).toBe(0n);
-    expect(lineTotal(pricedClean)).toBe(22500n);
-    expect(cashoutTotalText(state.lines)).toBe('22500');
+    expect(lineTotal(pricedClean)).toBe(0n);
+    expect(cashoutTotalText(state.lines)).toBe('0');
     const blocked = photoCashoutReducer(photoCashoutReducer(state, { type: 'completeness', confirmed: true }), { type: 'review' });
     expect(blocked.phase).toBe('review');
     expect(blocked.error ?? '').not.toBe('');
-    const reconciled = photoCashoutReducer(photoCashoutReducer(state, { type: 'count', id: priced.id, count: '14' }), { type: 'confirmCount', id: priced.id });
+    const reconciled = photoCashoutReducer(photoCashoutReducer(state, { type: 'count', id: priced.id, count: '14' }), { type: 'count', id: pricedClean.id, count: '9' });
     const settled = reconciled.lines.find(line => line.stackId === 'a')!;
     expect(settled.count).toBe(14);
     expect(lineTotal(settled)).toBe(35000n);
+    expect(cashoutTotalText(reconciled.lines)).toBe('57500');
   });
 });
 
@@ -876,9 +874,8 @@ describe('photo cash-out unsupported count evidence', () => {
       let state = photoCashoutReducer(begin([unsupported(['pitch_mismatch', 'top_down'])], mode), { type: 'denomination', id: 'detected-1', denomination: '1' });
       expect(state.lines[0]!.denominationConfirmed, mode).toBe(true);
       expect(confirmableTotalText(state.lines), mode).toBe('0');
-      const confirmed = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-1' });
+      const confirmed = state;
       expect(confirmed.lines[0]!.countConfirmed, mode).toBe(false);
-      expect(confirmed.error, mode).toContain('uneven layer spacing');
       const certified = complete(confirmed);
       expect(certified.completenessConfirmed, mode).toBe(true);
       expect(confirmableTotalText(certified.lines), mode).toBe('0');
@@ -915,7 +912,6 @@ describe('photo cash-out unsupported count evidence', () => {
       expect(line!.countError, flags.join()).toBeTruthy();
       expect(lineTotal(line!), flags.join()).toBe(0n);
       let state = photoCashoutReducer(begin([detection]), { type: 'denomination', id: 'detected-1', denomination: '1' });
-      state = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-1' });
       expect(state.lines[0]!.countConfirmed, flags.join()).toBe(false);
       expect(confirmableTotalText(state.lines), flags.join()).toBe('0');
       expect(photoCashoutReducer(complete(state), { type: 'review' }).phase, flags.join()).toBe('review');
@@ -929,17 +925,67 @@ describe('photo cash-out unsupported count evidence', () => {
     }
   });
 
-  it('still prefills and one-click confirms clear medium-confidence stacks', () => {
+  it('starts clear medium-confidence suggestions blank and only pays after explicit entry', () => {
     for (const rawCount of [4, 15, 20]) {
       const clear: DetectedStack = { ...stack('a', 'red', { x: 0, y: 0, width: 10, height: 10 }, rawCount), confidence: 'medium', flags: [] };
       expect(stackCountUnsupported(clear), String(rawCount)).toBe(false);
       const [line] = linesFromDetections([clear], currency);
-      expect(line, String(rawCount)).toMatchObject({ count: rawCount, countText: String(rawCount), countError: null, countConfirmed: false });
-      expect(lineCountInvalid(line!), String(rawCount)).toBe(false);
+      expect(line, String(rawCount)).toMatchObject({ count: 0, countText: '', countError: 'Enter the chip count for this stack.', countConfirmed: false });
+      expect(lineCountInvalid(line!), String(rawCount)).toBe(true);
       let state = photoCashoutReducer(begin([clear]), { type: 'denomination', id: 'detected-1', denomination: '1' });
-      state = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-1' });
-      expect(state.lines[0]!.countConfirmed, String(rawCount)).toBe(true);
+      expect(confirmableTotalText(state.lines), String(rawCount)).toBe('0');
+      state = photoCashoutReducer(state, { type: 'count', id: 'detected-1', count: String(rawCount) });
+      expect(state.lines[0]!).toMatchObject({ count: rawCount, countConfirmed: true, source: 'verified' });
       expect(confirmableTotalText(state.lines), String(rawCount)).toBe(String(rawCount * 100));
+    }
+  });
+});
+
+describe('photo cash-out advisory-only suggestions', () => {
+  const staggered = (): DetectedStack => ({ ...stack('a', 'red', { x: 60, y: 40, width: 200, height: 120 }, 10), confidence: 'medium', flags: [] });
+  const begin = (mode: 'stack' | 'color'): PhotoCashoutState => {
+    const state = photoCashoutReducer(initialPhotoCashout(bindPhotoCashout(table(), 'p1', 'op-1'), currency), { type: 'detections', currency, photo: { width: 420, height: 340 }, detections: [staggered()] });
+    return photoCashoutReducer(state, { type: 'mode', mode });
+  };
+  const price = (state: PhotoCashoutState, mode: 'stack' | 'color'): PhotoCashoutState => mode === 'color'
+    ? photoCashoutReducer(state, { type: 'colorDenomination', color: 'red', denomination: '1' })
+    : photoCashoutReducer(state, { type: 'denomination', id: 'detected-1', denomination: '1' });
+
+  it('keeps a staggered-pair suggestion out of the payout in both modes until the banker enters counts', () => {
+    for (const mode of ['stack', 'color'] as const) {
+      const [line] = linesFromDetections([staggered()], currency);
+      expect(line, mode).toMatchObject({ count: 0, countText: '', countConfirmed: false, source: 'detected' });
+      expect(line!.countError, mode).toBe('Enter the chip count for this stack.');
+      const priced = price(begin(mode), mode);
+      expect(priced.lines[0]!.denominationConfirmed, mode).toBe(true);
+      expect(confirmableTotalText(priced.lines), mode).toBe('0');
+      const certified = complete(priced);
+      expect(confirmableTotalText(certified.lines), mode).toBe('0');
+      expect(photoCashoutReducer(certified, { type: 'review' }).phase, mode).toBe('review');
+      expect(planCashout(certified, table()).ok, mode).toBe(false);
+    }
+  });
+
+  it('pays exact cents once the banker enters 10 plus a hand-added 4, or 14 directly', () => {
+    for (const mode of ['stack', 'color'] as const) {
+      let split = complete(photoCashoutReducer(price(begin(mode), mode), { type: 'count', id: 'detected-1', count: '10' }));
+      expect(photoCashoutReducer(split, { type: 'review' }).phase, mode).toBe('confirm');
+      const paidSplit = planCashout(photoCashoutReducer(split, { type: 'review' }), table());
+      expect(paidSplit.ok, mode).toBe(true);
+      if (paidSplit.ok) expect(paidSplit.entry.amount_minor, mode).toBe('1000');
+      split = photoCashoutReducer(split, { type: 'add' });
+      const manual = split.lines[split.lines.length - 1]!;
+      expect(manual).toMatchObject({ source: 'manual', count: 0, countText: '' });
+      split = photoCashoutReducer(split, { type: 'count', id: manual.id, count: '4' });
+      split = photoCashoutReducer(split, { type: 'denomination', id: manual.id, denomination: '1' });
+      split = complete(split);
+      const paidRows = planCashout(photoCashoutReducer(split, { type: 'review' }), table());
+      expect(paidRows.ok, mode).toBe(true);
+      if (paidRows.ok) expect(paidRows.entry.amount_minor, mode).toBe('1400');
+      const direct = complete(photoCashoutReducer(price(begin(mode), mode), { type: 'count', id: 'detected-1', count: '14' }));
+      const paidDirect = planCashout(photoCashoutReducer(direct, { type: 'review' }), table());
+      expect(paidDirect.ok, mode).toBe(true);
+      if (paidDirect.ok) expect(paidDirect.entry.amount_minor, mode).toBe('1400');
     }
   });
 });

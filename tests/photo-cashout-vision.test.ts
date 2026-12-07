@@ -878,7 +878,6 @@ describe('vision on synthetic stacks', () => {
     const id = state.lines[0]!.id;
     state = photoCashoutReducer(state, { type: 'count', id, count: '3' });
     state = photoCashoutReducer(state, { type: 'denomination', id, denomination: '5' });
-    state = photoCashoutReducer(state, { type: 'confirmCount', id });
     state = photoCashoutReducer(state, { type: 'completeness', confirmed: true });
     const plan = planCashout(state, session);
     expect(plan.ok).toBe(true);
@@ -1514,8 +1513,9 @@ describe('photo cash-out single-stack evidence', () => {
       const sole = stacks.length === 1 ? stacks[0]! : null;
       if (sole) expect(sole.flags.some(flag => flag === 'unseparated' || flag === 'occluded'), `staggered ${backChips}/${frontChips} flagged`).toBe(true);
       for (const [index, line] of lines.entries()) {
-        const flagged = stacks[index]!.flags.some(flag => flag === 'unseparated' || flag === 'occluded');
-        expect(line.countText !== '', `staggered ${backChips}/${frontChips} line ${index}`).toBe(!flagged);
+        expect(line.count, `staggered ${backChips}/${frontChips} line ${index}`).toBe(0);
+        expect(line.countText, `staggered ${backChips}/${frontChips} line ${index}`).toBe('');
+        expect(line.countError, `staggered ${backChips}/${frontChips} line ${index}`).toBeTruthy();
       }
     }
   });
@@ -1529,8 +1529,9 @@ describe('photo cash-out single-stack evidence', () => {
     expect(stacks[0]!.flags).not.toContain('unseparated');
     expect(stacks[0]!.flags).not.toContain('occluded');
     expect(stacks[0]!.confidence).toBe('medium');
-    expect(lines[0]!.countText).toBe('12');
-    expect(lines[0]!.countError).toBeNull();
+    expect(lines[0]!.count).toBe(0);
+    expect(lines[0]!.countText).toBe('');
+    expect(lines[0]!.countError).toBe('Enter the chip count for this stack.');
   });
 
   it('keeps two felt-separated stacks separate and payable', () => {
@@ -1543,6 +1544,8 @@ describe('photo cash-out single-stack evidence', () => {
       expect(stack.flags).not.toContain('unseparated');
       expect(stack.rawCount).toBe(10);
     }
-    expect(lines.map(line => line.countText)).toEqual(['10', '10']);
+    expect(lines.map(line => line.countText)).toEqual(['', '']);
+    expect(lines.map(line => line.count)).toEqual([0, 0]);
+    expect(lines.every(line => line.countError === 'Enter the chip count for this stack.')).toBe(true);
   });
 });

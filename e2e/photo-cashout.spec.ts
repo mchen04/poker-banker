@@ -128,15 +128,14 @@ async function verifyEveryStack(page: Page, value = '5') {
   await expect(page.locator('.chip-line').first()).toBeVisible();
   const lines = await page.locator('.chip-line').count();
   for (let index = 1; index <= lines; index++) {
-    const confirmCount = page.getByTestId(`photo-line-confirm-count-${index}`);
-    if (await confirmCount.isDisabled()) await page.getByTestId(`photo-line-count-${index}`).fill('6');
-    if (await confirmCount.isEnabled()) await confirmCount.click();
-    await expect(confirmCount).toHaveText('Count verified');
+    const count = page.getByTestId(`photo-line-count-${index}`);
+    if ((await count.inputValue()) === '') await count.fill('6');
+    await expect(page.getByTestId(`photo-line-count-state-${index}`)).toHaveText('Count entered');
     const denomination = page.getByTestId(`photo-line-denomination-${index}`);
     await denomination.fill(value);
     await expect(denomination).toHaveValue(value);
     await expect(page.getByTestId(`photo-line-value-state-${index}`)).toHaveText('Value verified');
-    await expect(confirmCount).toHaveText('Count verified');
+    await expect(page.getByTestId(`photo-line-count-state-${index}`)).toHaveText('Count entered');
   }
   await page.getByTestId('photo-completeness').check();
   await expect(page.getByTestId('photo-completeness')).toBeChecked();
@@ -494,29 +493,30 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-cashout-open').click();
     await attachUncertainStackPhoto(page);
     await expect(page.locator('.chip-line')).toHaveCount(3);
-    await expect(page.getByTestId('photo-count-error')).toContainText('Fix chip counts on 2 stacks');
+    await expect(page.getByTestId('photo-count-error')).toContainText('Fix chip counts on 3 stacks');
     await expect(page.getByTestId('photo-review')).toBeDisabled();
     await expect(page.getByTestId('photo-line-verification-1')).toBeVisible();
     await expect(page.getByTestId('photo-line-verification-3')).toBeVisible();
     await expect(page.getByTestId('photo-line-source-2')).toHaveText('Photo estimate');
     await page.getByTestId('photo-mode-color').click();
-    await expect(page.getByTestId('photo-count-error')).toContainText('Fix chip counts on 2 stacks');
+    await expect(page.getByTestId('photo-count-error')).toContainText('Fix chip counts on 3 stacks');
     await expect(page.getByTestId('photo-line-verification-1')).toBeVisible();
     await page.getByTestId('photo-mode-stack').click();
     await page.getByTestId('photo-line-remove-1').click();
     await expect(page.locator('.chip-line')).toHaveCount(2);
-    await expect(page.getByTestId('photo-count-error')).toContainText('cut off by the frame');
+    await expect(page.getByTestId('photo-count-error')).toContainText('Fix chip counts on 2 stacks');
     await page.getByTestId('photo-line-1').getByRole('button', { name: '$5.00', exact: true }).click();
     await page.getByTestId('photo-line-2').getByRole('button', { name: '$25.00', exact: true }).click();
     await expect(page.getByTestId('photo-line-value-state-2')).toHaveText('Value verified');
     await expect(page.getByTestId('photo-invalid-count')).toHaveCount(0);
-    await expect(page.getByTestId('photo-count-error')).toContainText('cut off by the frame');
     await expect(page.getByTestId('photo-line-count-2')).toHaveValue('');
-    await expect(page.getByTestId('photo-line-confirm-count-2')).toBeDisabled();
+    await expect(page.getByTestId('photo-line-count-state-2')).toHaveText('Count required');
     await expect(page.getByTestId('photo-line-total-2')).toHaveText('—');
+    await page.getByTestId('photo-line-count-1').fill('10');
+    await expect(page.getByTestId('photo-count-error')).toContainText('cut off by the frame');
     await page.getByTestId('photo-line-count-2').fill('6');
-    await page.getByTestId('photo-line-confirm-count-1').click();
-    await expect(page.getByTestId('photo-line-confirm-count-2')).toHaveText('Count verified');
+    await expect(page.getByTestId('photo-line-count-state-1')).toHaveText('Count entered');
+    await expect(page.getByTestId('photo-line-count-state-2')).toHaveText('Count entered');
     await expect(page.getByTestId('photo-unverified-count')).toHaveCount(0);
     const redCount = Number(await page.getByTestId('photo-line-count-1').inputValue());
     const greenCount = Number(await page.getByTestId('photo-line-count-2').inputValue());
@@ -529,7 +529,7 @@ test.describe('Photo cash out', () => {
     await expect(page.locator('[data-testid^="confirm-source-"]').filter({ hasText: 'Edited' })).toHaveCount(1);
     await expect(page.getByTestId('photo-confirm-step')).toContainText('flagged stack checked');
     await page.getByTestId('photo-back').click();
-    await expect(page.getByTestId('photo-line-confirm-count-2')).toHaveText('Count verified');
+    await expect(page.getByTestId('photo-line-count-state-2')).toHaveText('Count entered');
     await expect(page.getByTestId('photo-line-value-state-2')).toHaveText('Value verified');
     await expect(page.getByTestId('photo-completeness')).toBeChecked();
     await page.getByTestId('photo-review').click();
@@ -551,16 +551,16 @@ test.describe('Photo cash out', () => {
     await expect(page.locator('.chip-line')).toHaveCount(3);
     for (const index of [1, 3]) {
       await expect(page.getByTestId(`photo-line-count-${index}`)).toHaveValue('');
-      await expect(page.getByTestId(`photo-line-confirm-count-${index}`)).toBeDisabled();
+      await expect(page.getByTestId(`photo-line-count-state-${index}`)).toHaveText('Count required');
       await expect(page.getByTestId(`photo-line-total-${index}`)).toHaveText('—');
     }
     await expect(page.getByTestId('photo-line-verification-1')).toContainText('cut off by the frame');
     await expect(page.getByTestId('stack-badge-1')).toHaveAttribute('aria-label', /cut off by the frame, enter the chip count/);
-    await expect(page.getByTestId('photo-count-error')).toContainText('Fix chip counts on 2 stacks');
+    await expect(page.getByTestId('photo-count-error')).toContainText('Fix chip counts on 3 stacks');
     await page.getByTestId('photo-line-denomination-1').fill('1');
     await page.getByTestId('photo-mode-color').click();
     await expect(page.getByTestId('photo-line-count-1')).toHaveValue('');
-    await expect(page.getByTestId('photo-line-confirm-count-1')).toBeDisabled();
+    await expect(page.getByTestId('photo-line-count-state-1')).toHaveText('Count required');
     await expect(page.getByTestId('photo-total')).toContainText('—');
     await expect(page.getByTestId('photo-review')).toBeDisabled();
     await page.getByTestId('photo-completeness').check();
@@ -574,7 +574,7 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-line-count-1').fill('3');
     await expect(page.getByTestId('photo-line-count-1')).toHaveValue('3');
     await expect(page.getByTestId('photo-line-total-1')).toContainText('3');
-    await expect(page.getByTestId('photo-line-confirm-count-1')).toHaveText('Count verified');
+    await expect(page.getByTestId('photo-line-count-state-1')).toHaveText('Count entered');
     await page.getByTestId('photo-completeness').check();
     await expect(page.getByTestId('photo-review')).toBeEnabled();
     await page.getByTestId('photo-review').click();
@@ -582,6 +582,49 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-confirm').click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect.poll(async () => (await current(page)).entries.filter(entry => entry.kind === 'cash_out').map(entry => entry.amount_minor)).toEqual(['300']);
+  });
+
+  test('keeps every photo suggestion advisory until the banker types a count', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo advisory suggestions');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await expect(page.locator('.chip-line')).toHaveCount(2);
+    await expect(page.locator('[data-testid^="photo-line-confirm-count-"]')).toHaveCount(0);
+    for (const index of [1, 2]) {
+      const count = page.getByTestId(`photo-line-count-${index}`);
+      await expect(count).toHaveValue('');
+      await expect(count).toHaveAttribute('placeholder', 'Enter count');
+      await expect(count).toHaveAttribute('pattern', '[0-9]*');
+      await expect(count).toHaveAttribute('inputmode', 'numeric');
+      await expect(page.getByTestId(`photo-line-count-state-${index}`)).toHaveText('Count required');
+      await expect(page.getByTestId(`photo-line-total-${index}`)).toHaveText('—');
+      const buttons = page.locator('.chip-line').nth(index - 1).locator('.count-stepper button');
+      await expect(buttons.first()).toBeDisabled();
+      await expect(buttons.nth(1)).toBeDisabled();
+    }
+    await expect(page.getByTestId('photo-line-verification-1')).toContainText('Photo suggestion: 10 chips');
+    await expect(page.getByTestId('photo-line-verification-2')).toContainText('Photo suggestion: 4 chips');
+    await expect(page.getByTestId('photo-count-error')).toContainText('Fix chip counts on 2 stacks');
+    await expect(page.getByTestId('photo-total')).toContainText('—');
+    await page.getByTestId('photo-mode-color').click();
+    await page.getByTestId('photo-line-denomination-1').fill('1');
+    await expect(page.getByTestId('photo-line-count-1')).toHaveValue('');
+    await expect(page.getByTestId('photo-line-total-1')).toHaveText('—');
+    await expect(page.getByTestId('photo-total')).toContainText('—');
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+    await page.getByTestId('photo-completeness').check();
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+    await page.getByTestId('photo-mode-stack').click();
+    await expect(page.getByTestId('photo-completeness')).toBeChecked();
+    await expect(page.getByTestId('photo-line-count-1')).toHaveValue('');
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+    await page.getByTestId('photo-line-count-1').fill('10');
+    await expect(page.getByTestId('photo-line-count-state-1')).toHaveText('Count entered');
+    await expect(page.getByTestId('photo-line-source-1')).toHaveText('Verified');
+    await expect(page.getByTestId('photo-line-verification-1')).toContainText('Count entered: 10 chips (photo suggestion: 10)');
+    await expect(page.getByTestId('photo-line-count-2')).toHaveValue('');
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
   });
 
   test('refuses a non-image file without creating a cash out', async ({ page }) => {
@@ -610,6 +653,8 @@ test.describe('Photo cash out', () => {
     await expect(page.getByTestId('photo-line-1')).toBeVisible();
     await expect(page.getByTestId('photo-line-denomination-1')).toHaveValue('');
     await expect(page.getByTestId('photo-line-denomination-2')).toHaveValue('');
+    await page.getByTestId('photo-line-count-1').fill('10');
+    await page.getByTestId('photo-line-count-2').fill('4');
     await expect(page.getByTestId('photo-invalid-count')).toHaveText('Enter chip values for 2 stacks.');
     await expect(page.getByTestId('photo-review')).toBeDisabled();
     const redCount = Number(await page.getByTestId('photo-line-count-1').inputValue());
@@ -646,8 +691,6 @@ test.describe('Photo cash out', () => {
     const completeCents = (redCount + greenCount) * 5;
     await expect(page.getByTestId('photo-total')).toContainText(`$${completeCents.toFixed(2)}`);
     await expect(page.getByTestId('photo-invalid-count')).toHaveCount(0);
-    await page.getByTestId('photo-line-confirm-count-1').click();
-    await page.getByTestId('photo-line-confirm-count-2').click();
     await expect(page.getByTestId('photo-unverified-count')).toHaveCount(0);
     await expect(page.getByTestId('photo-review')).toBeDisabled();
     await page.getByTestId('photo-completeness').check();
@@ -679,7 +722,7 @@ test.describe('Photo cash out', () => {
     await expect(page.getByTestId('photo-mode-stack')).toBeFocused();
     await expect(page.locator('.photo-frame')).toBeVisible();
     await expect(page.getByTestId('photo-line-1')).toContainText('Missed stack 1');
-    await expect(page.getByTestId('photo-line-count-1')).toHaveValue('1');
+    await expect(page.getByTestId('photo-line-count-1')).toHaveValue('');
     await expect(page.getByTestId('photo-line-denomination-1')).toHaveValue('');
     await expect(page.getByTestId('photo-line-value-error-1')).toContainText('Enter the value of one chip');
     await page.getByTestId('photo-line-count-1').fill('2');
@@ -835,6 +878,7 @@ test.describe('Photo cash out', () => {
     await openMoney(page, player.id, 'Cash out');
     await page.getByTestId('photo-cashout-open').click();
     await attachStackPhoto(page);
+    await page.getByTestId('photo-line-count-1').fill('4');
     await page.getByTestId('photo-line-denomination-1').fill('92233720368547758.07');
     await expect(page.getByTestId('photo-total')).toContainText('Total too large');
     await expect(page.getByTestId('photo-total')).toContainText('—');
@@ -888,7 +932,7 @@ test.describe('Photo cash out', () => {
     await attachStackPhoto(page);
     await page.getByTestId('photo-line-count-1').fill('7');
     await page.getByTestId('photo-line-denomination-1').fill('5');
-    await page.getByTestId('photo-line-confirm-count-2').click();
+    await page.getByTestId('photo-line-count-2').fill('4');
     await page.getByTestId('photo-line-denomination-2').fill('5');
     await page.getByTestId('photo-completeness').check();
     const counts = ['7', await page.getByTestId('photo-line-count-2').inputValue()];
@@ -900,7 +944,7 @@ test.describe('Photo cash out', () => {
     await attachStackPhoto(second);
     await second.getByTestId('photo-line-count-1').fill('9');
     await second.getByTestId('photo-line-denomination-1').fill('5');
-    await second.getByTestId('photo-line-confirm-count-2').click();
+    await second.getByTestId('photo-line-count-2').fill('4');
     await second.getByTestId('photo-line-denomination-2').fill('5');
     await second.getByTestId('photo-completeness').check();
     await second.getByTestId('photo-review').click();
@@ -994,6 +1038,7 @@ test.describe('Photo cash out', () => {
     await page.setViewportSize({ width: 320, height: 568 });
     await page.getByTestId('photo-cashout-open').click();
     await attachStackPhoto(page);
+    await page.getByTestId('photo-line-count-2').fill('4');
     await page.getByTestId('photo-line-count-1').fill('1.5');
     await expect(page.getByTestId('photo-line-count-1')).toHaveAttribute('aria-describedby', 'photo-line-count-error-1');
     const gap = await page.evaluate(() => {
@@ -1038,7 +1083,7 @@ test.describe('Photo cash out', () => {
     await expect(page.getByTestId('photo-total')).toContainText('Total too large');
     await expect(page.getByTestId('photo-review')).toBeDisabled();
     await page.getByTestId('photo-line-denomination-1').fill('5');
-    await page.getByTestId('photo-line-confirm-count-2').click();
+    await page.getByTestId('photo-line-count-2').fill('4');
     await page.getByTestId('photo-line-denomination-2').fill('5');
     await page.getByTestId('photo-completeness').check();
     await expect(page.getByTestId('photo-review')).toBeEnabled();
@@ -1088,7 +1133,7 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-line-remove-2').click();
     await expect(page.locator('.chip-line')).toHaveCount(1);
     await page.getByTestId('photo-line-denomination-1').fill('1.25');
-    await expect(page.getByTestId('photo-line-count-1')).toHaveAttribute('aria-invalid', 'false');
+    await expect(page.getByTestId('photo-line-count-1')).toHaveAttribute('aria-invalid', 'true');
 
     for (const value of ['1.5', '-5', '1e2', '', '0', '1000']) {
       await page.getByTestId('photo-line-count-1').fill(value);
@@ -1186,23 +1231,23 @@ test.describe('Photo cash out', () => {
     await attachStackPhoto(page);
     await expect(page.locator('.stack-jump-bar')).toBeVisible();
     const badge = (index: number) => page.locator('.stack-jump-bar').getByTestId(`stack-badge-${index}`);
-    await expect(badge(1)).toHaveAttribute('aria-label', /^Jump to Stack 1, [a-z ]+, photo estimate \d+ chips, unconfirmed(, needs review)?$/);
-    await expect(badge(2)).toHaveAttribute('aria-label', /^Jump to Stack 2, [a-z ]+, photo estimate \d+ chips, unconfirmed(, needs review)?$/);
-    await page.getByTestId('photo-line-confirm-count-2').click();
-    await expect(badge(2)).toHaveAttribute('aria-label', /^Jump to Stack 2, [a-z ]+, verified \d+ chips \(photo estimate \d+\)(, needs review)?$/);
+    await expect(badge(1)).toHaveAttribute('aria-label', /^Jump to Stack 1, [a-z ]+, photo suggestion \d+ chips, enter the chip count(, needs review)?$/);
+    await expect(badge(2)).toHaveAttribute('aria-label', /^Jump to Stack 2, [a-z ]+, photo suggestion \d+ chips, enter the chip count(, needs review)?$/);
+    await page.getByTestId('photo-line-count-2').fill('4');
+    await expect(badge(2)).toHaveAttribute('aria-label', /^Jump to Stack 2, [a-z ]+, entered 4 chips \(photo suggestion \d+\)(, needs review)?$/);
     await page.getByTestId('photo-line-count-1').fill('6');
-    await expect(badge(1)).toHaveAttribute('aria-label', /^Jump to Stack 1, [a-z ]+, edited to 6 chips \(photo estimate \d+\)(, needs review)?$/);
+    await expect(badge(1)).toHaveAttribute('aria-label', /^Jump to Stack 1, [a-z ]+, edited to 6 chips \(photo suggestion \d+\)(, needs review)?$/);
     await page.getByTestId('photo-line-count-1').fill('0');
-    await expect(badge(1)).toHaveAttribute('aria-label', /^Jump to Stack 1, [a-z ]+, count needs fix \(photo estimate \d+ chips\)(, needs review)?$/);
+    await expect(badge(1)).toHaveAttribute('aria-label', /^Jump to Stack 1, [a-z ]+, count needs fix \(photo suggestion \d+ chips\)(, needs review)?$/);
     await page.getByTestId('photo-line-remove-2').click();
-    await expect(badge(2)).toHaveAttribute('aria-label', /^Stack 2, [a-z ]+, photo estimate \d+ chips(, needs review)?, removed from this cash-out$/);
+    await expect(badge(2)).toHaveAttribute('aria-label', /^Stack 2, [a-z ]+, photo suggestion \d+ chips(, needs review)?, removed from this cash-out$/);
     await expect(badge(2)).toHaveAttribute('aria-disabled', 'true');
     await expect(badge(2)).toHaveAttribute('tabindex', '-1');
     await page.setViewportSize({ width: 393, height: 852 });
     await page.waitForTimeout(150);
     await expect(page.locator('.photo-stage .stack-badge')).toHaveCount(0);
-    await expect(badge(1)).toHaveAttribute('aria-label', /^Jump to Stack 1, [a-z ]+, count needs fix \(photo estimate \d+ chips\)(, needs review)?$/);
-    await expect(badge(2)).toHaveAttribute('aria-label', /^Stack 2, [a-z ]+, photo estimate \d+ chips(, needs review)?, removed from this cash-out$/);
+    await expect(badge(1)).toHaveAttribute('aria-label', /^Jump to Stack 1, [a-z ]+, count needs fix \(photo suggestion \d+ chips\)(, needs review)?$/);
+    await expect(badge(2)).toHaveAttribute('aria-label', /^Stack 2, [a-z ]+, photo suggestion \d+ chips(, needs review)?, removed from this cash-out$/);
     await expect(badge(2)).toHaveAttribute('aria-disabled', 'true');
   });
 
@@ -1244,11 +1289,11 @@ test.describe('Photo cash out', () => {
     await openMoney(page, player.id, 'Cash out');
     await page.getByTestId('photo-cashout-open').click();
     await attachStackPhoto(page);
+    await page.getByTestId('photo-line-count-1').fill('10');
+    await page.getByTestId('photo-line-count-2').fill('4');
     await expect(page.getByTestId('photo-invalid-count')).toHaveText('Enter chip values for 2 stacks.');
     await page.getByTestId('photo-line-denomination-1').fill('1.25');
     await page.getByTestId('photo-line-denomination-2').fill('5');
-    await page.getByTestId('photo-line-confirm-count-1').click();
-    await page.getByTestId('photo-line-confirm-count-2').click();
     await expect(page.getByTestId('photo-unverified-count')).toHaveCount(0);
     await expect(page.getByTestId('photo-completeness-hint')).toHaveText('Check “Every stack is accounted for”.');
     await page.getByTestId('photo-line-count-1').fill('1.5');
@@ -1578,8 +1623,8 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-cashout-open').click();
     await attachStackPhoto(page);
     await page.getByTestId('photo-line-remove-2').click();
+    await page.getByTestId('photo-line-count-1').fill('10');
     await page.getByTestId('photo-line-denomination-1').fill('5');
-    await page.getByTestId('photo-line-confirm-count-1').click();
     await page.getByTestId('photo-completeness').check();
     await page.getByTestId('photo-review').click();
     await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
@@ -1717,7 +1762,7 @@ test.describe('Photo cash out', () => {
     await expect(page.locator('.chip-line')).toHaveCount(1);
     const count = page.getByTestId('photo-line-count-1');
     await expect(count).toHaveValue('');
-    await expect(page.getByTestId('photo-line-confirm-count-1')).toBeDisabled();
+    await expect(page.getByTestId('photo-line-count-state-1')).toHaveText('Count required');
     await expect(page.getByTestId('photo-total')).toContainText('—');
     await expect(page.getByTestId('photo-review')).toBeDisabled();
     await expect(page.getByTestId('photo-count-error')).toContainText('Undecidable stack boundary');

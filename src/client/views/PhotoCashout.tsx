@@ -111,12 +111,12 @@ function badgeLabel(stack: DetectedStack, line: PhotoCashoutLine | undefined): s
     return line.source === 'verified' ? `Jump to ${stack.label}, ${color}, verified ${line.count} chips` : `Jump to ${stack.label}, ${color}, edited to ${line.count} chips`;
   }
   const suffix = stack.confidence === 'high' ? '' : ', needs review';
-  if (!line) return `${stack.label}, ${color}, photo estimate ${stack.rawCount} chips${suffix}, removed from this cash-out`;
+  if (!line) return `${stack.label}, ${color}, photo suggestion ${stack.rawCount} chips${suffix}, removed from this cash-out`;
   const prefix = `Jump to ${stack.label}, ${color}`;
-  if (lineCountInvalid(line)) return line.source === 'edited' ? `${prefix}, count needs fix (photo estimate ${stack.rawCount} chips)${suffix}` : `${prefix}, photo estimate ${stack.rawCount} chips, count needs fix${suffix}`;
-  if (line.source === 'verified') return `${prefix}, verified ${line.count} chips (photo estimate ${stack.rawCount})${suffix}`;
-  if (line.source === 'edited') return `${prefix}, edited to ${line.count} chips (photo estimate ${stack.rawCount})${suffix}`;
-  return `${prefix}, photo estimate ${stack.rawCount} chips, unconfirmed${suffix}`;
+  if (lineCountInvalid(line)) return line.source === 'edited' ? `${prefix}, count needs fix (photo suggestion ${stack.rawCount} chips)${suffix}` : `${prefix}, photo suggestion ${stack.rawCount} chips, enter the chip count${suffix}`;
+  if (line.source === 'verified') return `${prefix}, entered ${line.count} chips (photo suggestion ${stack.rawCount})${suffix}`;
+  if (line.source === 'edited') return `${prefix}, edited to ${line.count} chips (photo suggestion ${stack.rawCount})${suffix}`;
+  return `${prefix}, photo suggestion ${stack.rawCount} chips, enter the chip count${suffix}`;
 }
 
 function InspectMarkers({ stacks, photo, colors, selectedId, boxRefs }: { stacks: DetectedStack[]; photo: { width: number; height: number }; colors: string[]; selectedId: string | null; boxRefs?: RefObject<Record<string, SVGRectElement | null>> }) {
@@ -255,7 +255,9 @@ function PhotoInspector({ imageUrl, photo, stacks, lines, markers, zoomed, color
         if (line && !lineCountInvalid(line)) return `entered ${line.count} chips · ${selection.flags.includes('unseparated') ? 'check the photo for a missed second stack' : reason}`;
         return `${reason} · enter the chip count`;
       }
-      return `photo estimate ${selection.rawCount} chips${selection.confidence !== 'high' ? ' · needs review' : ''}`;
+      const line = lines.find(item => item.stackId === selection.id);
+      if (line && line.countConfirmed && !lineCountInvalid(line)) return `entered ${line.count} chips · photo suggestion ${selection.rawCount} chips`;
+      return `photo suggestion ${selection.rawCount} chips · enter the chip count${selection.confidence !== 'high' ? ' · needs review' : ''}`;
     })()}</p>}
     <div className="photo-inspect-scroll" tabIndex={0} ref={scrollRef}>
       <div className={`photo-inspect-frame${zoomed ? ' is-zoomed' : ''}`} style={frameStyle}>
@@ -291,7 +293,7 @@ function StackJumpBar({ stacks, active, linesByStackId, colors, selectedId, onSe
   </div>;
 }
 
-function LineRow({ line, index, currency, colorMode, rawCount, unsupportedReason, marker, selected, onSelect, onChangeDenomination, onCount, onConfirmCount, onRemove, onQuick, quick, onFocusRef }: {
+function LineRow({ line, index, currency, colorMode, rawCount, unsupportedReason, marker, selected, onSelect, onChangeDenomination, onCount, onRemove, onQuick, quick, onFocusRef }: {
   line: PhotoCashoutLine;
   index: number;
   currency: string;
@@ -303,7 +305,6 @@ function LineRow({ line, index, currency, colorMode, rawCount, unsupportedReason
   onSelect: () => void;
   onChangeDenomination: (value: string) => void;
   onCount: (count: string) => void;
-  onConfirmCount: () => void;
   onRemove: () => void;
   onQuick: (value: string) => void;
   quick: string[];
@@ -328,15 +329,16 @@ function LineRow({ line, index, currency, colorMode, rawCount, unsupportedReason
       ? countInvalid
         ? `${unsupportedReason} · inspect the photo and enter the chip count, or add separate stacks by hand`
         : `Unsupported photo count reconciled · ${line.source === 'verified' ? `verified ${line.count} chips` : `edited to ${line.count} chips`}`
-      : line.flags.length
-    ? `${flagLabels}${line.source === 'edited' && !countInvalid ? ` · edited to ${line.count} (photo estimate: ${rawCount})` : line.source === 'verified' ? ' · count verified' : ''}`
-    : line.source === 'manual'
-      ? 'Added by hand'
-      : line.source === 'verified'
-        ? `Count verified (photo estimate: ${rawCount} chips)`
-        : line.source === 'edited'
-          ? countInvalid ? `Check chip count (photo estimate: ${rawCount})` : `Edited to ${line.count} chips (photo estimate: ${rawCount})`
-          : 'Photo estimate · confirm the count';
+      : (() => {
+        const detail = line.source === 'manual'
+          ? 'Added by hand'
+          : line.source === 'verified'
+            ? `Count entered: ${line.count} chips (photo suggestion: ${rawCount})`
+            : line.source === 'edited'
+              ? countInvalid ? `Check chip count (photo suggestion: ${rawCount})` : `Edited to ${line.count} chips (photo suggestion: ${rawCount})`
+              : `Photo suggestion: ${rawCount} chips · check the photo and enter the count`;
+        return line.flags.length ? `${flagLabels} · ${detail}` : detail;
+      })();
   return <li className={`chip-line${lineNeedsAction(line) || lineValueInvalid(line) || countInvalid ? ' needs-verification' : ''}${selected ? ' is-selected' : ''}`} data-testid={`photo-line-${index + 1}`} onFocusCapture={onSelect}>
     <div className="chip-line-head">
       <span className="line-swatches" aria-hidden="true">
@@ -350,7 +352,7 @@ function LineRow({ line, index, currency, colorMode, rawCount, unsupportedReason
     <div className={line.needsVerification ? 'line-verification' : 'line-confirmation'} data-testid={`photo-line-verification-${index + 1}`}>
       <p className="line-flags">{status}</p>
       <div className="verify-actions">
-        <button type="button" className={`text-button verify-count${line.countConfirmed ? ' is-verified' : ''}`} aria-pressed={line.countConfirmed} data-testid={`photo-line-confirm-count-${index + 1}`} onClick={onConfirmCount} disabled={line.countConfirmed || countInvalid}>{line.countConfirmed ? 'Count verified' : countInvalid ? 'Check chip count' : `Confirm count ${line.count}`}</button>
+        <span className={`verification-state${line.countConfirmed && !countInvalid ? ' is-verified' : ''}`} data-testid={`photo-line-count-state-${index + 1}`}>{line.countConfirmed && !countInvalid ? 'Count entered' : 'Count required'}</span>
         <span className={`verification-state${line.denominationConfirmed ? ' is-verified' : ''}`} data-testid={`photo-line-value-state-${index + 1}`}>{line.denominationConfirmed ? 'Value verified' : 'Value not verified'}</span>
       </div>
     </div>
@@ -358,7 +360,7 @@ function LineRow({ line, index, currency, colorMode, rawCount, unsupportedReason
       <div className="count-field">
         <div className="count-stepper" role="group" aria-label={`${line.label} chip count`}>
           <button type="button" aria-label={`Remove one chip from ${line.label}`} disabled={countInvalid || line.count <= 1} onClick={() => onCount(String(line.count - 1))}>−</button>
-          <input ref={onFocusRef} id={`photo-line-input-${index + 1}`} data-testid={`photo-line-count-${index + 1}`} aria-label={`${line.label} chip count`} aria-invalid={countInvalid} aria-describedby={line.countError ? countErrorId : undefined} inputMode="numeric" autoComplete="off" value={line.countText} onChange={event => onCount(event.target.value)} />
+          <input ref={onFocusRef} id={`photo-line-input-${index + 1}`} data-testid={`photo-line-count-${index + 1}`} aria-label={`${line.label} chip count`} aria-invalid={countInvalid} aria-describedby={line.countError ? countErrorId : undefined} inputMode="numeric" pattern="[0-9]*" placeholder="Enter count" autoComplete="off" value={line.countText} onChange={event => onCount(event.target.value)} />
           <button type="button" aria-label={`Add one chip to ${line.label}`} disabled={countInvalid || line.count >= MAX_STACK_COUNT} onClick={() => onCount(String(line.count + 1))}>+</button>
         </div>
         {line.countError && <p className="line-value-error" id={countErrorId} role="status" data-testid={countErrorId}>{line.countError}</p>}
@@ -408,7 +410,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   const draft = useDraft<PhotoDraft>(key, initialDraft, { requireConflictReview: true });
   const overflow = hugeTotal(photo.lines);
   const linesSignature = photo.lines.map(line => [line.id, line.count, line.denomination, line.countConfirmed, line.denominationConfirmed, line.source, line.label].join(':')).join('|');
-  const draftSnapshot = { amount_minor: overflow ? '0' : cashoutTotalText(photo.lines), paid_now: photo.paidNow, method: photo.method ?? null, note: photo.note, occurred_at: photo.occurredAt, lines_sig: linesSignature, completeness: photo.completenessConfirmed };
+  const draftSnapshot = { amount_minor: overflow ? '0' : confirmableTotalText(photo.lines), paid_now: photo.paidNow, method: photo.method ?? null, note: photo.note, occurred_at: photo.occurredAt, lines_sig: linesSignature, completeness: photo.completenessConfirmed };
   const draftSignature = JSON.stringify(draftSnapshot);
   const placeholders = quickDenominations(currency, state!.session.big_blind_minor);
 
@@ -696,7 +698,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
           </div>
           <p className="hint">{photo.mode === 'stack' ? 'Each stack keeps its own chip value.' : 'Changing one stack sets the same value for every stack of its color. Hand-added and unclear-color stacks keep their own value.'}</p>
           <ul className="chip-lines" aria-label="Detected chip stacks">
-            {photo.lines.map((line, index) => <LineRow key={line.id} line={line} index={index} currency={currency} colorMode={photo.mode === 'color'} rawCount={photo.detections.find(stack => stack.id === line.stackId)?.rawCount ?? line.count} unsupportedReason={(() => { const stack = photo.detections.find(item => item.id === line.stackId); return stack && stackCountUnsupported(stack) ? countUnsupportedReason(stack) : null; })()} marker={markerColor(photo.detections.findIndex(stack => stack.id === line.stackId) >= 0 ? photo.detections.findIndex(stack => stack.id === line.stackId) : index)} selected={Boolean(line.stackId && selectedId === line.stackId)} onSelect={() => { if (line.stackId) setSelectedStackId(line.stackId); }} quick={placeholders} onChangeDenomination={value => setText(line, value)} onQuick={value => applyQuick(line, value)} onCount={count => dispatch({ type: 'count', id: line.id, count })} onConfirmCount={() => dispatch({ type: 'confirmCount', id: line.id })} onRemove={() => { pendingRowFocus.current = index; dispatch({ type: 'remove', id: line.id }); }} onFocusRef={element => { if (element) lineRefs.current[line.id] = element; else delete lineRefs.current[line.id]; }} />)}
+            {photo.lines.map((line, index) => <LineRow key={line.id} line={line} index={index} currency={currency} colorMode={photo.mode === 'color'} rawCount={photo.detections.find(stack => stack.id === line.stackId)?.rawCount ?? line.count} unsupportedReason={(() => { const stack = photo.detections.find(item => item.id === line.stackId); return stack && stackCountUnsupported(stack) ? countUnsupportedReason(stack) : null; })()} marker={markerColor(photo.detections.findIndex(stack => stack.id === line.stackId) >= 0 ? photo.detections.findIndex(stack => stack.id === line.stackId) : index)} selected={Boolean(line.stackId && selectedId === line.stackId)} onSelect={() => { if (line.stackId) setSelectedStackId(line.stackId); }} quick={placeholders} onChangeDenomination={value => setText(line, value)} onQuick={value => applyQuick(line, value)} onCount={count => dispatch({ type: 'count', id: line.id, count })} onRemove={() => { pendingRowFocus.current = index; dispatch({ type: 'remove', id: line.id }); }} onFocusRef={element => { if (element) lineRefs.current[line.id] = element; else delete lineRefs.current[line.id]; }} />)}
           </ul>
           <button type="button" className="wide" data-testid="photo-add-missed" ref={addMissedRef} onClick={() => dispatch({ type: 'add' })}>Add missed stack</button>
           <label className="photo-completeness"><input type="checkbox" data-testid="photo-completeness" checked={photo.completenessConfirmed} onChange={event => dispatch({ type: 'completeness', confirmed: event.target.checked })} /><span><strong>Every stack is accounted for</strong><span className="hint">Check the photo for hidden or missed stacks. Detection alone cannot prove the stacks are complete.</span></span></label>
