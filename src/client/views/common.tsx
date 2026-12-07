@@ -455,6 +455,7 @@ if (typeof document !== 'undefined') document.addEventListener('focusin', event 
 
 export function Sheet({ title, children, close, closeLabel = 'Cancel', className = '' }: { title: string; children: ReactNode; close: () => void; leadingClose?: boolean; closeLabel?: string; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
+  const viewportNudge = useRef(false);
   const client = useContext(ClientContext);
   const updateBanner = client?.updateBanner;
   const busy = client?.formBusy ?? false;
@@ -471,6 +472,7 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
     const previous = active && active !== document.body && active !== document.documentElement ? active : externalFocus;
     const panel = ref.current;
     let focused = false;
+    let hadInputFocus = false;
     const closedDetailsSummary = (element: HTMLElement) => {
       const closed = element.closest('details:not([open])');
       return !closed || (element.parentElement === closed && element.tagName === 'SUMMARY');
@@ -515,19 +517,38 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
       panel.focus();
     }
     document.addEventListener('keydown', keyboard);
+    const trackInput = (event: Event) => {
+      const target = event.target;
+      if (target instanceof HTMLElement && target.matches('input,select,textarea')) hadInputFocus = true;
+    };
+    panel?.addEventListener('focusin', trackInput);
     const oldOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
       observer.disconnect();
       document.removeEventListener('keydown', keyboard);
+      panel?.removeEventListener('focusin', trackInput);
       document.body.style.overflow = oldOverflow;
       const fallback = document.querySelector<HTMLElement>('.notice button') ?? document.querySelector<HTMLElement>('main');
       const candidates = [previous, fallback].filter((element): element is HTMLElement => Boolean(element && element !== document.body && element !== document.documentElement && element.isConnected));
+      const maxScroll = () => Math.max(0, Math.max(document.documentElement.scrollHeight, document.body.scrollHeight) - window.innerHeight);
+      const settleViewport = () => {
+        if (otherDialog()) return;
+        const shift = Math.max(1, Math.round(window.visualViewport?.offsetTop ?? 0));
+        window.scrollTo(0, savedScrollY + shift <= maxScroll() ? savedScrollY + shift : Math.max(0, savedScrollY - shift));
+        requestAnimationFrame(() => {
+          if (otherDialog()) return;
+          window.scrollTo(0, savedScrollY);
+          requestAnimationFrame(() => {
+            if (otherDialog()) return;
+            if ((window.visualViewport?.offsetTop ?? 0) > 0 || Math.abs(window.scrollY - savedScrollY) > 1) window.scrollTo(0, savedScrollY);
+          });
+        });
+      };
       const settleScroll = () => {
         if (otherDialog()) return;
-        const offset = window.visualViewport?.offsetTop ?? 0;
+        if ((window.visualViewport?.offsetTop ?? 0) > 0) { settleViewport(); return; }
         if (Math.abs(window.scrollY - savedScrollY) > 1) window.scrollTo(0, savedScrollY);
-        if (offset > 0) { window.scrollTo(0, savedScrollY + offset); window.scrollTo(0, savedScrollY); }
       };
       const restore = (force: boolean) => {
         if (otherDialog()) return;
@@ -541,7 +562,13 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
       };
       const focused = document.activeElement as HTMLElement | null;
       if (focused && self?.contains(focused)) focused.blur();
-      settleScroll();
+      if ((window.visualViewport?.offsetTop ?? 0) > 0 || Math.abs(window.scrollY - savedScrollY) > 1 || hadInputFocus || viewportNudge.current) settleViewport();
+      else settleScroll();
+      viewportNudge.current = false;
+      setTimeout(() => {
+        if (otherDialog()) return;
+        if ((window.visualViewport?.offsetTop ?? 0) > 0 || Math.abs(window.scrollY - savedScrollY) > 1) settleViewport();
+      }, 150);
       requestAnimationFrame(() => restore(true));
       setTimeout(() => restore(false), 80);
       setTimeout(() => restore(false), 240);
@@ -562,6 +589,7 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
         backdrop.style.setProperty('--sheet-viewport-height', `${height}px`);
         backdrop.style.top = `${viewport?.offsetTop ?? 0}px`;
         backdrop.style.bottom = 'auto';
+        if ((viewport?.offsetTop ?? 0) > 0) viewportNudge.current = true;
         const active = document.activeElement;
         if (!(active instanceof HTMLElement) || !panel.contains(active) || !active.matches('input,select,textarea')) return;
         const body = active.closest<HTMLElement>('.form-body,.money-fields,.sheet-fields,.sheet-status');
