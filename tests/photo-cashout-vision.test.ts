@@ -1384,3 +1384,91 @@ describe('photo cash-out narrow stripes and cylinder shading', () => {
     }
   });
 });
+
+describe('photo cash-out mid-stack covers', () => {
+  type Img = { rgba: Uint8ClampedArray; width: number; height: number };
+  const RED: [number, number, number] = [196, 46, 58];
+  const FELT: [number, number, number] = [24, 32, 28];
+  function scene(width: number, height: number): Img {
+    const image = { rgba: new Uint8ClampedArray(width * height * 4), width, height };
+    for (let index = 0; index < width * height; index++) {
+      image.rgba[index * 4] = FELT[0]; image.rgba[index * 4 + 1] = FELT[1]; image.rgba[index * 4 + 2] = FELT[2]; image.rgba[index * 4 + 3] = 255;
+    }
+    return image;
+  }
+  function put(image: Img, x: number, y: number, color: readonly [number, number, number], scale = 1) {
+    if (x < 0 || y < 0 || x >= image.width || y >= image.height) return;
+    const offset = (y * image.width + x) * 4;
+    image.rgba[offset] = color[0] * scale; image.rgba[offset + 1] = color[1] * scale; image.rgba[offset + 2] = color[2] * scale; image.rgba[offset + 3] = 255;
+  }
+  function paintStack(image: Img, chips: number, left: number, top: number, pitch: number, width: number) {
+    const right = left + width - 1;
+    for (let chip = 0; chip < chips; chip++) {
+      const y0 = top + chip * pitch;
+      for (let y = y0; y < Math.min(image.height, y0 + pitch - 2); y++) for (let x = left; x <= right && x < image.width; x++) put(image, x, y, RED, x < left + 3 || x > right - 3 ? 0.7 : 1);
+      const dotY = y0 + Math.round(pitch / 2);
+      for (let x = left + 8; x <= right - 8; x += 14) for (let dy = -2; dy <= 2; dy++) for (let dx = 0; dx <= 2; dx++) put(image, x + dx, dotY + dy, [246, 244, 236]);
+      for (let x = left; x <= right && x < image.width; x++) put(image, x, y0 + pitch - 2, RED, 0.35);
+    }
+  }
+  function frame(canvasWidth: number, pitch: number, width: number, hiddenChips: number, coverWidth: number | 'full', color: readonly [number, number, number], height = 40 + 20 * pitch + 60) {
+    const image = scene(canvasWidth, height);
+    const left = Math.round((canvasWidth - width) / 2);
+    paintStack(image, 20, left, 40, pitch, width);
+    const coverTop = 40 + 6 * pitch, coverHeight = hiddenChips * pitch;
+    const coverLeft = coverWidth === 'full' ? 0 : left + Math.max(0, Math.round((width - coverWidth) / 2));
+    const coverRight = coverWidth === 'full' ? canvasWidth - 1 : coverLeft + coverWidth - 1;
+    for (let y = coverTop; y < coverTop + coverHeight && y < height; y++) for (let x = coverLeft; x <= coverRight; x++) put(image, x, y, color);
+    return image;
+  }
+  function expectUnresolved(image: Img, label: string) {
+    const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+    for (const stack of stacks) {
+      expect(stack.flags, label).toContain('occluded');
+      expect(stack.confidence, label).toBe('low');
+    }
+    for (const line of linesFromDetections(stacks, 'USD')) {
+      expect(line.count, label).toBe(0);
+      expect(line.countText, label).toBe('');
+      expect(line.countError, label).not.toBeNull();
+    }
+    return stacks;
+  }
+  it('flags the reproduced 520x260 full-width cover instead of prefilling six chips', () => {
+    const image = frame(520, 8, 240, 8, 'full', [82, 84, 88]);
+    expect(image.height).toBe(260);
+    expect(expectUnresolved(image, 'adv-a2 F3').length).toBeGreaterThan(0);
+  });
+  it('flags the probe7 380x300 full-width covers instead of prefilling six chips', () => {
+    for (const color of [[82, 84, 88], [214, 164, 132], [120, 90, 70]] as [number, number, number][]) {
+      expect(expectUnresolved(frame(380, 10, 120, 8, 'full', color), `probe7 ${color.join(',')}`).length).toBeGreaterThan(0);
+    }
+  });
+  it('flags a cover whose lower visible run touches the frame bottom', () => {
+    const image = frame(520, 10, 240, 8, 'full', [82, 84, 88], 40 + 20 * 10 - 1);
+    expect(image.height).toBe(239);
+    expect(expectUnresolved(image, 'bottom touch').length).toBeGreaterThan(0);
+  });
+  it('keeps a clear control stack clean and exact', () => {
+    const image = scene(520, 260);
+    paintStack(image, 20, 140, 40, 8, 240);
+    const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+    expect(stacks).toHaveLength(1);
+    expect(stacks[0]!.rawCount).toBe(20);
+    expect(stacks[0]!.confidence).toBe('medium');
+    expect(stacks[0]!.flags).toEqual([]);
+  });
+  it('never prefills a clean count through a mid-stack cover', () => {
+    const colors: [string, [number, number, number]][] = [
+      ['gray', [82, 84, 88]], ['hand', [214, 164, 132]], ['brown', [120, 90, 70]], ['felt', [26, 34, 30]], ['blue', [40, 90, 200]],
+    ];
+    for (const [name, color] of colors) {
+      for (const coverWidth of [96, 240, 300, 'full' as const]) {
+        expectUnresolved(frame(520, 8, 240, 8, coverWidth, color), `${name} width=${coverWidth}`);
+      }
+    }
+    for (const hidden of [4, 6, 10, 12]) expectUnresolved(frame(520, 8, 240, hidden, 'full', [82, 84, 88]), `hidden=${hidden}`);
+    for (const pitch of [6, 10, 12]) expectUnresolved(frame(520, pitch, 240, 8, 'full', [82, 84, 88]), `pitch=${pitch}`);
+    for (const width of [120, 240]) expectUnresolved(frame(width < 200 ? 380 : 520, 8, width, 8, 'full', [82, 84, 88]), `width=${width}`);
+  });
+});

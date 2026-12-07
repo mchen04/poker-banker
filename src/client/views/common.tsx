@@ -446,6 +446,12 @@ export function DraftSaveStatus() {
     <ErrorText text={recoveryError} />{failed && <div className="warning" role="status" aria-live="polite"><p>Not saved on this device. Keep this page open until your draft is saved or explicitly discarded.</p><button type="button" disabled={busy} onClick={() => { setBusy(true); void flushDraftWrites().then(() => window.dispatchEvent(new Event('pb-storage-saved'))).catch(storageFailure).finally(() => setBusy(false)); }}>{busy ? 'Saving draft…' : 'Retry saving draft'}</button></div>}</>;
 }
 export function ErrorText({ text, id }: { text: string; id?: string }) { return text ? <p id={id} role="alert" aria-live="polite" className="error" tabIndex={-1}>{text}</p> : null; }
+let externalFocus: HTMLElement | null = null;
+if (typeof document !== 'undefined') document.addEventListener('focusin', event => {
+  const target = event.target as HTMLElement | null;
+  if (target && !target.closest('[role="dialog"]')) externalFocus = target;
+}, true);
+
 export function Sheet({ title, children, close, closeLabel = 'Cancel', className = '' }: { title: string; children: ReactNode; close: () => void; leadingClose?: boolean; closeLabel?: string; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const client = useContext(ClientContext);
@@ -456,10 +462,22 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
   const closeRef = useRef(close);
   closeRef.current = close;
   useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
+    const active = document.activeElement as HTMLElement | null;
+    const previous = active && active !== document.body && active !== document.documentElement ? active : externalFocus;
     const panel = ref.current;
     let focused = false;
-    const available = (element: HTMLElement) => element.getClientRects().length > 0 && !element.matches(':disabled') && getComputedStyle(element).visibility !== 'hidden';
+    const closedDetailsSummary = (element: HTMLElement) => {
+      const closed = element.closest('details:not([open])');
+      return !closed || (element.parentElement === closed && element.tagName === 'SUMMARY');
+    };
+    const available = (element: HTMLElement) => element.getClientRects().length > 0
+      && !element.matches(':disabled')
+      && element.getAttribute('aria-disabled') !== 'true'
+      && !element.closest('[inert]')
+      && !element.closest('[hidden]')
+      && getComputedStyle(element).visibility !== 'hidden'
+      && getComputedStyle(element).display !== 'none'
+      && closedDetailsSummary(element);
     function focusEditor() {
       if (focused || !panel) return;
       const editors = [...panel.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('input:not([type="checkbox"]),select,textarea')].filter(editor => available(editor) && editor.dataset.autofocus !== 'false');
@@ -476,18 +494,43 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
       if (event.key === 'Escape') { event.preventDefault(); if (!busyRef.current) closeRef.current(); }
       if (event.key !== 'Tab' || !panel) return;
       event.preventDefault();
-      const fields = [...panel.querySelectorAll<HTMLElement>('button,input,select,textarea,a[href],summary,[tabindex]')].filter(element => element.tabIndex >= 0 && available(element) && !element.matches('[aria-disabled="true"]') && !element.closest('[inert]'));
+      const fields = [...panel.querySelectorAll<HTMLElement>('button,input,select,textarea,a[href],summary,[tabindex]')].filter(element => element.tabIndex >= 0 && available(element));
       if (!fields.length) { panel.focus(); return; }
-      const index = fields.indexOf(document.activeElement as HTMLElement);
-      const next = event.shiftKey
-        ? index <= 0 ? fields[fields.length - 1]! : fields[index - 1]!
-        : index < 0 || index === fields.length - 1 ? fields[0]! : fields[index + 1]!;
-      next.focus();
+      const active = document.activeElement as HTMLElement | null;
+      const index = active ? fields.indexOf(active) : -1;
+      let cursor = event.shiftKey
+        ? index <= 0 ? fields.length - 1 : index - 1
+        : index < 0 || index === fields.length - 1 ? 0 : index + 1;
+      for (let attempt = 0; attempt < fields.length; attempt++) {
+        const candidate = fields[cursor]!;
+        candidate.focus();
+        if (document.activeElement === candidate) return;
+        cursor = event.shiftKey ? (cursor - 1 + fields.length) % fields.length : (cursor + 1) % fields.length;
+      }
+      panel.focus();
     }
     document.addEventListener('keydown', keyboard);
     const oldOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-    return () => { observer.disconnect(); document.removeEventListener('keydown', keyboard); document.body.style.overflow = oldOverflow; const fallback = document.querySelector<HTMLElement>('.notice button') ?? document.querySelector<HTMLElement>('main'); const restore = () => { if (previous?.isConnected) previous.focus(); else if (fallback) { if (fallback.tagName === 'MAIN') fallback.tabIndex = -1; fallback.focus(); } }; if (previous?.closest('[inert]') || fallback?.closest('[inert]')) requestAnimationFrame(restore); else restore(); };
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('keydown', keyboard);
+      document.body.style.overflow = oldOverflow;
+      const fallback = document.querySelector<HTMLElement>('.notice button') ?? document.querySelector<HTMLElement>('main');
+      const candidates = [previous, fallback].filter((element): element is HTMLElement => Boolean(element && element !== document.body && element !== document.documentElement && element.isConnected));
+      const restore = (force: boolean) => {
+        if (document.querySelector('[role="dialog"]')) return;
+        const active = document.activeElement;
+        if (!force && active && active !== document.body && active !== document.documentElement) return;
+        const target = candidates.find(element => element.isConnected && !element.closest('[inert]') && available(element)) ?? candidates.find(element => element.isConnected && !element.closest('[inert]'));
+        if (!target) return;
+        if (target.tagName === 'MAIN') target.tabIndex = -1;
+        target.focus();
+      };
+      requestAnimationFrame(() => restore(true));
+      setTimeout(() => restore(false), 80);
+      setTimeout(() => restore(false), 240);
+    };
   }, []);
   useLayoutEffect(() => {
     const panel = ref.current;

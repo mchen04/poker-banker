@@ -346,6 +346,31 @@ describe('photo cash-out impossible detection counts', () => {
     expect(attempted.error).not.toContain('undecidable');
   });
 
+  it('starts a partly hidden line non-payable until the banker reconciles it', () => {
+    const hidden = (): DetectedStack => ({ ...stack('a', 'red', { x: 0, y: 0, width: 120, height: 160 }, 6), confidence: 'low', flags: ['occluded'] });
+    const [line] = linesFromDetections([hidden()], currency);
+    expect(line!.count).toBe(0);
+    expect(line!.countText).toBe('');
+    expect(line!.countError).toContain('Partly hidden');
+    expect(lineTotal(line!)).toBe(0n);
+    let state = photoCashoutReducer(initialPhotoCashout(bindPhotoCashout(table(), 'p1', 'op-1'), currency), { type: 'detections', currency, photo: { width: 300, height: 200 }, detections: [hidden()] });
+    const attempted = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-1' });
+    expect(attempted.lines[0]!.countConfirmed).toBe(false);
+    expect(attempted.error).toBeTruthy();
+    state = photoCashoutReducer(attempted, { type: 'count', id: 'detected-1', count: '6' });
+    expect(state.lines[0]!.count).toBe(6);
+    expect(state.lines[0]!.countError).toBeNull();
+    state = photoCashoutReducer(state, { type: 'denomination', id: 'detected-1', denomination: '5' });
+    state = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-1' });
+    expect(state.lines[0]!.countConfirmed).toBe(true);
+    state = complete(state);
+    const reviewed = photoCashoutReducer(state, { type: 'review' });
+    expect(reviewed.phase).toBe('confirm');
+    const plan = planCashout(reviewed, table());
+    expect(plan.ok).toBe(true);
+    if (plan.ok) expect(plan.entry.amount_minor).toBe(String(6n * BigInt(state.lines[0]!.denomination)));
+  });
+
   it('starts an undecidable boundary line non-payable until the banker reconciles it', () => {
     const ambiguous = (): DetectedStack => ({ ...stack('a', 'red', { x: 0, y: 0, width: 60, height: 80 }, 12), confidence: 'low', flags: ['unseparated'] });
     const [line] = linesFromDetections([ambiguous()], currency);

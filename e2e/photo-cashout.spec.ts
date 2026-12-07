@@ -1782,4 +1782,97 @@ test.describe('Photo cash out', () => {
     }
   });
 
+  test('keeps manual cash-out Tab and Shift+Tab inside the sheet across the details block', async ({ page }) => {
+    const { player } = await startTable(page, 'Manual keyboard trap');
+    await openMoney(page, player.id, 'Cash out');
+    const dialog = page.getByRole('dialog');
+    await expect(page.getByTestId('money-amount')).toBeVisible();
+    const summary = dialog.getByText('Record an earlier time or note', { exact: true });
+    const active = () => page.evaluate(() => {
+      const element = document.activeElement as HTMLElement | null;
+      return {
+        tag: element?.tagName ?? '',
+        text: (element?.textContent ?? '').trim(),
+        type: (element as HTMLInputElement | null)?.type ?? '',
+        inDialog: Boolean(element?.closest('[role="dialog"]')),
+      };
+    });
+    await summary.focus();
+    for (let step = 0; step < 8; step++) {
+      await page.keyboard.press('Tab');
+      const state = await active();
+      expect(state.tag, `collapsed forward ${step}`).not.toBe('BODY');
+      expect(state.inDialog, `collapsed forward ${step}`).toBe(true);
+      if (state.text === 'Save entry') break;
+    }
+    await expect(dialog.getByRole('button', { name: 'Save entry', exact: true })).toBeFocused();
+    await page.keyboard.press('Tab');
+    expect((await active()).inDialog).toBe(true);
+    expect((await active()).tag).not.toBe('BODY');
+    await page.keyboard.press('Shift+Tab');
+    await expect(dialog.getByRole('button', { name: 'Save entry', exact: true })).toBeFocused();
+    await summary.click();
+    expect(await dialog.locator('details').evaluate(element => (element as HTMLDetailsElement).open)).toBe(true);
+    await summary.focus();
+    const reached: string[] = [];
+    for (let step = 0; step < 6; step++) {
+      await page.keyboard.press('Tab');
+      const state = await active();
+      expect(state.tag, `expanded forward ${step}`).not.toBe('BODY');
+      expect(state.inDialog, `expanded forward ${step}`).toBe(true);
+      reached.push(state.type || state.text || state.tag);
+    }
+    expect(reached).toContain('datetime-local');
+    expect(reached).toContain('text');
+    await page.keyboard.press('Shift+Tab');
+    const back = await active();
+    expect(back.inDialog).toBe(true);
+    expect(back.tag).not.toBe('BODY');
+    await page.getByTestId('money-amount').fill('12.50');
+    await dialog.getByRole('button', { name: 'Save entry', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByTestId('saved-confirmation')).toContainText('$12.50');
+  });
+
+  test('restores focus after Escape and keeps the photo sheet keyboard contained', async ({ page }) => {
+    const { player } = await startTable(page, 'Sheet focus restore');
+    const opener = page.getByTestId(`player-${player.id}`);
+    await opener.click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect.poll(async () => page.evaluate(() => document.activeElement !== document.body && Boolean(document.activeElement?.closest('.app-background')))).toBe(true);
+    await openMoney(page, player.id, 'Cash out');
+    await expect(page.getByTestId('money-amount')).toBeVisible();
+    await page.getByTestId('photo-cashout-open').click();
+    await expect(page.getByTestId('photo-input-upload')).toBeVisible();
+    for (let step = 0; step < 10; step++) {
+      await page.keyboard.press(step % 2 ? 'Shift+Tab' : 'Tab');
+      expect(await page.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]'))), `photo step ${step}`).toBe(true);
+      expect(await page.evaluate(() => document.activeElement !== document.body), `body step ${step}`).toBe(true);
+    }
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect.poll(async () => page.evaluate(() => document.activeElement !== document.body && document.activeElement !== document.documentElement)).toBe(true);
+    const restored = await page.evaluate(() => {
+      const element = document.activeElement as HTMLElement | null;
+      return { tag: element?.tagName ?? '', inBackground: Boolean(element?.closest('.app-background')) };
+    });
+    expect(restored.tag).not.toBe('BODY');
+    expect(restored.tag).not.toBe('HTML');
+    expect(restored.inBackground).toBe(true);
+    await openMoney(page, player.id, 'Cash out');
+    await expect(page.getByTestId('money-amount')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect.poll(async () => page.evaluate(() => document.activeElement !== document.body && document.activeElement !== document.documentElement)).toBe(true);
+    const manual = await page.evaluate(() => {
+      const element = document.activeElement as HTMLElement | null;
+      return { tag: element?.tagName ?? '', inBackground: Boolean(element?.closest('.app-background')) };
+    });
+    expect(manual.tag).not.toBe('BODY');
+    expect(manual.tag).not.toBe('HTML');
+    expect(manual.inBackground).toBe(true);
+  });
+
 });

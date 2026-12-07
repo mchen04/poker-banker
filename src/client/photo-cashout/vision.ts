@@ -955,6 +955,32 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (top < 0 || bestLength < 10) continue;
     while (top > 0 && smoothed[top - 1]! >= 0.12) top--;
     while (bottom < workHeight - 1 && smoothed[bottom + 1]! >= 0.12) bottom++;
+    let interrupted = false;
+    {
+      let segmentStart = -1, gapRun = 0;
+      for (let y = 0; y <= workHeight; y++) {
+        const on = y < workHeight && smoothed[y]! >= 0.12;
+        if (on) { if (segmentStart < 0) segmentStart = y; gapRun = 0; continue; }
+        if (segmentStart < 0) continue;
+        gapRun++;
+        if (y < workHeight && gapRun <= holesAllowed) continue;
+        const segmentEnd = y - gapRun;
+        if ((segmentEnd < top || segmentStart > bottom) && segmentEnd - segmentStart + 1 >= Math.max(5, holesAllowed + 1)) interrupted = true;
+        segmentStart = -1;
+        gapRun = 0;
+      }
+    }
+    if (!interrupted) {
+      let coreTop = top, coreBottom = bottom;
+      while (coreTop <= coreBottom && smoothed[coreTop]! < 0.7) coreTop++;
+      while (coreBottom >= coreTop && smoothed[coreBottom]! < 0.7) coreBottom--;
+      let dipRun = 0, dipMax = 0;
+      for (let y = coreTop; y <= coreBottom; y++) {
+        if (smoothed[y]! < 0.55) { dipRun++; dipMax = Math.max(dipMax, dipRun); }
+        else dipRun = 0;
+      }
+      if (dipMax >= Math.max(6, Math.round((coreBottom - coreTop + 1) * 0.15))) interrupted = true;
+    }
     const stackHeight = bottom - top + 1;
     if (stackHeight < 10 || stackWidth > workWidth * 0.7) continue;
     if (stackHeight > workHeight * 0.92) continue;
@@ -1081,7 +1107,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     const boundaryPhase = CHROMA.includes(run.family) && lastLayerPeak !== undefined ? ((bottom - lastLayerPeak) / pitch) % 1 : null;
     const adjacency = adjacentOffset(pixels, mask, workWidth, workHeight, run.x0, run.x1, run.family, top, bottom, weak ? Math.max(6, stackWidth * 0.09) : pitch, signature.rgb, claimed);
     const occluder = occluderBelow(pixels, workWidth, workHeight, run.x0, run.x1, innerLeft, innerRight, bottom, clues.bgLum, signature.rgb);
-    const occludedBoundary = Boolean((gapBelow && !gapBelow.bright) || (gapAbove && !gapAbove.bright) || returnsBelow || adjacency || occluder || run.occluded || (boundaryPhase !== null && boundaryPhase < 0.3 && bottom - top > pitch * 2 && bottom < workHeight - 2));
+    const occludedBoundary = Boolean(interrupted || (gapBelow && !gapBelow.bright) || (gapAbove && !gapAbove.bright) || returnsBelow || adjacency || occluder || run.occluded || (boundaryPhase !== null && boundaryPhase < 0.3 && bottom - top > pitch * 2 && bottom < workHeight - 2));
     const fromPitch = Math.max(1, Math.round(stackHeight / pitch));
     const detectedPeaks = peakRows.length;
     const droppedPeaks = rawPeaks.filter(y => !peakRows.includes(y));
@@ -1108,10 +1134,11 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (gapBelow) flags.push(gapBelow.bright ? 'reflection' : 'occluded');
     if (gapAbove) flags.push(gapAbove.bright ? 'reflection' : 'occluded');
     if (returnsBelow) flags.push('occluded');
-    if (boundaryPhase !== null && boundaryPhase < 0.3 && bottom - top > pitch * 2 && bottom < workHeight - 2) flags.push('occluded');
+    if (boundaryPhase !== null && boundaryPhase < 0.2 && pitch >= 5 && bottom - top > pitch * 2 && bottom < workHeight - 2) flags.push('occluded');
     if (adjacency) flags.push('occluded');
     if (occluder) flags.push('occluded');
     if (run.occluded) flags.push('occluded');
+    if (interrupted) flags.push('occluded');
     if ((run.ambiguous || joinedSeam) && !flags.includes('unseparated')) flags.push('unseparated');
 
     const centroids: number[] = [];

@@ -239,16 +239,18 @@ export function linesFromDetections(detections: readonly DetectedStack[], curren
   return detections.map((stack, index) => {
     const invalidCount = !Number.isFinite(stack.rawCount) || !Number.isInteger(stack.rawCount) || stack.rawCount < 1 || stack.rawCount > MAX_STACK_COUNT;
     const ambiguous = stack.flags.includes('unseparated');
+    const occluded = stack.flags.includes('occluded');
+    const unresolved = ambiguous || occluded;
     const uncertain = true;
-    const count = ambiguous ? 0 : Math.max(1, normalizeCount(stack.rawCount));
+    const count = unresolved ? 0 : Math.max(1, normalizeCount(stack.rawCount));
     return {
       id: `detected-${index + 1}`,
       stackId: stack.id,
       label: stack.label || `Stack ${index + 1}`,
       colorFamily: stack.colorFamily,
       count,
-      countText: ambiguous || invalidCount ? '' : String(count),
-      countError: ambiguous ? 'Undecidable stack boundary. Inspect the photo and enter the chip count, or add separate stacks by hand.' : invalidCount ? `Photo count is not a whole number from 1 to ${MAX_STACK_COUNT}. Enter the count.` : null,
+      countText: unresolved || invalidCount ? '' : String(count),
+      countError: ambiguous ? 'Undecidable stack boundary. Inspect the photo and enter the chip count, or add separate stacks by hand.' : occluded ? 'Partly hidden stack. Inspect the photo and enter the chip count, or add separate stacks by hand.' : invalidCount ? `Photo count is not a whole number from 1 to ${MAX_STACK_COUNT}. Enter the count.` : null,
       denomination: '0',
       denominationText: '',
       denominationError: parseDenominationInput('', currency).error,
