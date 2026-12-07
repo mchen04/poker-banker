@@ -281,6 +281,14 @@ async function startTable(page: Page, name: string) {
   return { session, player, other };
 }
 
+async function seatOverflowingTable(page: Page) {
+  for (let index = 1; index <= 12; index++) {
+    const overflowing = await page.evaluate(() => document.documentElement.scrollHeight > window.innerHeight + 240);
+    if (overflowing) return;
+    await addPlayer(page, `Seated Player ${index}`);
+  }
+}
+
 test.describe('Photo cash out', () => {
   test('opens from the cash out sheet, annotates stacks and cancelling writes nothing', async ({ page }) => {
     const { player, other } = await startTable(page, 'Photo cancel');
@@ -2013,8 +2021,8 @@ test.describe('Photo cash out', () => {
   });
 
   test('opens the Activity correction on the first tap right after a photo cash-out', async ({ page }) => {
-    const { player } = await startTable(page, 'Photo first tap correction');
-    await addPlayer(page, 'Third Player');
+    const { player, other } = await startTable(page, 'Photo first tap correction');
+    await seatOverflowingTable(page);
     await openMoney(page, player.id, 'Cash out');
     await page.getByTestId('photo-cashout-open').click();
     await attachStackPhoto(page);
@@ -2025,7 +2033,7 @@ test.describe('Photo cash out', () => {
     await expect(page.getByTestId('saved-confirmation')).toContainText('$60.00');
     const row = page.locator('[data-testid^="entry-"]').first();
     const entryId = (await row.getAttribute('data-testid'))!.replace('entry-', '');
-    await row.evaluate(element => element.scrollIntoView({ block: 'center' }));
+    await row.evaluate(element => element.scrollIntoView({ block: 'start' }));
     const scrolled = await page.evaluate(() => window.scrollY);
     expect(scrolled).toBeGreaterThan(0);
     await page.evaluate(() => new Promise<void>(resolve => {
@@ -2040,15 +2048,21 @@ test.describe('Photo cash out', () => {
     await page.getByRole('button', { name: 'Save correction', exact: true }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     const state = await current(page);
-    expect(state.entries.some(entry => entry.voids_entry_id === entryId)).toBe(true);
+    const voided = state.entries.filter(entry => entry.voids_entry_id === entryId);
+    expect(voided).toHaveLength(1);
+    expect(voided[0]!.amount_minor).toBe('6000');
     expect(state.entries.filter(entry => entry.kind === 'cash_out' && entry.voids_entry_id === null && entry.amount_minor === '6100')).toHaveLength(1);
     expect(state.entries.filter(entry => entry.kind === 'cash_out' && entry.voids_entry_id === null && entry.amount_minor === '6000')).toHaveLength(1);
     expect(state.entries.filter(entry => entry.player_id !== player.id)).toHaveLength(0);
+    expect(state.players.find(entry => entry.id === player.id)!.cashed_out_minor).toBe('6100');
+    const untouched = state.players.find(entry => entry.id === other.id)!;
+    expect(untouched.cashed_out_minor).toBe('0');
+    expect(untouched.balance_minor).toBe('0');
   });
 
   test('opens the Activity correction on the first tap after a rapid photo sheet reopen', async ({ page }) => {
     const { player, other } = await startTable(page, 'Photo rapid correction');
-    await addPlayer(page, 'Third Player');
+    await seatOverflowingTable(page);
     await openMoney(page, player.id, 'Cash out');
     await page.getByTestId('photo-cashout-open').click();
     await attachStackPhoto(page);
@@ -2057,12 +2071,12 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-confirm').click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByTestId('saved-confirmation')).toContainText('$60.00');
+    const row = page.locator('[data-testid^="entry-"]').first();
     await openMoney(page, other.id, 'Buy-in');
     await expect(page.getByTestId('money-amount')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    const row = page.locator('[data-testid^="entry-"]').first();
-    await row.evaluate(element => element.scrollIntoView({ block: 'center' }));
+    await row.evaluate(element => element.scrollIntoView({ block: 'start' }));
     const scrolled = await page.evaluate(() => window.scrollY);
     expect(scrolled).toBeGreaterThan(0);
     await page.evaluate(() => new Promise<void>(resolve => {
@@ -2074,6 +2088,8 @@ test.describe('Photo cash out', () => {
     await row.getByRole('button').click();
     await expect(page.getByRole('dialog')).toBeVisible();
     await expect(page.getByRole('dialog').locator('input.amount-input')).toHaveValue('60.00');
+    const state = await current(page);
+    expect(state.entries.filter(entry => entry.player_id === other.id && entry.kind === 'cash_out')).toHaveLength(0);
   });
 
   test('returns to the table without a scroll jump after saving and correcting a cash-out', async ({ page }) => {
