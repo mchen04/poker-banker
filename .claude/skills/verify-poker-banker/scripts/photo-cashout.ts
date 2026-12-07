@@ -208,14 +208,20 @@ export default async function (context: RecipeContext) {
   await step('photo-inspect-and-badge-clearance');
 
   await page.getByTestId('photo-input-upload').setInputFiles(clearPhoto);
-  await expect(page.getByTestId('photo-line-count-1')).toHaveValue('4');
+  await expect(page.getByTestId('photo-line-count-1')).toHaveValue('');
+  await expect(page.getByTestId('photo-line-count-2')).toHaveValue('');
+  await expect(page.getByTestId('photo-line-count-3')).toHaveValue('');
+  await expect(page.getByTestId('photo-line-verification-1')).toContainText(/photo suggestion: 4 chips/i);
+  await expect(page.getByTestId('photo-line-verification-2')).toContainText(/photo suggestion: 15 chips/i);
+  await expect(page.getByTestId('photo-line-verification-3')).toContainText(/photo suggestion: 20 chips/i);
+  await expect(page.locator('[data-testid^="photo-line-confirm-count-"]')).toHaveCount(0);
   await expect(page.getByTestId('photo-line-denomination-1')).toHaveValue('');
   await expect(page.getByTestId('photo-completeness')).not.toBeChecked();
   await expect(page.getByTestId('photo-review')).toBeDisabled();
   await step('photo-replacement-resets-review');
-  await expect(page.getByTestId('stack-badge-1')).toHaveAttribute('aria-label', /^Jump to Stack 1, .+, photo estimate \d+ chips, unconfirmed/);
+  await expect(page.getByTestId('stack-badge-1')).toHaveAttribute('aria-label', /^Jump to Stack 1, .+, photo suggestion \d+ chips, enter the chip count/);
   await page.getByTestId('photo-line-remove-3').click();
-  await expect(page.getByTestId('stack-badge-3')).toHaveAttribute('aria-label', /^Stack 3, .+, photo estimate \d+ chips(, needs review)?, removed from this cash-out$/);
+  await expect(page.getByTestId('stack-badge-3')).toHaveAttribute('aria-label', /^Stack 3, .+, photo suggestion \d+ chips(, needs review)?, removed from this cash-out$/);
   await expect(page.getByTestId('stack-badge-3')).toHaveAttribute('aria-disabled', 'true');
   await expect(page.getByTestId('stack-badge-3')).toHaveAttribute('tabindex', '-1');
   await page.getByTestId('photo-input-upload').setInputFiles(clearPhoto);
@@ -236,6 +242,8 @@ export default async function (context: RecipeContext) {
   await page.getByTestId('photo-line-count-1').fill('5');
   await page.getByTestId('photo-add-missed').click();
   await expect(page.getByTestId('photo-line-4')).not.toContainText('by color');
+  await expect(page.getByTestId('photo-line-count-4')).toHaveValue('');
+  await page.getByTestId('photo-line-count-4').fill('1');
   await page.getByTestId('photo-line-denomination-4').fill('1');
   await expect(page.getByTestId('photo-line-denomination-1')).toHaveValue('');
   await page.getByTestId('photo-line-denomination-1').fill('2');
@@ -266,10 +274,11 @@ export default async function (context: RecipeContext) {
   }
 
   await page.getByTestId('photo-input-upload').setInputFiles(clearPhoto);
-  await expect(page.getByTestId('photo-line-count-1')).toHaveValue('4');
-  await expect(page.getByTestId('photo-line-count-2')).toHaveValue('15');
-  await expect(page.getByTestId('photo-line-count-3')).toHaveValue('20');
+  await expect(page.getByTestId('photo-line-count-1')).toHaveValue('');
+  await expect(page.getByTestId('photo-line-count-2')).toHaveValue('');
+  await expect(page.getByTestId('photo-line-count-3')).toHaveValue('');
   await expect(page.getByTestId('photo-line-denomination-1')).toHaveValue('');
+  await page.getByTestId('photo-line-count-1').fill('4');
   await page.getByTestId('photo-line-denomination-1').fill('92233720368547758.07');
   await expect(page.getByTestId('photo-total')).toContainText('Total too large');
   await expect(page.getByTestId('photo-total')).toContainText('—');
@@ -277,11 +286,15 @@ export default async function (context: RecipeContext) {
   await expect(page.getByTestId('photo-review')).toBeDisabled();
   await step('photo-overflow-total');
   await page.getByTestId('photo-line-denomination-1').fill('5');
+  await page.getByTestId('photo-line-count-2').fill('15');
   await page.getByTestId('photo-line-denomination-2').fill('5');
   await expect(page.getByTestId('photo-total')).toContainText('Subtotal (2 of 3 stacks)');
   await expect(page.getByTestId('photo-total')).toContainText('$95.00');
   await expect(page.getByTestId('photo-line-total-3')).toHaveText('—');
   await page.getByTestId('photo-line-denomination-3').fill('5');
+  await expect(page.getByTestId('photo-line-total-3')).toHaveText('—');
+  await expect(page.getByTestId('photo-total')).toContainText('Subtotal (2 of 3 stacks)');
+  await page.getByTestId('photo-line-count-3').fill('20');
   await expect(page.getByTestId('photo-total')).toContainText('Unconfirmed total');
   await expect(page.getByTestId('photo-total')).toContainText('$195.00');
   await page.getByTestId('photo-line-count-1').fill('1.5');
@@ -301,13 +314,11 @@ export default async function (context: RecipeContext) {
   await expect(page.getByTestId('photo-line-count-error-1')).toHaveCount(0);
   await expect(page.getByTestId('photo-total')).toContainText('$195.00');
   await page.getByTestId('photo-line-count-1').fill('6');
-  await expect(page.getByTestId('stack-badge-1')).toHaveAttribute('aria-label', /edited to 6 chips \(photo estimate \d+\)/);
+  await expect(page.getByTestId('stack-badge-1')).toHaveAttribute('aria-label', /edited to 6 chips \(photo suggestion \d+\)/);
   await expect(page.getByTestId('photo-line-verification-1')).toContainText('Edited to 6 chips');
   await page.getByTestId('photo-line-count-1').fill('4');
-  await page.getByTestId('photo-line-confirm-count-2').click();
-  await page.getByTestId('photo-line-confirm-count-3').click();
-  await expect(page.getByTestId('stack-badge-2')).toHaveAttribute('aria-label', /verified 15 chips \(photo estimate 15\)/);
-  await expect(page.getByTestId('photo-line-verification-2')).toContainText('Count verified (photo estimate: 15 chips)');
+  await expect(page.getByTestId('stack-badge-2')).toHaveAttribute('aria-label', /entered 15 chips \(photo suggestion 15\)/);
+  await expect(page.getByTestId('photo-line-verification-2')).toContainText('Count entered: 15 chips (photo suggestion: 15)');
   await expect(page.getByTestId('photo-unverified-count')).toHaveCount(0);
   await expect(page.getByTestId('photo-review')).toBeDisabled();
   await page.getByTestId('photo-completeness').check();
