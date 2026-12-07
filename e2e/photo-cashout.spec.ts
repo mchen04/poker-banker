@@ -1678,7 +1678,7 @@ test.describe('Photo cash out', () => {
     await expect(page.getByTestId('photo-line-1')).toContainText('Undecidable boundary reconciled');
     await expect(page.getByTestId('stack-badge-1')).toHaveAttribute('aria-label', /edited to 10 chips/);
     await page.getByTestId('photo-inspect-open').click();
-    await page.getByTestId('inspect-tag-1').click();
+    await page.getByTestId('inspect-badge-1').click();
     await expect(page.getByTestId('photo-inspect-selection')).toContainText('entered 10 chips');
     await expect(page.getByTestId('photo-inspect-selection')).not.toContainText('enter the chip count');
     await page.getByTestId('photo-inspect-close').click();
@@ -1734,25 +1734,143 @@ test.describe('Photo cash out', () => {
     await expect(page.locator('[data-testid^="stack-tag-"]')).toHaveCount(2);
     const colors = await page.evaluate(() => [...document.querySelectorAll('[data-testid^="stack-tag-"]')].map(element => getComputedStyle(element).backgroundColor));
     expect(new Set(colors).size).toBe(2);
-    await page.getByTestId('stack-tag-2').click();
-    await expect(page.getByTestId('stack-tag-2')).toHaveAttribute('aria-pressed', 'true');
+    await page.getByTestId('stack-badge-2').click();
     await expect(page.getByTestId('stack-badge-2')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('stack-tag-2')).toHaveClass(/is-selected/);
     await expect(page.locator('.photo-stage .stack-box.is-selected')).toHaveCount(1);
     await page.getByTestId('photo-line-count-1').focus();
-    await expect(page.getByTestId('stack-tag-1')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('stack-tag-1')).toHaveClass(/is-selected/);
     await expect(page.locator('.photo-stage .stack-box.is-selected')).toHaveCount(1);
     await page.getByTestId('photo-inspect-open').click();
     await expect(page.getByTestId('inspect-tag-2')).toBeVisible();
-    await page.getByTestId('inspect-tag-2').click();
-    await expect(page.getByTestId('inspect-tag-2')).toHaveAttribute('aria-pressed', 'true');
+    await page.getByTestId('inspect-badge-2').click();
+    await expect(page.getByTestId('inspect-badge-2')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('inspect-tag-2')).toHaveClass(/is-selected/);
     await expect(page.getByTestId('photo-inspect-selection')).toContainText('Stack 2');
     await expect(page.locator('.photo-inspect .stack-box.is-selected')).toHaveCount(1);
     await page.getByTestId('photo-inspect-zoom').click();
     await expect(page.locator('.photo-inspect .stack-box.is-selected')).toHaveCount(1);
-    await expect(page.getByTestId('inspect-tag-2')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('inspect-badge-2')).toHaveAttribute('aria-pressed', 'true');
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('photo-inspect')).toHaveCount(0);
     await expect(page.getByTestId('photo-inspect-open')).toBeFocused();
+  });
+
+  test('keeps every inspector target at least 44px, unclipped and outside the photo', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo inspector targets');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachUncertainStackPhoto(page);
+    await page.getByTestId('photo-inspect-open').click();
+    const dialog = page.getByTestId('photo-inspect');
+    await expect(dialog).toBeVisible();
+    await expect(page.getByTestId('inspect-badge-1')).toContainText('!');
+    for (const [width, height] of [[320, 568], [393, 852], [568, 320], [1440, 1000]] as const) {
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(150);
+      const measured = await dialog.evaluate(element => {
+        const image = element.querySelector('img.photo-frame')!.getBoundingClientRect();
+        const targets = [...element.querySelectorAll<HTMLElement>('button')].filter(button => button.getClientRects().length > 0).map(button => {
+          const rect = button.getBoundingClientRect();
+          return { id: button.dataset.testid ?? (button.textContent ?? '').trim(), left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height };
+        });
+        let imageOverlap = 0;
+        for (const target of targets) imageOverlap += Math.max(0, Math.min(target.right, image.right) - Math.max(target.left, image.left)) * Math.max(0, Math.min(target.bottom, image.bottom) - Math.max(target.top, image.top));
+        let targetOverlap = 0;
+        for (let first = 0; first < targets.length; first++) {
+          for (let second = first + 1; second < targets.length; second++) {
+            const a = targets[first]!;
+            const b = targets[second]!;
+            targetOverlap = Math.max(targetOverlap, Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)));
+          }
+        }
+        return { targets, imageOverlap, targetOverlap };
+      });
+      expect(measured.targets.length, `targets ${width}x${height}`).toBeGreaterThanOrEqual(4);
+      for (const target of measured.targets) {
+        expect(target.width, `${target.id} width ${width}x${height}`).toBeGreaterThanOrEqual(44);
+        expect(target.height, `${target.id} height ${width}x${height}`).toBeGreaterThanOrEqual(44);
+      }
+      expect(measured.imageOverlap, `photo overlap ${width}x${height}`).toBe(0);
+      expect(measured.targetOverlap, `target overlap ${width}x${height}`).toBe(0);
+    }
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.waitForTimeout(150);
+    await page.getByTestId('photo-inspect-zoom').click();
+    await expect(page.getByTestId('photo-inspect-zoom')).toHaveText('Fit to screen');
+    const last = page.locator('[data-testid^="inspect-badge-"]').last();
+    await expect(last).toBeInViewport();
+    const lastBox = await last.boundingBox();
+    expect(lastBox!.x).toBeGreaterThanOrEqual(0);
+    expect(lastBox!.x + lastBox!.width).toBeLessThanOrEqual(320);
+    await last.click();
+    await expect(last).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('photo-inspect-selection')).toContainText('Stack');
+    await expect(page.locator('.photo-inspect .stack-box.is-selected')).toHaveCount(1);
+  });
+
+  test('keeps the numbered rail tags decorative and clear of the photo', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo rail markers');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    for (const [width, height] of [[320, 568], [393, 852], [568, 320], [1440, 1000]] as const) {
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(150);
+      const tags = await page.evaluate(() => {
+        const image = document.querySelector('.photo-stage img.photo-frame')!.getBoundingClientRect();
+        return [...document.querySelectorAll('[data-testid^="stack-tag-"]')].map(element => {
+          const rect = element.getBoundingClientRect();
+          return { tag: element.tagName, hidden: element.getAttribute('aria-hidden'), height: rect.height, overflow: Math.max(0, Math.min(rect.right, image.right) - Math.max(rect.left, image.left)) * Math.max(0, Math.min(rect.bottom, image.bottom) - Math.max(rect.top, image.top)) };
+        });
+      });
+      expect(tags.length, `tags ${width}x${height}`).toBe(2);
+      for (const tag of tags) {
+        expect(tag.tag, `tag element ${width}x${height}`).toBe('SPAN');
+        expect(tag.hidden, `tag hidden ${width}x${height}`).toBe('true');
+        expect(tag.height, `tag height ${width}x${height}`).toBeLessThanOrEqual(24);
+        expect(tag.overflow, `tag overlap ${width}x${height}`).toBe(0);
+      }
+    }
+    await page.setViewportSize({ width: 393, height: 852 });
+    await page.waitForTimeout(150);
+    await page.getByTestId('photo-inspect-open').click();
+    await expect(page.getByTestId('inspect-tag-1')).toHaveCount(1);
+    await expect(page.getByTestId('inspect-badge-1')).toBeVisible();
+    await page.getByTestId('photo-inspect-markers').click();
+    await expect(page.locator('[data-testid^="inspect-tag-"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid^="inspect-badge-"]')).toHaveCount(0);
+    await expect(page.locator('.photo-inspect .stack-box')).toHaveCount(0);
+    await page.getByTestId('photo-inspect-markers').click();
+    await expect(page.locator('[data-testid^="inspect-tag-"]')).toHaveCount(2);
+    await expect(page.locator('[data-testid^="inspect-badge-"]')).toHaveCount(2);
+  });
+
+  test('returns to the table without a scroll jump after saving and correcting a cash-out', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo scroll restore');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('money-amount').fill('40');
+    await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByTestId('saved-confirmation')).toContainText('$40.00');
+    await page.setViewportSize({ width: 393, height: 852 });
+    let state = await current(page);
+    const cashOut = state.entries.filter(entry => entry.kind === 'cash_out');
+    expect(cashOut).toHaveLength(1);
+    expect(cashOut[0]!.amount_minor).toBe('4000');
+    const entryId = cashOut[0]!.id;
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.getByTestId(`entry-${entryId}`).getByRole('button').click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await page.getByRole('dialog').locator('input.amount-input').fill('41');
+    await page.getByRole('button', { name: 'Save correction', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    expect(await page.evaluate(() => document.querySelector('.totals')!.getBoundingClientRect().top)).toBeGreaterThanOrEqual(0);
+    state = await current(page);
+    expect(state.entries.some(entry => entry.voids_entry_id === entryId)).toBe(true);
+    expect(state.entries.filter(entry => entry.kind === 'cash_out' && entry.voids_entry_id === null && entry.amount_minor === '4100')).toHaveLength(1);
   });
 
   test('warns that photo counts are estimates before any count on every viewport', async ({ page }) => {

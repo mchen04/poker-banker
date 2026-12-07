@@ -462,6 +462,7 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
   const closeRef = useRef(close);
   closeRef.current = close;
   useEffect(() => {
+    const savedScrollY = window.scrollY;
     const active = document.activeElement as HTMLElement | null;
     const previous = active && active !== document.body && active !== document.documentElement ? active : externalFocus;
     const panel = ref.current;
@@ -518,15 +519,21 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
       document.body.style.overflow = oldOverflow;
       const fallback = document.querySelector<HTMLElement>('.notice button') ?? document.querySelector<HTMLElement>('main');
       const candidates = [previous, fallback].filter((element): element is HTMLElement => Boolean(element && element !== document.body && element !== document.documentElement && element.isConnected));
+      const settleScroll = () => {
+        if (document.querySelector('[role="dialog"]')) return;
+        if (Math.abs(window.scrollY - savedScrollY) > 1) window.scrollTo(0, savedScrollY);
+      };
       const restore = (force: boolean) => {
         if (document.querySelector('[role="dialog"]')) return;
+        if (Math.abs(window.scrollY - savedScrollY) > 1) window.scrollTo(0, savedScrollY);
         const active = document.activeElement;
         if (!force && active && active !== document.body && active !== document.documentElement) return;
         const target = candidates.find(element => element.isConnected && !element.closest('[inert]') && available(element)) ?? candidates.find(element => element.isConnected && !element.closest('[inert]'));
         if (!target) return;
         if (target.tagName === 'MAIN') target.tabIndex = -1;
-        target.focus();
+        target.focus({ preventScroll: true });
       };
+      settleScroll();
       requestAnimationFrame(() => restore(true));
       setTimeout(() => restore(false), 80);
       setTimeout(() => restore(false), 240);

@@ -122,7 +122,7 @@ function InspectMarkers({ stacks, photo, colors, selectedId, boxRefs }: { stacks
   </svg>;
 }
 
-function StackTagRail({ stacks, photo, stage, active, prefix, colors, selectedId, onSelect }: { stacks: DetectedStack[]; photo: { width: number; height: number }; stage: StageSize; active?: Set<string>; prefix: string; colors: string[]; selectedId: string | null; onSelect: (stackId: string) => void }) {
+function StackTagRail({ stacks, photo, stage, active, prefix, colors, selectedId }: { stacks: DetectedStack[]; photo: { width: number; height: number }; stage: StageSize; active?: Set<string>; prefix: string; colors: string[]; selectedId: string | null }) {
   const railRef = useRef<HTMLDivElement | null>(null);
   const [measured, setMeasured] = useState<number[]>([]);
   const plan = useMemo(() => planTagRail(stacks, photo, stage, { widths: measured }), [stacks, photo, stage, measured]);
@@ -140,13 +140,13 @@ function StackTagRail({ stacks, photo, stage, active, prefix, colors, selectedId
     void document.fonts?.ready.then(measure).catch(() => {});
     return () => observer.disconnect();
   }, [stacks, stage.width, prefix]);
-  return <div ref={railRef} className={`stack-tag-rail${plan.flow ? ' is-flow' : ''}`} role="group" aria-label="Stack markers" data-testid={`${prefix}-rail`}>
+  return <div ref={railRef} className={`stack-tag-rail${plan.flow ? ' is-flow' : ''}`} aria-hidden="true" data-testid={`${prefix}-rail`}>
     {plan.placements.map((placement, index) => {
       const stack = stacks[index];
       const uncertain = flaggedStack(stack);
       const removed = active ? !active.has(stack?.id ?? '') : false;
       const selected = Boolean(stack && selectedId === stack.id);
-      return <button key={placement.id} type="button" className={`stack-tag${uncertain ? ' is-uncertain' : ''}${removed ? ' is-removed' : ''}${selected ? ' is-selected' : ''}`} style={{ ...(plan.flow ? {} : { left: `${placement.x}px` }), backgroundColor: colors[index], color: '#ffffff', borderColor: uncertain ? 'var(--warning)' : colors[index], borderStyle: uncertain ? 'dashed' : 'solid' }} aria-pressed={selected} aria-label={`Highlight ${stack?.label ?? `Stack ${index + 1}`}${uncertain ? ', needs review' : ''}`} data-testid={`${prefix}-tag-${index + 1}`} disabled={removed} onClick={() => { if (stack) onSelect(stack.id); }} onFocus={() => { if (stack) onSelect(stack.id); }}>{`#${index + 1}${uncertain ? ' !' : ''}`}</button>;
+      return <span key={placement.id} className={`stack-tag${uncertain ? ' is-uncertain' : ''}${removed ? ' is-removed' : ''}${selected ? ' is-selected' : ''}`} aria-hidden="true" style={{ ...(plan.flow ? {} : { left: `${placement.x}px` }), backgroundColor: colors[index], color: '#ffffff', borderColor: uncertain ? 'var(--warning)' : colors[index], borderStyle: uncertain ? 'dashed' : 'solid' }} data-testid={`${prefix}-tag-${index + 1}`}>{`#${index + 1}${uncertain ? ' !' : ''}`}</span>;
     })}
   </div>;
 }
@@ -220,10 +220,17 @@ function PhotoInspector({ imageUrl, photo, stacks, lines, markers, zoomed, color
       {stacks.length > 0 && <button type="button" aria-pressed={markers} data-testid="photo-inspect-markers" onClick={onToggleMarkers}>{markers ? 'Hide markers' : 'Show markers'}</button>}
       <button type="button" aria-pressed={zoomed} data-testid="photo-inspect-zoom" onClick={onToggleZoom}>{zoomed ? 'Fit to screen' : 'Zoom 2×'}</button>
     </div>
+    {markers && stacks.length > 0 && <div className="photo-inspect-select" role="group" aria-label="Select stack" data-testid="inspect-select-bar">
+      {stacks.map((stack, index) => {
+        const uncertain = flaggedStack(stack);
+        const selected = selectedId === stack.id;
+        return <button key={stack.id} type="button" className={`stack-badge stack-badge-pill${uncertain ? ' is-uncertain' : ''}${selected ? ' is-selected' : ''}`} style={{ backgroundColor: colors[index], color: '#ffffff', borderColor: uncertain ? 'var(--warning)' : colors[index], borderStyle: uncertain ? 'dashed' : 'solid' }} aria-pressed={selected} aria-label={`Select ${stack.label ?? `Stack ${index + 1}`}${uncertain ? ', needs review' : ''}`} data-testid={`inspect-badge-${index + 1}`} onClick={() => onSelect(stack.id)} onFocus={() => onSelect(stack.id)}>#{index + 1}{uncertain ? ' !' : ''}</button>;
+      })}
+    </div>}
     {selection && <p className="photo-inspect-selection" role="status" aria-live="polite" data-testid="photo-inspect-selection"><strong>{selection.label}</strong> · {COLOR_LABELS[selection.colorFamily]} · {selection.flags.includes('unseparated') ? (() => { const line = lines.find(item => item.stackId === selection.id); return line && !lineCountInvalid(line) ? `entered ${line.count} chips · check the photo for a missed second stack` : 'undecidable stack boundary · enter the chip count'; })() : `photo estimate ${selection.rawCount} chips${selection.confidence !== 'high' ? ' · needs review' : ''}`}</p>}
     <div className="photo-inspect-scroll" tabIndex={0} ref={scrollRef}>
       <div className={`photo-inspect-frame${zoomed ? ' is-zoomed' : ''}`}>
-        {markers && stacks.length > 0 && <StackTagRail stacks={stacks} photo={photo} stage={stage} prefix="inspect" colors={colors} selectedId={selectedId} onSelect={onSelect} />}
+        {markers && stacks.length > 0 && <StackTagRail stacks={stacks} photo={photo} stage={stage} prefix="inspect" colors={colors} selectedId={selectedId} />}
         <div className="photo-inspect-stage" ref={frameRef} style={{ aspectRatio: `${photo.width} / ${photo.height}` }}>
           <img className="photo-frame" src={imageUrl} alt={markers && stacks.length > 0 ? 'Chip stacks with numbered detections' : 'Chip stack photo'} decoding="sync" />
           {markers && stacks.length > 0 && <InspectMarkers stacks={stacks} photo={photo} colors={colors} selectedId={selectedId} boxRefs={boxRefs} />}
@@ -634,7 +641,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
           <p className="money-player" data-testid="photo-player">{player.display_name}</p>
           <div className="photo-review-top">
             <div className="photo-stage-figure" style={{ width: `min(100%, calc(var(--photo-stage-height) * ${(photo.photo?.width ?? 1) / (photo.photo?.height ?? 1)}))` }}>
-              {photo.detections.length > 0 && <StackTagRail stacks={photo.detections} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} stage={stage} active={activeStackIds} prefix="stack" colors={markerColors} selectedId={selectedId} onSelect={setSelectedStackId} />}
+              {photo.detections.length > 0 && <StackTagRail stacks={photo.detections} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} stage={stage} active={activeStackIds} prefix="stack" colors={markerColors} selectedId={selectedId} />}
               <div className="photo-stage" ref={stageRef} style={{ aspectRatio: `${photo.photo?.width ?? 1} / ${photo.photo?.height ?? 1}`, width: '100%' }}>
                 <img className="photo-frame" src={imageUrl} alt="Chip stacks with numbered detections" decoding="sync" onClick={openInspector} />
                 <StackOverlay stacks={photo.detections} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} active={activeStackIds} colors={markerColors} selectedId={selectedId} />
