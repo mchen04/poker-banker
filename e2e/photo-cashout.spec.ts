@@ -301,7 +301,7 @@ test.describe('Photo cash out', () => {
     await expect(page.getByTestId('stack-badge-1')).toBeVisible();
     await expect(page.getByTestId('photo-line-1')).toBeVisible();
     await expect(page.getByTestId('photo-line-2')).toBeVisible();
-    const annotations = await page.locator('.stack-boxes rect').first().evaluate(element => {
+    const annotations = await page.locator('.stack-boxes .stack-box').first().evaluate(element => {
       const rect = element.getBoundingClientRect();
       return { width: rect.width, height: rect.height };
     });
@@ -501,6 +501,23 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-cashout-open').click();
     await attachUncertainStackPhoto(page);
     await expect(page.locator('.chip-line')).toHaveCount(3);
+    const uncertainOutlines = await page.evaluate(() => {
+      const stage = document.querySelector('.photo-stage')!;
+      const boxes = [...stage.querySelectorAll<SVGRectElement>('.stack-box')];
+      const uncertain = boxes.filter(element => element.classList.contains('is-uncertain'));
+      const casings = [...stage.querySelectorAll<SVGRectElement>('.stack-box-casing')];
+      return {
+        boxes: boxes.length,
+        uncertain: uncertain.length,
+        casings: casings.length,
+        dashes: uncertain.map(element => getComputedStyle(element).strokeDasharray),
+        casingDashes: casings.map(element => getComputedStyle(element).strokeDasharray),
+      };
+    });
+    expect(uncertainOutlines.uncertain).toBeGreaterThan(0);
+    expect(uncertainOutlines.casings).toBe(uncertainOutlines.boxes);
+    expect(uncertainOutlines.dashes.every(dash => dash !== 'none')).toBe(true);
+    expect(uncertainOutlines.casingDashes.every(dash => dash === 'none')).toBe(true);
     await expect(page.getByTestId('photo-count-error')).toContainText('Fix chip counts on 3 stacks');
     await expect(page.getByTestId('photo-review')).toBeDisabled();
     await expect(page.getByTestId('photo-line-verification-1')).toBeVisible();
@@ -1512,6 +1529,68 @@ test.describe('Photo cash out', () => {
     expect((await current(page)).entries).toEqual([]);
   });
 
+  test('keeps unselected stack outlines legible with a casing and distinct selection', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo outline legibility');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachStackPhoto(page);
+    await expect(page.locator('.photo-stage .stack-box')).toHaveCount(2);
+    await expect(page.locator('.photo-stage .stack-box-casing')).toHaveCount(2);
+    const readOutlines = () => page.evaluate(() => {
+      const stage = document.querySelector('.photo-stage')!;
+      const boxes = [...stage.querySelectorAll<SVGRectElement>('.stack-box')];
+      const casings = [...stage.querySelectorAll<SVGRectElement>('.stack-box-casing')];
+      const read = (element: Element) => {
+        const style = getComputedStyle(element);
+        return {
+          opacity: Number(style.opacity),
+          stroke: style.stroke,
+          strokeWidth: Number.parseFloat(style.strokeWidth),
+          fill: style.fill,
+          vectorEffect: style.vectorEffect,
+          selected: element.classList.contains('is-selected'),
+          dimmed: element.classList.contains('is-dimmed'),
+        };
+      };
+      return { boxes: boxes.map(read), casings: casings.map(read), selectedLast: boxes.length > 0 && boxes[boxes.length - 1]!.classList.contains('is-selected') };
+    });
+    const initial = await readOutlines();
+    expect(initial.selectedLast).toBe(true);
+    expect(initial.boxes.filter(box => box.dimmed)).toHaveLength(1);
+    expect(initial.boxes.filter(box => box.selected)).toHaveLength(1);
+    expect(initial.boxes.every(box => box.fill === 'none' && box.vectorEffect === 'non-scaling-stroke')).toBe(true);
+    expect(initial.boxes.filter(box => box.dimmed).every(box => box.opacity >= 0.85)).toBe(true);
+    expect(initial.casings).toHaveLength(2);
+    expect(initial.casings.every(casing => casing.stroke.includes('255, 255, 255') && casing.strokeWidth >= 5 && casing.fill === 'none' && casing.vectorEffect === 'non-scaling-stroke')).toBe(true);
+    const selectedBox = initial.boxes.find(box => box.selected)!;
+    const selectedCasing = initial.casings.find(casing => casing.selected)!;
+    for (const box of initial.boxes.filter(box => box.dimmed)) expect(selectedBox.strokeWidth).toBeGreaterThan(box.strokeWidth);
+    for (const casing of initial.casings.filter(casing => casing.dimmed)) expect(selectedCasing.strokeWidth).toBeGreaterThan(casing.strokeWidth);
+    await page.getByTestId('stack-badge-2').click();
+    const tapped = await readOutlines();
+    expect(tapped.selectedLast).toBe(true);
+    expect(tapped.boxes[1]!.selected).toBe(true);
+    await page.getByTestId('photo-line-count-1').focus();
+    await expect(page.getByTestId('stack-tag-1')).toHaveClass(/is-selected/);
+    const focused = await readOutlines();
+    expect(focused.selectedLast).toBe(true);
+    expect(focused.boxes[1]!.selected).toBe(true);
+    await page.getByTestId('photo-inspect-open').click();
+    const dialog = page.getByTestId('photo-inspect');
+    await expect(dialog.locator('.stack-box')).toHaveCount(2);
+    await expect(dialog.locator('.stack-box-casing')).toHaveCount(2);
+    expect(await dialog.evaluate(element => {
+      const boxes = [...element.querySelectorAll('.stack-box')];
+      return boxes.length > 0 && boxes[boxes.length - 1]!.classList.contains('is-selected');
+    })).toBe(true);
+    await page.getByTestId('photo-inspect-markers').click();
+    await expect(dialog.locator('.stack-box')).toHaveCount(0);
+    await expect(dialog.locator('.stack-box-casing')).toHaveCount(0);
+    await page.getByTestId('photo-inspect-markers').click();
+    await expect(dialog.locator('.stack-box')).toHaveCount(2);
+    await expect(dialog.locator('.stack-box-casing')).toHaveCount(2);
+  });
+
   test('warns on harmonic dots and subtle joined seams and lets the banker correct them', async ({ page }) => {
     const { player } = await startTable(page, 'Photo ambiguous counts');
     for (const [variant, label, count] of [['alternating', 'uneven layer spacing', '12'], ['subtle-seam', 'touching another stack', '20']] as const) {
@@ -1650,6 +1729,7 @@ test.describe('Photo cash out', () => {
     await expect(dialog.locator('.stack-box').first()).toBeVisible();
     await expect(dialog.locator('[data-testid^="inspect-tag-"]')).toHaveCount(2);
     await expect(dialog.locator('.stack-box')).toHaveCount(2);
+    await expect(dialog.locator('.stack-box-casing')).toHaveCount(2);
     await expect(dialog.locator('.photo-inspect-stage .stack-tag')).toHaveCount(0);
     const inspectOverlap = () => dialog.evaluate(element => {
       const image = element.querySelector('img.photo-frame')!.getBoundingClientRect();
@@ -1668,10 +1748,12 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-inspect-markers').click();
     await expect(page.getByTestId('photo-inspect-markers')).toHaveText('Show markers');
     await expect(dialog.locator('.stack-box')).toHaveCount(0);
+    await expect(dialog.locator('.stack-box-casing')).toHaveCount(0);
     await expect(dialog.locator('.stack-tag')).toHaveCount(0);
     await expect(dialog.locator('[data-testid^="inspect-tag-"]')).toHaveCount(0);
     await page.getByTestId('photo-inspect-markers').click();
     await expect(dialog.locator('.stack-box').first()).toBeVisible();
+    await expect(dialog.locator('.stack-box-casing')).toHaveCount(2);
     await expect(dialog.locator('[data-testid^="inspect-tag-"]')).toHaveCount(2);
     const fit = await dialog.locator('img').boundingBox();
     await page.getByTestId('photo-inspect-zoom').click();

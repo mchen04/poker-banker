@@ -119,9 +119,21 @@ function badgeLabel(stack: DetectedStack, line: PhotoCashoutLine | undefined): s
   return `${prefix}, photo suggestion ${stack.rawCount} chips, enter the chip count${suffix}`;
 }
 
+function orderedStacks(stacks: DetectedStack[], selectedId: string | null) {
+  return stacks.map((stack, index) => ({ stack, index })).sort((left, right) => (left.stack.id === selectedId ? 1 : 0) - (right.stack.id === selectedId ? 1 : 0));
+}
+
 function InspectMarkers({ stacks, photo, colors, selectedId, boxRefs }: { stacks: DetectedStack[]; photo: { width: number; height: number }; colors: string[]; selectedId: string | null; boxRefs?: RefObject<Record<string, SVGRectElement | null>> }) {
   return <svg className={`stack-boxes${selectedId ? ' has-selection' : ''}`} viewBox={`0 0 ${photo.width} ${photo.height}`} preserveAspectRatio="none" aria-hidden="true">
-    {stacks.map((stack, index) => <rect key={stack.id} ref={boxRefs ? element => { boxRefs.current[stack.id] = element; } : undefined} className={`stack-box${flaggedStack(stack) ? ' is-uncertain' : ''}${selectedId === stack.id ? ' is-selected' : selectedId ? ' is-dimmed' : ''}`} style={{ stroke: colors[index] }} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />)}
+    {orderedStacks(stacks, selectedId).map(({ stack, index }) => {
+      const selected = selectedId === stack.id;
+      const casingClass = `stack-box-casing${selected ? ' is-selected' : selectedId ? ' is-dimmed' : ''}`;
+      const boxClass = `stack-box${flaggedStack(stack) ? ' is-uncertain' : ''}${selected ? ' is-selected' : selectedId ? ' is-dimmed' : ''}`;
+      return <g key={stack.id}>
+        <rect className={casingClass} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />
+        <rect ref={boxRefs ? element => { boxRefs.current[stack.id] = element; } : undefined} className={boxClass} style={{ stroke: colors[index] }} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />
+      </g>;
+    })}
   </svg>;
 }
 
@@ -274,7 +286,16 @@ function PhotoInspector({ imageUrl, photo, stacks, lines, markers, zoomed, color
 function StackOverlay({ stacks, photo, active, colors, selectedId }: { stacks: DetectedStack[]; photo: { width: number; height: number }; active: Set<string>; colors: string[]; selectedId: string | null }) {
   return <div className="stack-overlay" aria-hidden="true">
     <svg className={`stack-boxes${selectedId ? ' has-selection' : ''}`} viewBox={`0 0 ${photo.width} ${photo.height}`} preserveAspectRatio="none" aria-hidden="true">
-      {stacks.map((stack, index) => <rect key={stack.id} className={`stack-box${flaggedStack(stack) ? ' is-uncertain' : ''}${active.has(stack.id) ? '' : ' is-removed'}${selectedId === stack.id ? ' is-selected' : selectedId ? ' is-dimmed' : ''}`} style={{ stroke: colors[index] }} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />)}
+      {orderedStacks(stacks, selectedId).map(({ stack, index }) => {
+        const selected = selectedId === stack.id;
+        const removed = !active.has(stack.id);
+        const casingClass = `stack-box-casing${removed ? ' is-removed' : ''}${selected ? ' is-selected' : selectedId ? ' is-dimmed' : ''}`;
+        const boxClass = `stack-box${flaggedStack(stack) ? ' is-uncertain' : ''}${removed ? ' is-removed' : ''}${selected ? ' is-selected' : selectedId ? ' is-dimmed' : ''}`;
+        return <g key={stack.id}>
+          <rect className={casingClass} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />
+          <rect className={boxClass} style={{ stroke: colors[index] }} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />
+        </g>;
+      })}
     </svg>
   </div>;
 }

@@ -550,11 +550,14 @@ select:disabled { opacity: 1; color: var(--muted); background-color: var(--subtl
 .photo-frame { display: block; width: 100%; height: 100%; object-fit: contain; }
 .stack-overlay { position: absolute; inset: 0; pointer-events: none; }
 .stack-boxes { position: absolute; inset: 0; width: 100%; height: 100%; }
-.stack-box { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.stack-box-casing { fill: none; stroke: rgba(255, 255, 255, .92); stroke-width: 6; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.stack-box-casing.is-selected { stroke-width: 8; }
+.stack-box-casing.is-removed { opacity: .25; }
+.stack-box { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .stack-box.is-uncertain { stroke: var(--warning); stroke-dasharray: 6 4; }
 .stack-box.is-removed { opacity: .35; }
 .stack-box.is-selected { stroke-width: 4; }
-.stack-boxes.has-selection .stack-box.is-dimmed { opacity: .28; }
+.stack-boxes.has-selection .stack-box.is-dimmed { opacity: .95; }
 .stack-badge { position: absolute; z-index: 1; width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; border: 0; border-radius: 999px; background: var(--accent); color: var(--accent-text); font-size: var(--text-footnote); font-weight: 700; line-height: 1; white-space: nowrap; pointer-events: auto; }
 .stack-badge.is-uncertain { background: var(--warning); color: var(--surface); }
 .stack-badge.is-removed { opacity: .45; pointer-events: none; }
@@ -718,6 +721,7 @@ select:disabled { opacity: 1; color: var(--muted); background-color: var(--subtl
   .count-stepper { grid-template-columns: 44px minmax(0, 1fr) 44px; width: 100%; }
 }
 @media (prefers-contrast: more) {
+  .stack-box-casing { stroke-width: 8; }
   .stack-box { stroke-width: 3.5; }
   .chip-line, .confirm-lines, .denomination-field input, .photo-note input { border-color: var(--text); }
 }
