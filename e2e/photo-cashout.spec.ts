@@ -2215,7 +2215,12 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-confirm').click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByTestId('saved-confirmation')).toContainText('$60.00');
-    await expect.poll(() => page.evaluate(() => Boolean(document.activeElement?.closest('.notice') || document.activeElement?.tagName === 'MAIN'))).toBe(true);
+    await expect.poll(() => page.evaluate(id => {
+      const active = document.activeElement;
+      if (!(active instanceof HTMLElement) || active === document.body || active === document.documentElement) return false;
+      if (!active.closest('.app-background')) return false;
+      return active.matches(`[data-testid="player-${id}"]`) || Boolean(active.closest('.notice')) || active.tagName === 'MAIN';
+    }, player.id)).toBe(true);
     await page.waitForTimeout(700);
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
     expect(await page.evaluate(() => document.querySelector('.totals')!.getBoundingClientRect().top)).toBeGreaterThanOrEqual(0);
