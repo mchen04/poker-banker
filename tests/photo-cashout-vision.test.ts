@@ -1223,3 +1223,89 @@ describe('photo cash-out ambiguous stack boundaries', () => {
     expect(stacks[0]!.flags).toEqual([]);
   });
 });
+
+describe('photo cash-out region evidence', () => {
+  type Img = { rgba: Uint8ClampedArray; width: number; height: number };
+  const RED: [number, number, number] = [196, 46, 58];
+  const WHITE: [number, number, number] = [241, 239, 233];
+  const FELT: [number, number, number] = [24, 32, 28];
+  function scene(width: number, height: number): Img {
+    const image = { rgba: new Uint8ClampedArray(width * height * 4), width, height };
+    for (let index = 0; index < width * height; index++) {
+      image.rgba[index * 4] = FELT[0]; image.rgba[index * 4 + 1] = FELT[1]; image.rgba[index * 4 + 2] = FELT[2]; image.rgba[index * 4 + 3] = 255;
+    }
+    return image;
+  }
+  function put(image: Img, x: number, y: number, color: readonly [number, number, number], scale = 1) {
+    if (x < 0 || y < 0 || x >= image.width || y >= image.height) return;
+    const offset = (y * image.width + x) * 4;
+    image.rgba[offset] = color[0] * scale; image.rgba[offset + 1] = color[1] * scale; image.rgba[offset + 2] = color[2] * scale; image.rgba[offset + 3] = 255;
+  }
+  function paintStack(image: Img, chips: number, left: number, top: number, pitch: number, width: number, body: readonly [number, number, number], dot: readonly [number, number, number]) {
+    const right = left + width - 1;
+    const seam: [number, number, number] = [body[0] * 0.35, body[1] * 0.35, body[2] * 0.35];
+    for (let chip = 0; chip < chips; chip++) {
+      const y0 = top + chip * pitch;
+      for (let y = y0; y < Math.min(image.height, y0 + pitch - 2); y++) for (let x = left; x <= right && x < image.width; x++) put(image, x, y, body, x < left + 3 || x > right - 3 ? 0.7 : 1);
+      const dotY = y0 + Math.round(pitch / 2);
+      for (let x = left + 8; x <= right - 8; x += 14) for (let dy = -2; dy <= 2; dy++) for (let dx = 0; dx <= 2; dx++) put(image, x + dx, dotY + dy, dot);
+      for (let x = left; x <= right && x < image.width; x++) put(image, x, y0 + pitch - 2, seam);
+    }
+  }
+  function paintPair(image: Img, leftWidth: number, rightWidth: number, gapWidth: number) {
+    const left = 260, top = 152, pitch = 10;
+    paintStack(image, 10, left, top, pitch, leftWidth, RED, [246, 244, 236]);
+    paintStack(image, 10, left + leftWidth + gapWidth, top, pitch, rightWidth, RED, [246, 244, 236]);
+  }
+  function counts(stacks: readonly { rawCount: number }[]) {
+    return stacks.map(stack => stack.rawCount).sort((left, right) => left - right);
+  }
+  it('keeps same-family stacks separate across a detected background gap', () => {
+    for (const gapWidth of [10, 14, 18]) {
+      const control = scene(1100, 760);
+      paintPair(control, 200, 200, gapWidth);
+      const controlStacks = analyzeChipPixels(control.rgba, control.width, control.height);
+      expect(controlStacks, `gap=${gapWidth}`).toHaveLength(2);
+      expect(counts(controlStacks), `gap=${gapWidth}`).toEqual([10, 10]);
+
+      for (const strayWidth of [1, 2]) {
+        const stray = scene(1100, 760);
+        paintPair(stray, 200, 200, gapWidth);
+        for (let y = 152; y < 252; y++) for (let x = 260 + 200 + Math.floor((gapWidth - strayWidth) / 2); x < 260 + 200 + Math.floor((gapWidth - strayWidth) / 2) + strayWidth; x++) put(stray, x, y, [100, 100, 100]);
+        const strayStacks = analyzeChipPixels(stray.rgba, stray.width, stray.height);
+        expect(strayStacks, `gap=${gapWidth} stray=${strayWidth}`).toHaveLength(2);
+        expect(counts(strayStacks), `gap=${gapWidth} stray=${strayWidth}`).toEqual([10, 10]);
+      }
+
+      for (const tint of [5, 10]) {
+        const tinted = scene(1100, 760);
+        paintPair(tinted, 200, 200, gapWidth);
+        for (let y = 152; y < 252; y++) for (let x = 460; x < 460 + gapWidth; x++) put(tinted, x, y, [FELT[0] + tint, FELT[1] + tint, FELT[2] + tint]);
+        const tintedStacks = analyzeChipPixels(tinted.rgba, tinted.width, tinted.height);
+        expect(tintedStacks, `gap=${gapWidth} tint=${tint}`).toHaveLength(2);
+        expect(counts(tintedStacks), `gap=${gapWidth} tint=${tint}`).toEqual([10, 10]);
+      }
+    }
+  });
+  it('never prefills a narrow rim-joined same-color pair as one payable stack', () => {
+    for (const rim of [WHITE, [70, 20, 26] as [number, number, number]]) {
+      for (const [leftWidth, rightWidth] of [[40, 300], [60, 300], [60, 340], [300, 60], [120, 520], [520, 120]] as const) {
+        const image = scene(1100, 760);
+        paintPair(image, leftWidth, rightWidth, 4);
+        for (let y = 152; y < 252; y++) for (let x = 260 + leftWidth; x < 260 + leftWidth + 4; x++) put(image, x, y, rim);
+        const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+        const label = `widths=${leftWidth}/${rightWidth} rim=${rim.join(',')}`;
+        expect(stacks.length, label).toBeGreaterThanOrEqual(1);
+        if (stacks.length === 1) {
+          expect(stacks[0]!.flags, label).toContain('unseparated');
+          expect(stacks[0]!.confidence, label).toBe('low');
+          const lines = linesFromDetections(stacks, 'USD');
+          expect(lines.every(line => Boolean(line.countError)), label).toBe(true);
+        } else {
+          expect(stacks, label).toHaveLength(2);
+          expect(counts(stacks), label).toEqual([10, 10]);
+        }
+      }
+    }
+  });
+});

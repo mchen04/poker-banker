@@ -332,10 +332,11 @@ function peaksOf(signal: Float32Array, from: number, to: number, radius: number,
   return peaks;
 }
 
-function interiorSeam(lum: Float32Array, width: number, x0: number, x1: number, top: number, bottom: number) {
+function interiorSeam(lum: Float32Array, width: number, x0: number, x1: number, top: number, bottom: number, minimumWidth: number) {
   const span = Math.max(1, x1 - x0 + 1);
-  const start = Math.round(x0 + span * 0.2);
-  const end = Math.round(x1 - span * 0.2);
+  const start = x0 + minimumWidth;
+  const end = x1 - minimumWidth;
+  if (end < start) return false;
   const rows = Math.max(1, bottom - top + 1);
   const window = Math.max(2, Math.min(12, Math.round(span * 0.06)));
   const seamCap = Math.min(14, Math.max(8, Math.round(span * 0.06)));
@@ -380,15 +381,14 @@ function interiorSeam(lum: Float32Array, width: number, x0: number, x1: number, 
     if ((runWidth >= 3 || runShare >= 0.85) && runWidth <= seamCap) runs.push({ start: runStart, width: runWidth });
   }
   if (runs.length === 1) {
-    const center = runs[0]!.start + runs[0]!.width / 2;
-    const left = center - x0, right = x1 - center;
-    return Math.min(left, right) / Math.max(1, Math.max(left, right)) >= 0.45;
+    const run = runs[0]!;
+    return run.start - x0 >= minimumWidth && x1 - (run.start + run.width - 1) >= minimumWidth;
   }
   if (runs.length !== 2) return false;
-  const first = runs[0]!.start + runs[0]!.width / 2;
-  const second = runs[1]!.start + runs[1]!.width / 2;
-  const segments = [first - x0, second - first, x1 - second];
-  return Math.min(...segments) >= span * 0.18;
+  const first = runs[0]!, second = runs[1]!;
+  return first.start - x0 >= minimumWidth
+    && second.start - (first.start + first.width - 1) - 1 >= minimumWidth
+    && x1 - (second.start + second.width - 1) >= minimumWidth;
 }
 
 type Span = { top: number; bottom: number };
@@ -608,21 +608,33 @@ function mergeFlankedStripes(mask: Mask, pixels: Uint8ClampedArray, bg: [number,
       const spanTolerance = leftSpan ? Math.max(3, Math.round((leftSpan.bottom - leftSpan.top) * 0.08)) : 3;
       const overlapTop = leftSpan && rightSpan ? Math.max(leftSpan.top, rightSpan.top) : 0;
       const overlapBottom = leftSpan && rightSpan ? Math.min(leftSpan.bottom, rightSpan.bottom) : 0;
-      let bgDistance = Number.POSITIVE_INFINITY;
+      let gapColumns = 0;
+      const gapShares: number[] = [];
       if (gap > 0) {
-        bgDistance = 0;
-        const rowStep = Math.max(1, Math.round(Math.max(1, overlapBottom - overlapTop) / 8));
-        for (let x = left.x1 + 1; x < right.x0; x++) {
-          let red = 0, green = 0, blue = 0, count = 0;
-          for (let y = overlapTop; y <= overlapBottom; y += rowStep) {
-            const offset = (y * width + x) * 4;
-            red += pixels[offset]!; green += pixels[offset + 1]!; blue += pixels[offset + 2]!; count++;
+        const trim = gap >= 3 ? 1 : 0;
+        for (let x = left.x1 + 1 + trim; x <= right.x0 - 1 - trim; x++) {
+          gapColumns++;
+          let rows = 0, foreground = 0;
+          for (let y = overlapTop; y <= overlapBottom; y++) {
+            rows++;
+            const i = y * width + x;
+            if (mask.values[i]) { foreground++; continue; }
+            const offset = i * 4;
+            const distance = Math.abs(pixels[offset]! - bg[0]) + Math.abs(pixels[offset + 1]! - bg[1]) + Math.abs(pixels[offset + 2]! - bg[2]);
+            if (distance >= 44) foreground++;
           }
-          if (!count) continue;
-          bgDistance = Math.max(bgDistance, Math.abs(red / count - bg[0]) + Math.abs(green / count - bg[1]) + Math.abs(blue / count - bg[2]));
+          const fraction = rows ? foreground / rows : 0;
+          if (fraction >= 0.03) gapShares.push(fraction);
         }
       }
-      if (leftSpan && rightSpan && bgDistance > 6 && Math.abs(leftSpan.top - rightSpan.top) <= spanTolerance && Math.abs(leftSpan.bottom - rightSpan.bottom) <= spanTolerance) {
+      let banded = 0, solidRun = 0, solidMax = 0, solidColumns = 0;
+      for (const share of gapShares) {
+        if (share > 0.6) { solidColumns++; solidRun++; solidMax = Math.max(solidMax, solidRun); }
+        else { solidRun = 0; if (share >= 0.05) banded++; }
+      }
+      const supportedColumns = banded + (solidMax >= 8 ? solidColumns : 0);
+      const solidGap = gap === 0 || (gapColumns > 0 && supportedColumns * 2 > gapColumns);
+      if (leftSpan && rightSpan && solidGap && Math.abs(leftSpan.top - rightSpan.top) <= spanTolerance && Math.abs(leftSpan.bottom - rightSpan.bottom) <= spanTolerance) {
         const base = bodyTone(left, leftSpan.top, leftSpan.bottom);
         const continuity = gap === 0 ? 0 : continuityOf(left.x1 + 1, right.x0 - 1, overlapTop, overlapBottom, base);
         result.splice(joined, 2, { x0: left.x0, x1: right.x1, family: left.family, forceLow: left.forceLow || right.forceLow, ambiguous: Boolean(left.ambiguous || right.ambiguous || continuity >= 0.7) });
@@ -815,15 +827,45 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     }
     if (valleyStart >= 0 && run.x1 - valleyStart >= 3) valleys.push({ x0: valleyStart, x1: run.x1 });
   }
-  const pieces: { x0: number; x1: number }[] = [];
+  const runsWithoutValleys: { x0: number; x1: number }[] = [];
   for (const run of runs) {
     let start = run.x0;
     for (const valley of valleys) {
       if (valley.x1 <= start || valley.x0 >= run.x1) continue;
-      if (valley.x0 - start >= 6) pieces.push({ x0: start, x1: valley.x0 - 1 });
+      if (valley.x0 - start >= 6) runsWithoutValleys.push({ x0: start, x1: valley.x0 - 1 });
       start = valley.x1 + 1;
     }
-    if (run.x1 - start >= 6) pieces.push({ x0: start, x1: run.x1 });
+    if (run.x1 - start >= 6) runsWithoutValleys.push({ x0: start, x1: run.x1 });
+  }
+  const backgroundLike = new Uint8Array(workWidth);
+  for (let x = 0; x < workWidth; x++) backgroundLike[x] = columnSpan(mask, workWidth, workHeight, x) ? 0 : 1;
+  for (let x = 0; x < workWidth;) {
+    if (backgroundLike[x]) { x++; continue; }
+    let end = x;
+    while (end < workWidth && !backgroundLike[end]) end++;
+    if (x > 0 && end < workWidth && backgroundLike[x - 1] && backgroundLike[end] && end - x < 3) {
+      for (let fill = x; fill < end; fill++) backgroundLike[fill] = 1;
+    }
+    x = end;
+  }
+  const pieces: { x0: number; x1: number }[] = [];
+  for (const run of runsWithoutValleys) {
+    let cursor = run.x0;
+    let emptyStart = -1;
+    for (let x = run.x0; x <= run.x1 + 1; x++) {
+      const empty = x <= run.x1 && backgroundLike[x] === 1;
+      if (empty) {
+        if (emptyStart < 0) emptyStart = x;
+      } else if (emptyStart >= 0) {
+        const emptyWidth = x - emptyStart;
+        if (emptyWidth >= 3 && emptyStart - cursor >= 6 && run.x1 - (x - 1) >= 6) {
+          pieces.push({ x0: cursor, x1: emptyStart - 1 });
+          cursor = x;
+        }
+        emptyStart = -1;
+      }
+    }
+    if (run.x1 - cursor >= 6) pieces.push({ x0: cursor, x1: run.x1 });
   }
   let split: { x0: number; x1: number; family: Family; forceLow: boolean; ambiguous?: boolean }[] = [];
   for (const run of pieces) {
@@ -872,7 +914,16 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
   }
   const minimumWidth = Math.max(7, Math.round(workWidth * 0.02));
   const separated: { x0: number; x1: number; family: Family; forceLow: boolean; occluded?: boolean; ambiguous?: boolean }[] = [];
-  for (const piece of expanded) separated.push(...(piece.forceLow ? [piece] : splitSilhouette(mask, lum, workWidth, workHeight, piece, minimumWidth)));
+  for (const piece of expanded) {
+    if (!piece.forceLow) { separated.push(...splitSilhouette(mask, lum, workWidth, workHeight, piece, minimumWidth)); continue; }
+    const pieceTops: number[] = [], pieceBottoms: number[] = [];
+    for (let x = piece.x0; x <= piece.x1; x++) {
+      const span = columnSpan(mask, workWidth, workHeight, x);
+      if (span) { pieceTops.push(span.top); pieceBottoms.push(span.bottom); }
+    }
+    const seam = pieceTops.length >= minimumWidth * 2 && interiorSeam(lum, workWidth, piece.x0, piece.x1, median(pieceTops), median(pieceBottoms), minimumWidth);
+    separated.push(seam ? { ...piece, ambiguous: true } : piece);
+  }
   const claimed = new Uint8Array(workWidth);
   for (const piece of separated) for (let x = piece.x0; x <= piece.x1; x++) claimed[x] = 1;
   const found: { stack: DetectedStack; area: number; aspect: number; mixed: boolean }[] = [];
@@ -1021,7 +1072,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     const colors = { family: mixed ? 'mixed' as Family : family, share: votes.total ? (votes.sorted[0]?.[1] ?? 0) / votes.total : 0 };
     const boundaryDepth = Math.max(2, Math.round(workHeight * 0.008));
     const bodyLum = median(Array.from(lumProfile.slice(top, bottom + 1)).filter(value => value > 0));
-    const joinedSeam = interiorSeam(lum, workWidth, run.x0, run.x1, top, bottom);
+    const joinedSeam = interiorSeam(lum, workWidth, run.x0, run.x1, top, bottom, minimumWidth);
     const gapBelow = interruptedBeyond(pixels, workWidth, workHeight, innerLeft, innerRight, bottom, 1, signature.rgb, pitch);
     const gapAbove = interruptedBeyond(pixels, workWidth, workHeight, innerLeft, innerRight, top, -1, signature.rgb, pitch);
     const returnsBelow = bottom < workHeight - 2 && bandReturnsToBackground(pixels, workWidth, workHeight, innerLeft, innerRight, bottom, pitch);
