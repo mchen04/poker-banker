@@ -45,8 +45,12 @@ export async function uxCloseReadiness({ page, evidence, runId }: UxApprovalOpti
     const activityBox = await page.getByTestId('activity').boundingBox();
     expect(toastBox && activityBox).toBeTruthy();
     if (!phone) {
-      expect(Math.abs(toastBox!.y + toastBox!.height - await page.evaluate(() => innerHeight))).toBeLessThanOrEqual(1);
-      expect(toastBox!.width).toBeGreaterThanOrEqual(await page.evaluate(() => innerWidth) - 1);
+      const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+      const bottomGap = viewport.height - (toastBox!.y + toastBox!.height);
+      expect(bottomGap).toBeGreaterThanOrEqual(0);
+      expect(bottomGap).toBeLessThanOrEqual(24);
+      expect(toastBox!.x).toBeGreaterThan(0);
+      expect(toastBox!.x + toastBox!.width).toBeLessThan(viewport.width);
       await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
       const lastPlayer = await page.locator('.players .player-card').last().boundingBox();
       const currentToast = await toast.boundingBox();

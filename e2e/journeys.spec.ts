@@ -224,7 +224,7 @@ test('server timer survives reload and another device, freezes at close, display
     await money(page, player.id, '30', { kind: 'Cash out' });
     const before = await current(page);
     await page.getByRole('button', { name: 'Per hour', exact: true }).click();
-    await expect(page.getByTestId(`result-${player.id}`)).toContainText('/hour');
+    await expect(page.getByTestId(`result-${player.id}`)).toContainText('Under 1 min');
     await page.getByRole('button', { name: 'BB', exact: true }).click();
     await expect(page.getByTestId(`result-${player.id}`)).toContainText('No big blind set');
     await page.getByRole('button', { name: 'Total', exact: true }).click();

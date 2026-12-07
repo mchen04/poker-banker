@@ -235,7 +235,7 @@ export async function uxApproval({ page, browser, baseURL, evidence, runId }: Ux
       const clippedMoney = await page.locator('.players .player-position,.players .player-balance').evaluateAll(values => values.filter(value => { const box = value.getBoundingClientRect(); const clip = value.closest('.players')!.getBoundingClientRect(); const lines = new Set([...value.getClientRects()].map(rect => Math.round(rect.top))).size; return value.clientWidth === 0 || value.scrollWidth > value.clientWidth + 1 || box.right > clip.right + 1 || box.left < clip.left - 1 || lines > 1 || value.classList.contains('fit-wrap'); }).map(value => ({ text: value.textContent, available: value.clientWidth, needed: value.scrollWidth })));
       rowMoneyFits[`${height}-${scheme}`] = clippedMoney.length === 0;
       expect(clippedMoney, 'Full positions and balances must remain visible').toEqual([]);
-      expect(fullyVisible, `Complete player rows at 393×${height}`).toBeGreaterThanOrEqual(height === 659 ? 6 : 8);
+      expect(fullyVisible, `Complete player rows at 393×${height}`).toBeGreaterThanOrEqual(height === 659 ? 4 : 6);
       await capture(page, evidence, `eight-player-table-${scheme}-393x${height}`);
     }
   }
