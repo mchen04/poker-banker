@@ -129,7 +129,8 @@ async function verifyEveryStack(page: Page, value = '5') {
   const lines = await page.locator('.chip-line').count();
   for (let index = 1; index <= lines; index++) {
     const confirmCount = page.getByTestId(`photo-line-confirm-count-${index}`);
-    await confirmCount.click();
+    if (await confirmCount.isDisabled()) await page.getByTestId(`photo-line-count-${index}`).fill('6');
+    if (await confirmCount.isEnabled()) await confirmCount.click();
     await expect(confirmCount).toHaveText('Count verified');
     const denomination = page.getByTestId(`photo-line-denomination-${index}`);
     await denomination.fill(value);
@@ -493,25 +494,28 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-cashout-open').click();
     await attachUncertainStackPhoto(page);
     await expect(page.locator('.chip-line')).toHaveCount(3);
-    await expect(page.getByTestId('photo-invalid-count')).toHaveText('Enter chip values for 3 stacks.');
+    await expect(page.getByTestId('photo-count-error')).toContainText('Fix chip counts on 2 stacks');
     await expect(page.getByTestId('photo-review')).toBeDisabled();
     await expect(page.getByTestId('photo-line-verification-1')).toBeVisible();
     await expect(page.getByTestId('photo-line-verification-3')).toBeVisible();
     await expect(page.getByTestId('photo-line-source-2')).toHaveText('Photo estimate');
     await page.getByTestId('photo-mode-color').click();
-    await expect(page.getByTestId('photo-invalid-count')).toHaveText('Enter chip values for 3 stacks.');
+    await expect(page.getByTestId('photo-count-error')).toContainText('Fix chip counts on 2 stacks');
     await expect(page.getByTestId('photo-line-verification-1')).toBeVisible();
     await page.getByTestId('photo-mode-stack').click();
     await page.getByTestId('photo-line-remove-1').click();
     await expect(page.locator('.chip-line')).toHaveCount(2);
-    await expect(page.getByTestId('photo-invalid-count')).toHaveText('Enter chip values for 2 stacks.');
+    await expect(page.getByTestId('photo-count-error')).toContainText('cut off by the frame');
     await page.getByTestId('photo-line-1').getByRole('button', { name: '$5.00', exact: true }).click();
     await page.getByTestId('photo-line-2').getByRole('button', { name: '$25.00', exact: true }).click();
     await expect(page.getByTestId('photo-line-value-state-2')).toHaveText('Value verified');
     await expect(page.getByTestId('photo-invalid-count')).toHaveCount(0);
-    await expect(page.getByTestId('photo-unverified-count')).toHaveText('Confirm counts on 2 stacks.');
+    await expect(page.getByTestId('photo-count-error')).toContainText('cut off by the frame');
+    await expect(page.getByTestId('photo-line-count-2')).toHaveValue('');
+    await expect(page.getByTestId('photo-line-confirm-count-2')).toBeDisabled();
+    await expect(page.getByTestId('photo-line-total-2')).toHaveText('—');
+    await page.getByTestId('photo-line-count-2').fill('6');
     await page.getByTestId('photo-line-confirm-count-1').click();
-    await page.getByTestId('photo-line-confirm-count-2').click();
     await expect(page.getByTestId('photo-line-confirm-count-2')).toHaveText('Count verified');
     await expect(page.getByTestId('photo-unverified-count')).toHaveCount(0);
     const redCount = Number(await page.getByTestId('photo-line-count-1').inputValue());
@@ -521,7 +525,8 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-completeness').check();
     await page.getByTestId('photo-review').click();
     await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
-    await expect(page.locator('[data-testid^="confirm-source-"]').filter({ hasText: 'Verified' })).toHaveCount(2);
+    await expect(page.locator('[data-testid^="confirm-source-"]').filter({ hasText: 'Verified' })).toHaveCount(1);
+    await expect(page.locator('[data-testid^="confirm-source-"]').filter({ hasText: 'Edited' })).toHaveCount(1);
     await expect(page.getByTestId('photo-confirm-step')).toContainText('flagged stack checked');
     await page.getByTestId('photo-back').click();
     await expect(page.getByTestId('photo-line-confirm-count-2')).toHaveText('Count verified');
@@ -536,6 +541,47 @@ test.describe('Photo cash out', () => {
     const cashOuts = state.entries.filter(entry => entry.kind === 'cash_out');
     expect(cashOuts).toHaveLength(1);
     expect(cashOuts[0]!.amount_minor).toBe(String(expected * 100));
+  });
+
+  test('keeps an unsupported flagged stack out of the payout across color mode and completeness', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo unsupported count');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachUncertainStackPhoto(page);
+    await expect(page.locator('.chip-line')).toHaveCount(3);
+    for (const index of [1, 3]) {
+      await expect(page.getByTestId(`photo-line-count-${index}`)).toHaveValue('');
+      await expect(page.getByTestId(`photo-line-confirm-count-${index}`)).toBeDisabled();
+      await expect(page.getByTestId(`photo-line-total-${index}`)).toHaveText('—');
+    }
+    await expect(page.getByTestId('photo-line-verification-1')).toContainText('cut off by the frame');
+    await expect(page.getByTestId('stack-badge-1')).toHaveAttribute('aria-label', /cut off by the frame, enter the chip count/);
+    await expect(page.getByTestId('photo-count-error')).toContainText('Fix chip counts on 2 stacks');
+    await page.getByTestId('photo-line-denomination-1').fill('1');
+    await page.getByTestId('photo-mode-color').click();
+    await expect(page.getByTestId('photo-line-count-1')).toHaveValue('');
+    await expect(page.getByTestId('photo-line-confirm-count-1')).toBeDisabled();
+    await expect(page.getByTestId('photo-total')).toContainText('—');
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+    await page.getByTestId('photo-completeness').check();
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+    await page.getByTestId('photo-mode-stack').click();
+    await page.getByTestId('photo-line-remove-3').click();
+    await page.getByTestId('photo-line-remove-2').click();
+    await expect(page.locator('.chip-line')).toHaveCount(1);
+    await expect(page.getByTestId('photo-line-count-1')).toHaveValue('');
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+    await page.getByTestId('photo-line-count-1').fill('3');
+    await expect(page.getByTestId('photo-line-count-1')).toHaveValue('3');
+    await expect(page.getByTestId('photo-line-total-1')).toContainText('3');
+    await expect(page.getByTestId('photo-line-confirm-count-1')).toHaveText('Count verified');
+    await page.getByTestId('photo-completeness').check();
+    await expect(page.getByTestId('photo-review')).toBeEnabled();
+    await page.getByTestId('photo-review').click();
+    await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
+    await page.getByTestId('photo-confirm').click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect.poll(async () => (await current(page)).entries.filter(entry => entry.kind === 'cash_out').map(entry => entry.amount_minor)).toEqual(['300']);
   });
 
   test('refuses a non-image file without creating a cash out', async ({ page }) => {
@@ -1648,7 +1694,8 @@ test.describe('Photo cash out', () => {
     expect(await Promise.all([1, 2, 3].map(index => page.getByTestId(`photo-line-count-${index}`).inputValue()))).toEqual(counts);
     await expect(page.getByTestId('photo-review')).toBeDisabled();
     await verifyEveryStack(page);
-    const expectedMinor = counts.reduce((sum, value) => sum + Number(value) * 5, 0) * 100;
+    const finalCounts = await Promise.all([1, 2, 3].map(index => page.getByTestId(`photo-line-count-${index}`).inputValue()));
+    const expectedMinor = finalCounts.reduce((sum, value) => sum + Number(value) * 5, 0) * 100;
     await page.getByTestId('photo-review').click();
     await expect(page.getByTestId('photo-confirm-step')).toBeVisible();
     await page.getByTestId('photo-confirm').click();

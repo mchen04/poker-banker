@@ -19,6 +19,7 @@ import {
   lineTotal,
   lineValueInvalid,
   linesFromDetections,
+  stackCountUnsupported,
   unconfirmedCount,
   normalizeCount,
   normalizeDenomination,
@@ -85,6 +86,7 @@ function flaggedReview(): PhotoCashoutState {
 function pricedFlagged(): PhotoCashoutState {
   let state = enter(flaggedReview(), 'detected-1', '5');
   state = enter(state, 'detected-2', '1.25');
+  state = photoCashoutReducer(state, { type: 'count', id: 'detected-2', count: '20' });
   state = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-1' });
   state = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-2' });
   return complete(state);
@@ -303,6 +305,8 @@ describe('photo cash-out denomination validation', () => {
     let state = flaggedReview();
     expect(lineProvenance(state.lines[0]!)).toBe('Photo estimate');
     expect(lineProvenance(state.lines[1]!)).toBe('Photo estimate');
+    state = photoCashoutReducer(state, { type: 'count', id: 'detected-2', count: '20' });
+    expect(lineProvenance(state.lines[1]!)).toBe('Edited');
     state = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-2' });
     expect(lineProvenance(state.lines[1]!)).toBe('Verified');
     state = enter(state, 'detected-2', '5');
@@ -647,13 +651,13 @@ describe('photo cash-out line verification', () => {
     state = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-1' });
     expect(unconfirmedCount(state.lines)).toBe(1);
     expect(confirmableTotalText(state.lines)).toBe('5000');
-    expect(cashoutTotalText(state.lines)).toBe('7000');
+    expect(cashoutTotalText(state.lines)).toBe('5000');
     const blocked = photoCashoutReducer(state, { type: 'review' });
     expect(blocked.phase).toBe('review');
-    expect(blocked.error).toContain('explicit count and value confirmation');
+    expect(blocked.error).toContain('photo count the chips do not support');
     const plan = planCashout(state, table());
     expect(plan.ok).toBe(false);
-    if (!plan.ok) expect(plan.error).toContain('Confirm the count and value of every stack');
+    if (!plan.ok) expect(plan.error).toContain('cannot support a count');
   });
 
   it('still blocks after only the count or only the denomination is verified', () => {
@@ -669,6 +673,7 @@ describe('photo cash-out line verification', () => {
 
   it('passes once the count and value are explicitly verified or the flagged line is removed', () => {
     let state = enter(flaggedReview(), 'detected-1', '5');
+    state = photoCashoutReducer(state, { type: 'count', id: 'detected-2', count: '20' });
     state = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-1' });
     state = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-2' });
     state = enter(state, 'detected-2', '1');
@@ -689,7 +694,8 @@ describe('photo cash-out line verification', () => {
   it('preserves unresolved and resolved verification through mode switches and back to stacks', () => {
     const unresolved = photoCashoutReducer(photoCashoutReducer(flaggedReview(), { type: 'mode', mode: 'color' }), { type: 'mode', mode: 'stack' });
     expect(unresolved.lines[1]).toMatchObject({ needsVerification: true, countConfirmed: false, denominationConfirmed: false, confidence: 'low', flags: ['no_layers'] });
-    let state = photoCashoutReducer(flaggedReview(), { type: 'confirmCount', id: 'detected-2' });
+    let state = photoCashoutReducer(flaggedReview(), { type: 'count', id: 'detected-2', count: '20' });
+    state = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-2' });
     state = enter(state, 'detected-2', '1');
     state = photoCashoutReducer(photoCashoutReducer(state, { type: 'mode', mode: 'color' }), { type: 'mode', mode: 'stack' });
     expect(state.lines[1]).toMatchObject({ needsVerification: true, countConfirmed: true, denominationConfirmed: true, source: 'verified' });
@@ -850,5 +856,90 @@ describe('photo cash-out unsupported silhouette regions', () => {
     const settled = reconciled.lines.find(line => line.stackId === 'a')!;
     expect(settled.count).toBe(14);
     expect(lineTotal(settled)).toBe(35000n);
+  });
+});
+
+describe('photo cash-out unsupported count evidence', () => {
+  const unsupported = (flags: DetectedStack['flags'], rawCount = 27): DetectedStack => ({ ...stack('a', 'black', { x: 20, y: 30, width: 240, height: 200 }, rawCount), confidence: 'low', flags });
+  const begin = (detections: DetectedStack[], mode: 'stack' | 'color' = 'stack'): PhotoCashoutState => {
+    const state = photoCashoutReducer(initialPhotoCashout(bindPhotoCashout(table(), 'p1', 'op-1'), currency), { type: 'detections', currency, photo: { width: 600, height: 400 }, detections });
+    return mode === 'color' ? photoCashoutReducer(state, { type: 'mode', mode }) : state;
+  };
+
+  it('keeps a black_three 600px dimmer pitch mismatch blank and non-payable in both modes', () => {
+    for (const mode of ['stack', 'color'] as const) {
+      const [line] = linesFromDetections([unsupported(['pitch_mismatch', 'top_down'])], currency);
+      expect(line, mode).toMatchObject({ count: 0, countText: '', countConfirmed: false, needsVerification: true, confidence: 'low' });
+      expect(line!.countError, mode).toContain('uneven layer spacing');
+      expect(line!.countError, mode).toContain('top-down view');
+      expect(lineTotal(line!), mode).toBe(0n);
+      let state = photoCashoutReducer(begin([unsupported(['pitch_mismatch', 'top_down'])], mode), { type: 'denomination', id: 'detected-1', denomination: '1' });
+      expect(state.lines[0]!.denominationConfirmed, mode).toBe(true);
+      expect(confirmableTotalText(state.lines), mode).toBe('0');
+      const confirmed = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-1' });
+      expect(confirmed.lines[0]!.countConfirmed, mode).toBe(false);
+      expect(confirmed.error, mode).toContain('uneven layer spacing');
+      const certified = complete(confirmed);
+      expect(certified.completenessConfirmed, mode).toBe(true);
+      expect(confirmableTotalText(certified.lines), mode).toBe('0');
+      expect(cashoutTotalText(certified.lines), mode).toBe('0');
+      const blockedReview = photoCashoutReducer(certified, { type: 'review' });
+      expect(blockedReview.phase, mode).toBe('review');
+      expect(blockedReview.error, mode).toContain('uneven layer spacing');
+      const freeze = photoCashoutReducer(certified, { type: 'freeze', currency });
+      expect(freeze.frozen, mode).toBe(false);
+      expect(freeze.error, mode).toContain('uneven layer spacing');
+      const blockedPlan = planCashout(certified, table());
+      expect(blockedPlan.ok, mode).toBe(false);
+      if (!blockedPlan.ok) expect(blockedPlan.error, mode).toContain('uneven layer spacing');
+      const entered = photoCashoutReducer(certified, { type: 'count', id: 'detected-1', count: '3' });
+      expect(entered.lines[0], mode).toMatchObject({ count: 3, countText: '3', countError: null, countConfirmed: true });
+      expect(lineTotal(entered.lines[0]!), mode).toBe(300n);
+      expect(confirmableTotalText(entered.lines), mode).toBe('300');
+      const reviewed = photoCashoutReducer(entered, { type: 'review' });
+      expect(reviewed.phase, mode).toBe('confirm');
+      const paid = planCashout(reviewed, table());
+      expect(paid.ok, mode).toBe(true);
+      if (paid.ok) expect(paid.entry.amount_minor, mode).toBe('300');
+    }
+  });
+
+  it('treats every unsupported flag family as non-payable until the banker enters the count', () => {
+    const families: DetectedStack['flags'][] = [['edge_cut'], ['top_down'], ['pitch_mismatch'], ['no_layers'], ['low_contrast'], ['reflection'], ['sparse_fill'], ['dark_stripes']];
+    for (const flags of families) {
+      const detection = unsupported(flags, 9);
+      expect(stackCountUnsupported(detection), flags.join()).toBe(true);
+      const [line] = linesFromDetections([detection], currency);
+      expect(line!.count, flags.join()).toBe(0);
+      expect(line!.countText, flags.join()).toBe('');
+      expect(line!.countError, flags.join()).toBeTruthy();
+      expect(lineTotal(line!), flags.join()).toBe(0n);
+      let state = photoCashoutReducer(begin([detection]), { type: 'denomination', id: 'detected-1', denomination: '1' });
+      state = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-1' });
+      expect(state.lines[0]!.countConfirmed, flags.join()).toBe(false);
+      expect(confirmableTotalText(state.lines), flags.join()).toBe('0');
+      expect(photoCashoutReducer(complete(state), { type: 'review' }).phase, flags.join()).toBe('review');
+      const entered = photoCashoutReducer(complete(photoCashoutReducer(state, { type: 'count', id: 'detected-1', count: '4' })), { type: 'review' });
+      expect(lineTotal(entered.lines[0]!), flags.join()).toBe(400n);
+      expect(confirmableTotalText(entered.lines), flags.join()).toBe('400');
+      expect(entered.phase, flags.join()).toBe('confirm');
+      const paid = planCashout(entered, table());
+      expect(paid.ok, flags.join()).toBe(true);
+      if (paid.ok) expect(paid.entry.amount_minor, flags.join()).toBe('400');
+    }
+  });
+
+  it('still prefills and one-click confirms clear medium-confidence stacks', () => {
+    for (const rawCount of [4, 15, 20]) {
+      const clear: DetectedStack = { ...stack('a', 'red', { x: 0, y: 0, width: 10, height: 10 }, rawCount), confidence: 'medium', flags: [] };
+      expect(stackCountUnsupported(clear), String(rawCount)).toBe(false);
+      const [line] = linesFromDetections([clear], currency);
+      expect(line, String(rawCount)).toMatchObject({ count: rawCount, countText: String(rawCount), countError: null, countConfirmed: false });
+      expect(lineCountInvalid(line!), String(rawCount)).toBe(false);
+      let state = photoCashoutReducer(begin([clear]), { type: 'denomination', id: 'detected-1', denomination: '1' });
+      state = photoCashoutReducer(state, { type: 'confirmCount', id: 'detected-1' });
+      expect(state.lines[0]!.countConfirmed, String(rawCount)).toBe(true);
+      expect(confirmableTotalText(state.lines), String(rawCount)).toBe(String(rawCount * 100));
+    }
   });
 });
