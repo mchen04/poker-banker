@@ -1846,6 +1846,80 @@ test.describe('Photo cash out', () => {
     await expect(page.locator('[data-testid^="inspect-badge-"]')).toHaveCount(2);
   });
 
+  test('fits the whole photo and its rail inside the inspector at every viewport', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo inspector fit');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachUncertainStackPhoto(page);
+    await page.getByTestId('photo-inspect-open').click();
+    const dialog = page.getByTestId('photo-inspect');
+    await expect(dialog).toBeVisible();
+    const measure = (label: string) => dialog.evaluate((element, tag) => {
+      const scroll = element.querySelector('.photo-inspect-scroll') as HTMLElement;
+      const bounds = scroll.getBoundingClientRect();
+      const image = element.querySelector('img.photo-frame')!.getBoundingClientRect();
+      const stage = element.querySelector('.photo-inspect-stage')!.getBoundingClientRect();
+      const rail = element.querySelector('.stack-tag-rail')?.getBoundingClientRect() ?? null;
+      const fits = (rect: DOMRect) => rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1 && rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1;
+      return {
+        label: tag,
+        scrollWidth: scroll.scrollWidth,
+        clientWidth: scroll.clientWidth,
+        scrollHeight: scroll.scrollHeight,
+        clientHeight: scroll.clientHeight,
+        imageFits: fits(image),
+        stageFits: fits(stage),
+        railFits: !rail || fits(rail),
+      };
+    }, label);
+    const assertFit = async (label: string) => {
+      const result = await measure(label);
+      expect(result.scrollWidth, `${result.label} width`).toBeLessThanOrEqual(result.clientWidth + 1);
+      expect(result.scrollHeight, `${result.label} height`).toBeLessThanOrEqual(result.clientHeight + 1);
+      expect(result.imageFits, `${result.label} image`).toBe(true);
+      expect(result.stageFits, `${result.label} stage`).toBe(true);
+      expect(result.railFits, `${result.label} rail`).toBe(true);
+    };
+    for (const [width, height] of [[568, 320], [320, 568], [393, 852], [1440, 1000]] as const) {
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(250);
+      await assertFit(`${width}x${height} fresh`);
+      await page.getByTestId('inspect-badge-2').click();
+      await page.waitForTimeout(150);
+      await assertFit(`${width}x${height} selected`);
+      await page.getByTestId('photo-inspect-zoom').click();
+      await expect(page.getByTestId('photo-inspect-zoom')).toHaveText('Fit to screen');
+      await page.getByTestId('photo-inspect-zoom').click();
+      await expect(page.getByTestId('photo-inspect-zoom')).toHaveText('Zoom 2×');
+      await page.waitForTimeout(200);
+      await assertFit(`${width}x${height} fit again`);
+      await page.getByTestId('photo-inspect-markers').click();
+      await page.waitForTimeout(200);
+      await assertFit(`${width}x${height} raw`);
+      await page.getByTestId('photo-inspect-markers').click();
+      await page.waitForTimeout(200);
+      await assertFit(`${width}x${height} markers`);
+    }
+  });
+
+  test('keeps an unseparated region out of the by-color total and review', async ({ page }) => {
+    const { player } = await startTable(page, 'Photo unsupported silhouette');
+    await openMoney(page, player.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    await attachAmbiguousStackPhoto(page);
+    await expect(page.getByTestId('photo-line-count-1')).toHaveValue('');
+    await expect(page.getByTestId('photo-total')).toContainText('—');
+    await page.getByTestId('photo-mode-color').click();
+    await page.getByTestId('photo-line-denomination-1').fill('5');
+    await expect(page.getByTestId('photo-line-total-1')).toContainText('—');
+    await expect(page.getByTestId('photo-total')).toContainText('—');
+    await expect(page.getByTestId('photo-review')).toBeDisabled();
+    await expect(page.getByTestId('photo-count-error')).toContainText('Undecidable stack boundary');
+    await page.getByTestId('photo-line-count-1').fill('10');
+    await expect(page.getByTestId('photo-line-total-1')).toContainText('50');
+    await expect(page.getByTestId('photo-total')).toContainText('50');
+  });
+
   test('returns to the table without a scroll jump after saving and correcting a cash-out', async ({ page }) => {
     const { player } = await startTable(page, 'Photo scroll restore');
     await openMoney(page, player.id, 'Cash out');

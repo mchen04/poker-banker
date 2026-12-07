@@ -661,6 +661,15 @@ select:disabled { opacity: 1; color: var(--muted); background-color: var(--subtl
 .sheet-backdrop[data-compact='true'] .photo-confirm .hint { margin: 0; font-size: var(--text-caption); line-height: var(--leading-caption); }
 .sheet-backdrop[data-compact='true'] .photo-confirm .payment-methods { margin: var(--space-1) 0; }
 .sheet-backdrop[data-compact='true'] .photo-confirm .confirm-total strong { font-size: var(--text-headline); line-height: var(--leading-headline); }
+@media (max-height: 520px) and (min-width: 480px) {
+  .photo-inspect { display: grid; grid-template-columns: minmax(0, 220px) minmax(0, 1fr); grid-template-rows: auto auto auto minmax(0, 1fr); align-items: start; column-gap: var(--space-2); }
+  .photo-inspect-header { grid-column: 1; grid-row: 1; }
+  .photo-inspect-toolbar { grid-column: 1; grid-row: 2; }
+  .photo-inspect-select { grid-column: 1; grid-row: 3; max-height: 92px; overflow-y: auto; }
+  .photo-inspect-selection { grid-column: 1; grid-row: 4; margin: 0; }
+  .photo-inspect-scroll { grid-column: 2; grid-row: 1 / 5; align-self: stretch; min-height: 0; height: 100%; }
+}
+
 @media (max-height: 520px) {
   .photo-cashout { --photo-stage-height: max(56px, min(calc(32vh - 26px), 214px)); }
   .photo-confirm-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { currentTableScroll } from './scroll';
 import type { SessionState } from '../domain/session';
 import { bankerClient, blockBankerWork, clearBankerData, discoverAccount, discardItem, draftKey, enqueuedAt, outboxUncertain, invalidateBankerWork, listOutbox, listSubmittedDrafts, listSnapshots, pollSession, readBankerWork, readDraft, readSnapshot, replaySubmittedDraft, requestPersistence, resumeBankerWork, retryItem, storeSnapshot, syncOutbox, verifyBankerWork, type Banker, type BankerWork, type DraftCursor, type OutboxItem, type SubmittedDraft } from './data';
 import { usePwaUpdate } from './pwa';
@@ -106,7 +107,7 @@ export function App() {
   current.current = state; chosen.current = sessionId; activeBanker.current = banker;
   const pwa = usePwaUpdate({ sheetOpen: sheet !== null || childDialog || checking || loggingOut || formBusy || recovery !== null || authCodesVisible || accountChanged || checkingForm || (!banker && !viewerToken), outboxCount: pending.length, busy: checking || loggingOut || formBusy || undoBusy || reloadingAccount || checkingForm });
   const dialogChange = useCallback((open: boolean) => { if (epoch.current === renderEpoch) setChildDialog(open); }, [renderEpoch]);
-  const notify = useCallback((text: string, target?: { playerId?: string; entryId?: string }, scrollY = window.scrollY) => { setNotice(text); setNoticeSequence(value => value + 1); setUndoSave(null); setRestoreUndo(null); setNoticeTiming(false); noticeTarget.current = target ? { ...target, scrollY } : null; }, []);
+  const notify = useCallback((text: string, target?: { playerId?: string; entryId?: string }, scrollY = currentTableScroll()) => { setNotice(text); setNoticeSequence(value => value + 1); setUndoSave(null); setRestoreUndo(null); setNoticeTiming(false); noticeTarget.current = target ? { ...target, scrollY } : null; }, []);
   const offerUndo = useCallback((text: string, undo: RestoreUndo, target?: { playerId?: string; entryId?: string; selector?: string }, scrollY?: number) => { const account = activeBanker.current; notify(text, target, scrollY); if (account) setRestoreUndo({ ...undo, bankerId: account.id, opId: crypto.randomUUID() }); }, [notify]);
   const noticePaused = !!sheet || childDialog || noticeHovered || noticeFocused || noticePressed || undoBusy;
   useEffect(() => {
@@ -130,11 +131,12 @@ export function App() {
       const element = candidates.map(candidate => document.querySelector<HTMLElement>(candidate)).find(Boolean) ?? null;
       if (!element) return;
       const padding = Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingBottom) || 0;
+      const paddingTop = Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
       const toastTop = document.querySelector('.notice')?.getBoundingClientRect().top ?? Number.POSITIVE_INFINITY;
       const limit = Math.min(window.innerHeight - padding, toastTop);
       const rect = element.getBoundingClientRect();
-      if (rect.top >= 0 && rect.bottom <= limit) return;
-      window.scrollBy(0, rect.bottom > limit ? rect.bottom - limit : rect.top);
+      if (rect.top >= paddingTop && rect.bottom <= limit) return;
+      window.scrollBy(0, rect.bottom > limit ? rect.bottom - limit : rect.top - paddingTop);
     }, 100);
     return () => window.clearTimeout(timer);
   }, [notice, noticeSequence]);

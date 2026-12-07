@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { analyzeChipPixels, type AnalyzeOptions } from '../src/client/photo-cashout/vision';
-import type { DetectedStack } from '../src/domain/photo-cashout';
+import { linesFromDetections, type DetectedStack } from '../src/domain/photo-cashout';
 
 type GtStack = { color: string; position: string; count: number };
 type GtPhoto = { id: string; file: string; category: string; has_occlusion: boolean; countable_stacks: GtStack[]; occluded_stacks: GtStack[] };
@@ -134,13 +134,18 @@ function averageColor(stacks: DetectedStack[], color: string) {
 
 function evaluate(stacks: DetectedStack[], photo: GtPhoto) {
   const used = new Set<DetectedStack>();
-  const perStack: { position: string; color: string; expected: number; detected: number | null; matched: boolean; exact: boolean; error: number; confidence: string | null }[] = [];
+  const lines = linesFromDetections(stacks, 'USD');
+  const payableOf = (stack: DetectedStack) => {
+    const index = stacks.indexOf(stack);
+    return index >= 0 && lines[index]?.countText !== '';
+  };
+  const perStack: { position: string; color: string; expected: number; detected: number | null; matched: boolean; exact: boolean; error: number; confidence: string | null; payable: boolean }[] = [];
   for (const gt of photo.countable_stacks) {
     const pool = averageColor(stacks, gt.color).filter(candidate => !used.has(candidate));
     const match = pool[0] ?? null;
     if (match) used.add(match);
     const error = match ? Math.abs(match.rawCount - gt.count) : 0;
-    perStack.push({ position: gt.position, color: gt.color, expected: gt.count, detected: match?.rawCount ?? null, matched: Boolean(match), exact: Boolean(match) && error === 0, error, confidence: match?.confidence ?? null });
+    perStack.push({ position: gt.position, color: gt.color, expected: gt.count, detected: match?.rawCount ?? null, matched: Boolean(match), exact: Boolean(match) && error === 0, error, confidence: match?.confidence ?? null, payable: match ? payableOf(match) : false });
   }
   const matched = perStack.filter(stack => stack.matched);
   const exact = perStack.filter(stack => stack.exact);
@@ -152,6 +157,7 @@ function evaluate(stacks: DetectedStack[], photo: GtPhoto) {
     coverage: photo.countable_stacks.length ? matched.length / photo.countable_stacks.length : 0,
     exactRate: photo.countable_stacks.length ? exact.length / photo.countable_stacks.length : 0,
     wrongEstimates: wrong.length,
+    payableWrongEstimates: wrong.filter(stack => stack.payable).length,
     mae: matched.length ? matched.reduce((total, stack) => total + stack.error, 0) / matched.length : null,
     abstained: matched.length === 0,
   };
@@ -169,6 +175,7 @@ function summarize(rows: ReturnType<typeof evaluate>[]) {
     coverageRate: stacks ? matched / stacks : 0,
     exactCountRate: stacks ? exact / stacks : 0,
     wrongEstimates: wrong,
+    payableWrongEstimates: rows.reduce((total, row) => total + row.stacks.filter(stack => stack.matched && !stack.exact && stack.payable).length, 0),
     mae: matched ? error / matched : null,
     frameAbstentions: rows.filter(row => row.abstained).length,
   };
@@ -192,7 +199,7 @@ function main() {
           const stacks = analyze(light(resized, lighting.factor, lighting.offset));
           const result = evaluate(stacks, photo);
           rows.push(result);
-          cells.push({ size: size ?? 'native', lighting: lighting.id, detected: result.detected, extras: result.extras, coverage: Number(result.coverage.toFixed(3)), exact_rate: Number(result.exactRate.toFixed(3)), wrong_estimates: result.wrongEstimates, abstained: result.abstained, stacks: result.stacks, flags: stacks.flatMap(stack => [...new Set(stack.flags)]) });
+          cells.push({ size: size ?? 'native', lighting: lighting.id, detected: result.detected, extras: result.extras, coverage: Number(result.coverage.toFixed(3)), exact_rate: Number(result.exactRate.toFixed(3)), wrong_estimates: result.wrongEstimates, payable_wrong_estimates: result.payableWrongEstimates, abstained: result.abstained, stacks: result.stacks, flags: stacks.flatMap(stack => [...new Set(stack.flags)]) });
         }
       }
       report.countable.push({ id: photo.id, category: photo.category, has_occlusion: photo.has_occlusion, ground_truth: photo.countable_stacks, summary: summarize(rows), cells });

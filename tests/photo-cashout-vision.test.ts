@@ -1472,3 +1472,77 @@ describe('photo cash-out mid-stack covers', () => {
     for (const width of [120, 240]) expectUnresolved(frame(width < 200 ? 380 : 520, 8, width, 8, 'full', [82, 84, 88]), `width=${width}`);
   });
 });
+
+describe('photo cash-out single-stack evidence', () => {
+  const red: readonly [number, number, number] = [176, 46, 52];
+  const build = (width: number, height: number) => {
+    const image = syntheticScene(width, height);
+    return { image, paint: (chips: number, left: number, top: number, chipHeight: number, bodyWidth: number) => paintSeamStack(image, chips, left, top, chipHeight, bodyWidth, red) };
+  };
+  const payable = (image: { rgba: Uint8ClampedArray; width: number; height: number }) => {
+    const stacks = analyzeChipPixels(image.rgba, image.width, image.height);
+    const lines = linesFromDetections(stacks, 'USD');
+    return { stacks, lines };
+  };
+
+  it('flags staggered same-colour stacks as an unsupported single region', () => {
+    const { image, paint } = build(380, 300);
+    paint(12, 100, 60, 12, 119);
+    paint(6, 150, 156, 12, 119);
+    const { stacks, lines } = payable(image);
+    expect(stacks).toHaveLength(1);
+    expect(stacks[0]!.flags).toContain('unseparated');
+    expect(stacks[0]!.confidence).toBe('low');
+    expect(lines[0]!.count).toBe(0);
+    expect(lines[0]!.countText).toBe('');
+    expect(lines[0]!.countError).toBeTruthy();
+  });
+
+  it('flags staggered pairs across varied offsets, heights and narrow foregrounds', () => {
+    for (const [backChips, backLeft, backTop, frontChips, frontLeft, frontTop, frontWidth] of [
+      [12, 100, 60, 6, 150, 156, 119],
+      [12, 100, 60, 6, 150, 156, 55],
+      [10, 90, 80, 5, 130, 150, 100],
+      [15, 120, 40, 8, 170, 140, 130],
+      [20, 80, 30, 10, 160, 170, 150],
+    ] as const) {
+      const { image, paint } = build(420, 340);
+      paint(backChips, backLeft, backTop, 10, 79);
+      paint(frontChips, frontLeft, frontTop, 10, frontWidth);
+      const { stacks, lines } = payable(image);
+      expect(stacks.length, `staggered ${backChips}/${frontChips}`).toBeGreaterThanOrEqual(1);
+      const sole = stacks.length === 1 ? stacks[0]! : null;
+      if (sole) expect(sole.flags.some(flag => flag === 'unseparated' || flag === 'occluded'), `staggered ${backChips}/${frontChips} flagged`).toBe(true);
+      for (const [index, line] of lines.entries()) {
+        const flagged = stacks[index]!.flags.some(flag => flag === 'unseparated' || flag === 'occluded');
+        expect(line.countText !== '', `staggered ${backChips}/${frontChips} line ${index}`).toBe(!flagged);
+      }
+    }
+  });
+
+  it('keeps a clear isolated stack clean and payable', () => {
+    const { image, paint } = build(380, 300);
+    paint(12, 100, 60, 12, 119);
+    const { stacks, lines } = payable(image);
+    expect(stacks).toHaveLength(1);
+    expect(stacks[0]!.rawCount).toBe(12);
+    expect(stacks[0]!.flags).not.toContain('unseparated');
+    expect(stacks[0]!.flags).not.toContain('occluded');
+    expect(stacks[0]!.confidence).toBe('medium');
+    expect(lines[0]!.countText).toBe('12');
+    expect(lines[0]!.countError).toBeNull();
+  });
+
+  it('keeps two felt-separated stacks separate and payable', () => {
+    const { image, paint } = build(460, 320);
+    paint(10, 60, 120, 10, 99);
+    paint(10, 260, 120, 10, 99);
+    const { stacks, lines } = payable(image);
+    expect(stacks).toHaveLength(2);
+    for (const stack of stacks) {
+      expect(stack.flags).not.toContain('unseparated');
+      expect(stack.rawCount).toBe(10);
+    }
+    expect(lines.map(line => line.countText)).toEqual(['10', '10']);
+  });
+});

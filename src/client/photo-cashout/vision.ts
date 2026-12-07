@@ -1120,6 +1120,31 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (harmonicSeam) count = Math.max(1, Math.min(999, Math.round(stackHeight / seamPitch)));
     const disagreement = repeatedSeams ? Math.abs(fromPeaks - fromPitch) : Math.abs(fromPitch - Math.max(1, fromPeaks));
 
+    let envelopeSpread = 0, silhouetteFill = 1;
+    {
+      const envelopeTops: number[] = [], envelopeBottoms: number[] = [];
+      let filled = 0, cells = 0;
+      for (let x = innerLeft; x <= innerRight; x++) {
+        cells += stackHeight;
+        let first = -1, last = -1;
+        for (let y = top; y <= bottom; y++) {
+          const i = y * workWidth + x;
+          if (mask.values[i]) filled++;
+          if (!mask.values[i] || FAMILIES[mask.families[i]!] !== run.family) continue;
+          if (first < 0) first = y;
+          last = y;
+        }
+        if (first < 0) continue;
+        envelopeTops.push(first);
+        envelopeBottoms.push(last);
+      }
+      if (envelopeTops.length >= 6) {
+        envelopeSpread = Math.max(Math.max(...envelopeTops) - Math.min(...envelopeTops), Math.max(...envelopeBottoms) - Math.min(...envelopeBottoms));
+        silhouetteFill = cells ? filled / cells : 1;
+      }
+    }
+    const inconsistentSilhouette = envelopeSpread > Math.max(10, Math.round(stackHeight * 0.3)) || (stackWidth >= 40 && silhouetteFill < 0.78);
+
     const flags: StackFlag[] = [];
     if (mixed) flags.push('mixed_colors');
     if (darkStripes) flags.push('dark_stripes');
@@ -1139,6 +1164,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (occluder) flags.push('occluded');
     if (run.occluded) flags.push('occluded');
     if (interrupted) flags.push('occluded');
+    if (inconsistentSilhouette) flags.push('unseparated');
     if ((run.ambiguous || joinedSeam) && !flags.includes('unseparated')) flags.push('unseparated');
 
     const centroids: number[] = [];

@@ -157,8 +157,26 @@ function PhotoInspector({ imageUrl, photo, stacks, lines, markers, zoomed, color
   const frameRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [stage, setStage] = useState<StageSize>({ width: 1, height: 1 });
+  const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const boxRefs = useRef<Record<string, SVGRectElement | null>>({});
   const selection = stacks.find(stack => stack.id === selectedId) ?? null;
+  const showMarkers = markers && stacks.length > 0;
+
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const measure = () => setViewport(current => current.width === element.clientWidth && current.height === element.clientHeight ? current : { width: element.clientWidth, height: element.clientHeight });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  const railSpace = showMarkers ? 26 : 0;
+  const fitWidth = viewport.width > 0 && viewport.height > 0 && photo.height > 0
+    ? Math.max(1, Math.min(viewport.width, Math.floor((viewport.height - railSpace) * (photo.width / photo.height))))
+    : 0;
+  const frameStyle = zoomed ? undefined : fitWidth > 0 ? { width: `${fitWidth}px` } : undefined;
 
   useLayoutEffect(() => {
     const element = frameRef.current;
@@ -229,7 +247,7 @@ function PhotoInspector({ imageUrl, photo, stacks, lines, markers, zoomed, color
     </div>}
     {selection && <p className="photo-inspect-selection" role="status" aria-live="polite" data-testid="photo-inspect-selection"><strong>{selection.label}</strong> · {COLOR_LABELS[selection.colorFamily]} · {selection.flags.includes('unseparated') ? (() => { const line = lines.find(item => item.stackId === selection.id); return line && !lineCountInvalid(line) ? `entered ${line.count} chips · check the photo for a missed second stack` : 'undecidable stack boundary · enter the chip count'; })() : `photo estimate ${selection.rawCount} chips${selection.confidence !== 'high' ? ' · needs review' : ''}`}</p>}
     <div className="photo-inspect-scroll" tabIndex={0} ref={scrollRef}>
-      <div className={`photo-inspect-frame${zoomed ? ' is-zoomed' : ''}`}>
+      <div className={`photo-inspect-frame${zoomed ? ' is-zoomed' : ''}`} style={frameStyle}>
         {markers && stacks.length > 0 && <StackTagRail stacks={stacks} photo={photo} stage={stage} prefix="inspect" colors={colors} selectedId={selectedId} />}
         <div className="photo-inspect-stage" ref={frameRef} style={{ aspectRatio: `${photo.width} / ${photo.height}` }}>
           <img className="photo-frame" src={imageUrl} alt={markers && stacks.length > 0 ? 'Chip stacks with numbered detections' : 'Chip stack photo'} decoding="sync" />

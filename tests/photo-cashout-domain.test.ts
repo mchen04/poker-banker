@@ -817,3 +817,38 @@ describe('photo cash-out replacement generation', () => {
     expect(photoCashoutReducer(fresh, { type: 'hand' })).toBe(fresh);
   });
 });
+
+describe('photo cash-out unsupported silhouette regions', () => {
+  function silhouetteState(): PhotoCashoutState {
+    const unresolved: DetectedStack = { ...stack('a', 'red', { x: 10, y: 10, width: 120, height: 80 }, 14), confidence: 'low', flags: ['unseparated'] };
+    const clean = stack('b', 'red', { x: 160, y: 10, width: 60, height: 60 }, 9);
+    return photoCashoutReducer(initialPhotoCashout(bindPhotoCashout(table(), 'p1', 'op-1'), currency), {
+      type: 'detections', currency, photo: { width: 300, height: 200 }, detections: [unresolved, clean],
+    });
+  }
+
+  it('keeps an unseparated region non-payable in stack and colour modes', () => {
+    let state = silhouetteState();
+    const [unresolved, clean] = state.lines;
+    expect(unresolved!.count).toBe(0);
+    expect(unresolved!.countText).toBe('');
+    expect(unresolved!.countError).toBeTruthy();
+    expect(lineTotal(unresolved!)).toBe(0n);
+    expect(clean!.countText).toBe('9');
+    state = photoCashoutReducer(state, { type: 'mode', mode: 'color' });
+    state = photoCashoutReducer(state, { type: 'colorDenomination', color: 'red', denomination: '25' });
+    const priced = state.lines.find(line => line.stackId === 'a')!;
+    const pricedClean = state.lines.find(line => line.stackId === 'b')!;
+    expect(priced.count).toBe(0);
+    expect(lineTotal(priced)).toBe(0n);
+    expect(lineTotal(pricedClean)).toBe(22500n);
+    expect(cashoutTotalText(state.lines)).toBe('22500');
+    const blocked = photoCashoutReducer(photoCashoutReducer(state, { type: 'completeness', confirmed: true }), { type: 'review' });
+    expect(blocked.phase).toBe('review');
+    expect(blocked.error ?? '').not.toBe('');
+    const reconciled = photoCashoutReducer(photoCashoutReducer(state, { type: 'count', id: priced.id, count: '14' }), { type: 'confirmCount', id: priced.id });
+    const settled = reconciled.lines.find(line => line.stackId === 'a')!;
+    expect(settled.count).toBe(14);
+    expect(lineTotal(settled)).toBe(35000n);
+  });
+});

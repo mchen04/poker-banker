@@ -5,6 +5,7 @@ import type { LedgerEntry, SessionState } from '../../domain/session';
 import { currencyExponent, formatMoney } from '../../domain/money';
 import { formatRational, formatSquareRoot, type Rational } from '../../domain/rational';
 import { CloseIcon } from './ui';
+import { rememberTableScroll, tableScroll } from '../scroll';
 
 export type SheetState = { kind: string; player?: string; entry?: string; amount?: string } | null;
 export type RestoreUndo = { path: string; done: string; sessionId: string | null; reopen?: string };
@@ -462,7 +463,10 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
   const closeRef = useRef(close);
   closeRef.current = close;
   useEffect(() => {
-    const savedScrollY = window.scrollY;
+    const self = ref.current;
+    const otherDialog = () => [...document.querySelectorAll('[role="dialog"]')].some(element => element !== self && element.isConnected);
+    if (!otherDialog()) rememberTableScroll(window.scrollY);
+    const savedScrollY = tableScroll();
     const active = document.activeElement as HTMLElement | null;
     const previous = active && active !== document.body && active !== document.documentElement ? active : externalFocus;
     const panel = ref.current;
@@ -520,12 +524,14 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
       const fallback = document.querySelector<HTMLElement>('.notice button') ?? document.querySelector<HTMLElement>('main');
       const candidates = [previous, fallback].filter((element): element is HTMLElement => Boolean(element && element !== document.body && element !== document.documentElement && element.isConnected));
       const settleScroll = () => {
-        if (document.querySelector('[role="dialog"]')) return;
+        if (otherDialog()) return;
+        const offset = window.visualViewport?.offsetTop ?? 0;
         if (Math.abs(window.scrollY - savedScrollY) > 1) window.scrollTo(0, savedScrollY);
+        if (offset > 0) { window.scrollTo(0, savedScrollY + offset); window.scrollTo(0, savedScrollY); }
       };
       const restore = (force: boolean) => {
-        if (document.querySelector('[role="dialog"]')) return;
-        if (Math.abs(window.scrollY - savedScrollY) > 1) window.scrollTo(0, savedScrollY);
+        if (otherDialog()) return;
+        settleScroll();
         const active = document.activeElement;
         if (!force && active && active !== document.body && active !== document.documentElement) return;
         const target = candidates.find(element => element.isConnected && !element.closest('[inert]') && available(element)) ?? candidates.find(element => element.isConnected && !element.closest('[inert]'));
@@ -533,6 +539,8 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
         if (target.tagName === 'MAIN') target.tabIndex = -1;
         target.focus({ preventScroll: true });
       };
+      const focused = document.activeElement as HTMLElement | null;
+      if (focused && self?.contains(focused)) focused.blur();
       settleScroll();
       requestAnimationFrame(() => restore(true));
       setTimeout(() => restore(false), 80);
