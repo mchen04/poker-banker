@@ -13,7 +13,7 @@ test('an offline reload leaves the start unknown until real entry and table time
   await openMoney(page, player.id);
   await typeInput(page.getByTestId('money-amount'), '100');
   await page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: 'Unpaid', exact: true }).click();
-  await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+  await page.getByTestId('money-submit').click();
   await expect(page.getByRole('heading', { name: 'Not saved yet', exact: true })).toBeVisible();
   const stampedTime = await page.evaluate(async () => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open('poker-banker'); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });

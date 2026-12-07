@@ -71,6 +71,16 @@ export const ChevronLeftIcon = () => <Svg><path d="m15 18-6-6 6-6" /></Svg>;
 export const ChevronRightIcon = () => <Svg><path d="m9 6 6 6-6 6" /></Svg>;
 export const CloseIcon = () => <Svg><path d="M18 6 6 18M6 6l12 12" /></Svg>;
 export const TrashIcon = () => <Svg><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" /></Svg>;
+export const SearchIcon = () => <Svg><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></Svg>;
+export const CheckIcon = () => <Svg><path d="m5 12.5 4.5 4.5L19 7.5" /></Svg>;
+
+export function initialOf(name: string) {
+  const first = [...name.trim()][0];
+  return first ? first.toLocaleUpperCase() : '?';
+}
+export function PlayerAvatar({ name, checked = false, size = 'md', className = '' }: { name: string; checked?: boolean; size?: 'sm' | 'md' | 'lg'; className?: string }) {
+  return <span className={`player-avatar avatar-${size} ${className}`.trim()} aria-hidden="true">{initialOf(name)}{checked && <span className="player-avatar-badge"><svg viewBox="0 0 24 24" focusable="false"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg></span>}</span>;
+}
 
 export function TableSkeleton() {
   return <div className="session-board skeleton" aria-busy="true" aria-label="Loading session" data-testid="table-skeleton">

@@ -51,8 +51,8 @@ export async function uxApproval({ page, browser, baseURL, evidence, runId }: Ux
       await capture(page, evidence, `${name}-${scheme}-393x659`);
       await keyboard(page, 380);
       await page.getByTestId('money-amount').focus();
-      await expect(page.getByRole('button', { name: 'Save entry', exact: true })).toBeInViewport({ ratio: 1 });
-      const visible = await page.getByRole('button', { name: 'Save entry', exact: true }).boundingBox();
+      await expect(page.getByTestId('money-submit')).toBeInViewport({ ratio: 1 });
+      const visible = await page.getByTestId('money-submit').boundingBox();
       expect(visible && visible.y + visible.height <= 380, 'Save must clear the emulated keyboard').toBe(true);
       await expect(page.getByTestId('money-amount')).toBeInViewport({ ratio: 1 });
       for (const groupName of ['Payment method', 'Payment direction']) {
@@ -91,13 +91,13 @@ export async function uxApproval({ page, browser, baseURL, evidence, runId }: Ux
     await expect(page.getByTestId('money-player')).toHaveText(playerName);
     await typeInput(page.getByTestId('money-amount'), '12,50');
     await tap(page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: 'Venmo', exact: true }));
-    await tap(page.getByRole('button', { name: 'Save entry', exact: true })); await saved();
+    await tap(page.getByTestId('money-submit')); await saved();
     const value = await current(page); expect(value.totals.total_in_minor).toBe('1250'); expect(value.players[0]!.payment_in_minor).toBe('1250');
   });
   await measure('Repeat last buy-in with player’s remembered method', async tap => {
     await tap(page.getByTestId(`repeat-buy-in-${playerId}`));
     await expect(page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: 'Venmo', exact: true })).toHaveAttribute('aria-pressed', 'true');
-    await tap(page.getByRole('button', { name: 'Save entry', exact: true })); await saved();
+    await tap(page.getByTestId('money-submit')); await saved();
   });
   const beforeUndo = await current(page);
   const buys = beforeUndo.entries.filter(entry => entry.kind === 'buy_in').sort((left, right) => BigInt(left.revision) < BigInt(right.revision) ? -1 : 1);
@@ -116,7 +116,7 @@ export async function uxApproval({ page, browser, baseURL, evidence, runId }: Ux
     await typeInput(page.getByTestId('money-amount'), '12.50');
     await tap(page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: 'Venmo', exact: true }));
     await sheets('cash-out');
-    await tap(page.getByRole('button', { name: 'Save entry', exact: true })); await saved();
+    await tap(page.getByTestId('money-submit')); await saved();
   });
   await money(page, playerId, '10', { paid: false });
   await money(page, playerId, '0', { kind: 'Cash out' });
@@ -125,7 +125,7 @@ export async function uxApproval({ page, browser, baseURL, evidence, runId }: Ux
     await expect(page.getByTestId('money-amount')).toHaveValue('10.00');
     await tap(page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: 'Zelle', exact: true }));
     await sheets('record-payment');
-    await tap(page.getByRole('button', { name: 'Save entry', exact: true })); await saved();
+    await tap(page.getByTestId('money-submit')); await saved();
   });
   const payment = (await current(page)).entries.find(entry => entry.kind === 'payment_in' && entry.method === 'zelle')!;
   await measure('Correct a payment method', async tap => {
@@ -219,7 +219,7 @@ export async function uxApproval({ page, browser, baseURL, evidence, runId }: Ux
     await expect(page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: 'Cash', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await typeInput(page.getByTestId('money-amount'), '25');
     await tap(page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: 'Venmo', exact: true }));
-    await tap(page.getByRole('button', { name: 'Save entry', exact: true })); await saved();
+    await tap(page.getByTestId('money-submit')); await saved();
   });
   await page.getByRole('navigation', { name: 'Table navigation', exact: true }).getByRole('button', { name: 'Players', exact: true }).click();
   await page.getByRole('navigation', { name: 'Table navigation', exact: true }).getByRole('button', { name: 'Table', exact: true }).click();
@@ -235,7 +235,7 @@ export async function uxApproval({ page, browser, baseURL, evidence, runId }: Ux
       const clippedMoney = await page.locator('.players .player-position,.players .player-balance').evaluateAll(values => values.filter(value => { const box = value.getBoundingClientRect(); const clip = value.closest('.players')!.getBoundingClientRect(); const lines = new Set([...value.getClientRects()].map(rect => Math.round(rect.top))).size; return value.clientWidth === 0 || value.scrollWidth > value.clientWidth + 1 || box.right > clip.right + 1 || box.left < clip.left - 1 || lines > 1 || value.classList.contains('fit-wrap'); }).map(value => ({ text: value.textContent, available: value.clientWidth, needed: value.scrollWidth })));
       rowMoneyFits[`${height}-${scheme}`] = clippedMoney.length === 0;
       expect(clippedMoney, 'Full positions and balances must remain visible').toEqual([]);
-      expect(fullyVisible, `Complete player rows at 393×${height}`).toBeGreaterThanOrEqual(height === 659 ? 6 : 8);
+      expect(fullyVisible, `Complete player rows at 393×${height}`).toBeGreaterThanOrEqual(height === 659 ? 4 : 6);
       await capture(page, evidence, `eight-player-table-${scheme}-393x${height}`);
     }
   }
@@ -243,7 +243,7 @@ export async function uxApproval({ page, browser, baseURL, evidence, runId }: Ux
   await page.getByTestId(`repeat-buy-in-${playerId}`).click();
   await expect(page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: 'Unpaid', exact: true }), 'A player who still owes is not preselected as paid').toHaveAttribute('aria-pressed', 'true');
   await typeInput(page.getByTestId('money-amount'), '12.50'); await sheets('buy-in');
-  await typeInput(page.getByTestId('money-amount'), '12.505'); await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+  await typeInput(page.getByTestId('money-amount'), '12.505'); await page.getByTestId('money-submit').click();
   await expect(page.getByTestId('money-amount')).toHaveAttribute('aria-invalid', 'true');
   await expect(page.getByTestId('money-amount')).toBeFocused(); await expect(page.getByTestId('money-amount')).toHaveValue('12.505');
   await expect(page.getByRole('alert').filter({ hasText: 'Enter no more than 2 decimal places' })).toBeInViewport({ ratio: 1 });

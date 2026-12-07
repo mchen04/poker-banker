@@ -127,7 +127,7 @@ export default async function tour({ page, evidence, step }: RecipeContext) {
   await shoot(page, dir, '06-table-mixed-states');
   await shootDesktop(page, dir, '06-table-mixed-states');
   await page.getByTestId(`player-${players[2]!.id}`).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Record payment', exact: true }).click();
+  await page.getByRole('dialog').getByTestId('player-payment-action').click();
   await shoot(page, dir, '07-payment-sheet');
   await dismiss(page);
   await page.getByTestId(`player-${players[0]!.id}`).click();

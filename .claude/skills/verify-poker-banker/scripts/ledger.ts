@@ -22,7 +22,9 @@ export async function ledger({ page, runId, evidence, step, checkState }: Recipe
     else if (paid === true && !method) await page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: 'Cash', exact: true }).click();
     if (method) await page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: method, exact: true }).click();
     await step(`${name}-action`);
-    await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+    const submit = page.getByTestId('money-submit');
+    await expect(submit).toHaveText(new RegExp(`^(Record|Collect|Pay) \\$${amount}\\.00 `));
+    await submit.click();
     await expect(page.getByTestId('saved-confirmation')).toContainText(`$${amount}.00`);
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await step(`${name}-result`);
@@ -39,12 +41,13 @@ export async function ledger({ page, runId, evidence, step, checkState }: Recipe
   await typeInput(page.getByTestId('money-amount'), '40');
   await page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: 'Venmo', exact: true }).click();
   await step('bottom-buy-in-40-venmo-action');
-  await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+  await expect(page.getByTestId('money-submit')).toHaveText(`Record $40.00 buy-in · ${player.display_name} · Venmo`);
+  await page.getByTestId('money-submit').click();
   await expect(page.getByTestId('saved-confirmation')).toContainText('$40.00');
   await expect(page.getByTestId('activity')).toContainText('Venmo');
   await step('bottom-buy-in-confirmed');
   await record('20', 'player-sheet-rebuy', 'Buy-in', false);
-  await expect(page.getByTestId(`player-${player.id}`)).toContainText('Owes $20.00');
+  await expect(page.getByTestId(`player-${player.id}`)).toContainText('Owes bank $20.00');
   await step('player-sheet-rebuy-unpaid-result');
   await record('20', 'payment-zelle', 'Record payment', undefined, 'Zelle');
   await step('payment-zelle-confirmed');

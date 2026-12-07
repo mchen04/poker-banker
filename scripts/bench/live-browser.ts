@@ -82,7 +82,7 @@ export async function liveBrowser(client: LiveClient, fixture: LiveFixture, reco
       if (paid) await banker.page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: 'Cash', exact: true }).click();
       await banker.page.getByText('Record an earlier time or note', { exact: true }).click();
       await banker.page.getByLabel('Note', { exact: true }).fill(note);
-      const button = banker.page.getByRole('button', { name: 'Save entry', exact: true });
+      const button = banker.page.getByTestId('money-submit').or(banker.page.getByRole('button', { name: 'Save entry', exact: true }));
       await button.evaluate(button => button.addEventListener('click', () => { performance.clearMarks('live-benchmark-save'); performance.mark('live-benchmark-save'); }, { once: true }));
       const displayed = banker.page.evaluate(({ note, total }) => (window as ObservedWindow).__pbObserveSaved!(note, total), { note, total: formatMoney(BigInt(state.totals.total_in_minor) + 100n, 'USD') });
       void displayed.catch(() => {});

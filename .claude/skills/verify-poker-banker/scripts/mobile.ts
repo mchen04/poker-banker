@@ -551,7 +551,7 @@ export default async function mobileUx({ browser, baseURL, evidence }: RecipeCon
   await run(page, 'sheet-cash-out', false);
   await close();
   await page.getByTestId(`player-${sam.id}`).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Record payment', exact: true }).click();
+  await page.getByRole('dialog').getByTestId('player-payment-action').click();
   await run(page, 'sheet-payment-in', false);
   await close();
   await page.getByTestId(`settle-${priya.id}`).click();

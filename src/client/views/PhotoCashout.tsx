@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ChangeEvent, type KeyboardEvent, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ChangeEvent, type CSSProperties, type KeyboardEvent, type RefObject } from 'react';
 import {
   bindingMessage,
   cashoutTotalText,
@@ -28,13 +28,14 @@ import {
   type DetectedStack,
   type PhotoCashoutLine,
 } from '../../domain/photo-cashout';
-import { submittedAt } from '../clock';
+import { defaultEntryInput, entryTimeBounds, submittedAt, validateEntryTime } from '../clock';
 import { initialStageSize, planTagRail, type StageSize } from '../photo-cashout/badges';
 import { analyzeChipPixels } from '../photo-cashout/vision';
 import { draftKey } from '../data';
 import { effectiveEntries } from '../../domain/timing';
 import { MAX_MINOR } from '../../domain/money';
-import { decimal, entryLabels, ErrorText, methodLabel, money, Sheet, useClient, useDraft } from './common';
+import { amountPlaceholder, decimal, entryLabels, ErrorText, methodLabel, money, revealField, Sheet, useClient, useDraft, useEntryTime, useRevealError } from './common';
+import { PlayerAvatar, SearchIcon, TrashIcon } from './ui';
 
 type PhotoDraft = { op_id: string; amount_minor: string; paid_now: boolean; method: string | null; note: string; occurred_at: string; lines_sig: string; completeness: boolean };
 const COLOR_LABELS: Record<ColorFamily, string> = { white: 'White', red: 'Red', green: 'Green', blue: 'Blue', black: 'Black', yellow: 'Yellow', mixed: 'Mixed colors', unknown: 'Unclear color' };
@@ -53,12 +54,6 @@ const FLAG_LABELS: Record<string, string> = {
   no_layers: 'no repeated chip layers',
   invalid_count: 'invalid photo count',
 };
-
-const MARKER_COLORS = ['#2563eb', '#dc2626', '#047857', '#b45309', '#7c3aed', '#0e7490'];
-
-function markerColor(index: number) {
-  return MARKER_COLORS[Math.max(0, index) % MARKER_COLORS.length]!;
-}
 
 function flaggedStack(stack: DetectedStack | undefined): boolean {
   return Boolean(stack && (stack.flags.length > 0 || stack.confidence === 'low'));
@@ -102,6 +97,44 @@ function loadElement(url: string, draw: (width: number, height: number, image: H
   image.src = url;
 }
 
+function stackChecked(stack: DetectedStack, line: PhotoCashoutLine | undefined) {
+  return flaggedStack(stack) && Boolean(line?.countConfirmed && line.denominationConfirmed);
+}
+
+const COUNT_PROMPT = 'Enter the chip count for this stack.';
+const VALUE_TOO_LARGE = 'Chip value is too large.';
+
+function countAwaiting(line: PhotoCashoutLine) {
+  return !line.countConfirmed && line.countText.trim() === '' && (!line.countError || line.countError === COUNT_PROMPT);
+}
+
+function countNeedsFix(line: PhotoCashoutLine) {
+  return lineCountInvalid(line) && !countAwaiting(line) && (line.countText.trim() !== '' || (Boolean(line.countError) && line.source !== 'detected'));
+}
+
+function valueErrorText(line: PhotoCashoutLine) {
+  return valueTooLarge(line) ? VALUE_TOO_LARGE : line.denominationError;
+}
+
+function lineBlocked(line: PhotoCashoutLine) {
+  return countNeedsFix(line) || valueTooLarge(line) || lineTotal(line) > MAX_MINOR;
+}
+
+function stackTone(stack: DetectedStack, line: PhotoCashoutLine | undefined) {
+  if (line && lineBlocked(line)) return ' is-danger';
+  if (flaggedStack(stack) && !stackChecked(stack, line)) return ' is-uncertain';
+  return flaggedStack(stack) ? ' is-checked' : '';
+}
+
+function tagMark(tone: string) {
+  return tone === ' is-uncertain' || tone === ' is-danger' ? ' !' : '';
+}
+
+function flagReason(line: PhotoCashoutLine) {
+  const text = [...new Set(line.flags)].map(flag => FLAG_LABELS[flag] ?? flag).join(', ');
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : '';
+}
+
 function badgeLabel(stack: DetectedStack, line: PhotoCashoutLine | undefined): string {
   const color = COLOR_LABELS[stack.colorFamily].toLowerCase();
   if (stackCountUnsupported(stack)) {
@@ -119,31 +152,47 @@ function badgeLabel(stack: DetectedStack, line: PhotoCashoutLine | undefined): s
   return `${prefix}, photo suggestion ${stack.rawCount} chips, enter the chip count${suffix}`;
 }
 
+function lineStatus(line: PhotoCashoutLine, rawCount: number, unsupportedReason: string | null) {
+  const countInvalid = lineCountInvalid(line);
+  if (line.flags.includes('unseparated')) return countInvalid
+    ? 'Undecidable stack boundary · inspect the photo and enter the chip count, or add separate stacks by hand'
+    : `Undecidable boundary reconciled · ${line.count} chips entered; check the photo for a missed second stack`;
+  if (unsupportedReason && line.stackId) return countInvalid
+    ? `${unsupportedReason} · inspect the photo and enter the chip count, or add separate stacks by hand`
+    : `Unsupported photo count reconciled · ${line.source === 'verified' ? `verified ${line.count} chips` : `edited to ${line.count} chips`}`;
+  if (line.source === 'manual') return 'Added by hand';
+  if (line.source === 'verified') return `Count entered: ${line.count} chips (photo suggestion: ${rawCount})`;
+  if (line.source === 'edited') return countInvalid ? `Check chip count (photo suggestion: ${rawCount})` : `Edited to ${line.count} chips (photo suggestion: ${rawCount})`;
+  return `Photo suggestion: ${rawCount} chips · check the photo and enter the count`;
+}
+
+function valueTooLarge(line: PhotoCashoutLine) {
+  return Boolean(line.denominationError?.endsWith(' or less.'));
+}
+
 function orderedStacks(stacks: DetectedStack[], selectedId: string | null) {
   return stacks.map((stack, index) => ({ stack, index })).sort((left, right) => (left.stack.id === selectedId ? 1 : 0) - (right.stack.id === selectedId ? 1 : 0));
 }
 
-function InspectMarkers({ stacks, photo, colors, selectedId, boxRefs }: { stacks: DetectedStack[]; photo: { width: number; height: number }; colors: string[]; selectedId: string | null; boxRefs?: RefObject<Record<string, SVGRectElement | null>> }) {
+function StackBoxes({ stacks, photo, active, linesByStackId, selectedId, boxRefs }: { stacks: DetectedStack[]; photo: { width: number; height: number }; active: Set<string>; linesByStackId: Map<string, PhotoCashoutLine>; selectedId: string | null; boxRefs?: RefObject<Record<string, SVGRectElement | null>> }) {
   return <svg className={`stack-boxes${selectedId ? ' has-selection' : ''}`} viewBox={`0 0 ${photo.width} ${photo.height}`} preserveAspectRatio="none" aria-hidden="true">
-    {orderedStacks(stacks, selectedId).map(({ stack, index }) => {
-      const selected = selectedId === stack.id;
-      const casingClass = `stack-box-casing${selected ? ' is-selected' : selectedId ? ' is-dimmed' : ''}`;
-      const boxClass = `stack-box${flaggedStack(stack) ? ' is-uncertain' : ''}${selected ? ' is-selected' : selectedId ? ' is-dimmed' : ''}`;
+    {orderedStacks(stacks, selectedId).map(({ stack }) => {
+      const state = `${active.has(stack.id) ? '' : ' is-removed'}${selectedId === stack.id ? ' is-selected' : selectedId ? ' is-dimmed' : ''}`;
       return <g key={stack.id}>
-        <rect className={casingClass} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />
-        <rect ref={boxRefs ? element => { boxRefs.current[stack.id] = element; } : undefined} className={boxClass} style={{ stroke: colors[index] }} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />
+        <rect className={`stack-box-casing${state}`} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />
+        <rect ref={boxRefs ? element => { boxRefs.current[stack.id] = element; } : undefined} className={`stack-box${stackTone(stack, linesByStackId.get(stack.id))}${state}`} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />
       </g>;
     })}
   </svg>;
 }
 
-function StackTagRail({ stacks, photo, stage, active, prefix, colors, selectedId }: { stacks: DetectedStack[]; photo: { width: number; height: number }; stage: StageSize; active?: Set<string>; prefix: string; colors: string[]; selectedId: string | null }) {
+function StackTagRail({ stacks, photo, stage, active, linesByStackId, prefix, selectedId, hidden }: { stacks: DetectedStack[]; photo: { width: number; height: number }; stage: StageSize; active: Set<string>; linesByStackId: Map<string, PhotoCashoutLine>; prefix: string; selectedId: string | null; hidden?: boolean }) {
   const railRef = useRef<HTMLDivElement | null>(null);
   const [measured, setMeasured] = useState<number[]>([]);
-  const plan = useMemo(() => planTagRail(stacks, photo, stage, { widths: measured }), [stacks, photo, stage, measured]);
+  const plan = useMemo(() => planTagRail(stacks, photo, stage, { widths: measured }), [stacks, photo.width, photo.height, stage, measured]);
   useLayoutEffect(() => {
     const rail = railRef.current;
-    if (!rail) return;
+    if (!rail || hidden) return;
     const measure = () => {
       const widths = [...rail.querySelectorAll<HTMLElement>(`[data-testid^="${prefix}-tag-"]`)].map(element => Math.ceil(element.getBoundingClientRect().width));
       if (widths.length !== stacks.length) return;
@@ -154,176 +203,166 @@ function StackTagRail({ stacks, photo, stage, active, prefix, colors, selectedId
     observer.observe(rail);
     void document.fonts?.ready.then(measure).catch(() => {});
     return () => observer.disconnect();
-  }, [stacks, stage.width, prefix]);
+  }, [stacks, stage.width, prefix, hidden]);
   return <div ref={railRef} className={`stack-tag-rail${plan.flow ? ' is-flow' : ''}`} aria-hidden="true" data-testid={`${prefix}-rail`}>
-    {plan.placements.map((placement, index) => {
+    {!hidden && plan.placements.map((placement, index) => {
       const stack = stacks[index];
-      const uncertain = flaggedStack(stack);
-      const removed = active ? !active.has(stack?.id ?? '') : false;
-      const selected = Boolean(stack && selectedId === stack.id);
-      return <span key={placement.id} className={`stack-tag${uncertain ? ' is-uncertain' : ''}${removed ? ' is-removed' : ''}${selected ? ' is-selected' : ''}`} aria-hidden="true" style={{ ...(plan.flow ? {} : { left: `${placement.x}px` }), backgroundColor: colors[index], color: '#ffffff', borderColor: uncertain ? 'var(--warning)' : colors[index], borderStyle: uncertain ? 'dashed' : 'solid' }} data-testid={`${prefix}-tag-${index + 1}`}>{`#${index + 1}${uncertain ? ' !' : ''}`}</span>;
+      if (!stack) return null;
+      const tone = stackTone(stack, linesByStackId.get(stack.id));
+      const removed = !active.has(stack.id);
+      const selected = selectedId === stack.id;
+      return <span key={placement.id} className={`stack-tag${prefix === 'inspect' ? ' photo-inspect-tag' : ''}${tone}${removed ? ' is-removed' : ''}${selected ? ' is-selected' : ''}`} style={plan.flow ? undefined : { left: `${placement.x}px` }} aria-hidden="true" data-testid={`${prefix}-tag-${index + 1}`}>{`#${index + 1}${tagMark(tone)}`}</span>;
     })}
   </div>;
 }
 
-function PhotoInspector({ imageUrl, photo, stacks, lines, markers, zoomed, colors, selectedId, onSelect, onToggleMarkers, onToggleZoom, onClose }: { imageUrl: string; photo: { width: number; height: number }; stacks: DetectedStack[]; lines: PhotoCashoutLine[]; markers: boolean; zoomed: boolean; colors: string[]; selectedId: string | null; onSelect: (stackId: string) => void; onToggleMarkers: () => void; onToggleZoom: () => void; onClose: () => void }) {
-  const dialogRef = useRef<HTMLDivElement | null>(null);
+function inspectDetail(stack: DetectedStack, line: PhotoCashoutLine | undefined) {
+  if (stackCountUnsupported(stack)) {
+    const unseparated = stack.flags.includes('unseparated');
+    const reason = unseparated ? 'undecidable stack boundary' : countUnsupportedReason(stack) ?? 'unsupported chip count';
+    if (line && !lineCountInvalid(line)) return `entered ${line.count} chips · ${unseparated ? 'check the photo for a missed second stack' : reason}`;
+    return `${reason} · enter the chip count`;
+  }
+  if (line && line.countConfirmed && !lineCountInvalid(line)) return `entered ${line.count} chips · photo suggestion ${stack.rawCount} chips`;
+  const tone = stackTone(stack, line);
+  return `photo suggestion ${stack.rawCount} chips · enter the chip count${tone === ' is-uncertain' ? ' · needs review' : tone === ' is-danger' ? ' · needs a fix' : ''}`;
+}
+
+function zoomFocus(stacks: DetectedStack[], photo: { width: number; height: number }): { x: number; y: number } {
+  if (!stacks.length) return { x: 0.5, y: 0.5 };
+  const left = Math.min(...stacks.map(stack => stack.bbox.x));
+  const top = Math.min(...stacks.map(stack => stack.bbox.y));
+  const right = Math.max(...stacks.map(stack => stack.bbox.x + stack.bbox.width));
+  const bottom = Math.max(...stacks.map(stack => stack.bbox.y + stack.bbox.height));
+  return { x: (left + right) / 2 / Math.max(1, photo.width), y: (top + bottom) / 2 / Math.max(1, photo.height) };
+}
+
+function PhotoInspector({ src, stacks, photo, active, linesByStackId, selectedId, onSelect, onClose }: { src: string; stacks: DetectedStack[]; photo: { width: number; height: number }; active: Set<string>; linesByStackId: Map<string, PhotoCashoutLine>; selectedId: string | null; onSelect: (stackId: string) => void; onClose: () => void }) {
+  const [markers, setMarkers] = useState(true);
+  const [slotHeight, setSlotHeight] = useState(0);
+  const slotRef = useRef<HTMLDivElement | null>(null);
+  const [zoomed, setZoomed] = useState(false);
+  const [figure, setFigure] = useState<StageSize>({ width: 1, height: 1 });
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
-  const frameRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const [stage, setStage] = useState<StageSize>({ width: 1, height: 1 });
-  const [viewport, setViewport] = useState({ width: 0, height: 0 });
-  const boxRefs = useRef<Record<string, SVGRectElement | null>>({});
-  const selection = stacks.find(stack => stack.id === selectedId) ?? null;
+  const figureRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const showMarkers = markers && stacks.length > 0;
+  const selection = stacks.find(stack => stack.id === selectedId) ?? null;
+  const selectionIndex = selection ? stacks.indexOf(selection) : -1;
 
   useLayoutEffect(() => {
-    const element = scrollRef.current;
-    if (!element) return;
-    const measure = () => setViewport(current => current.width === element.clientWidth && current.height === element.clientHeight ? current : { width: element.clientWidth, height: element.clientHeight });
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-
-  const railSpace = showMarkers ? 26 : 0;
-  const fitWidth = viewport.width > 0 && viewport.height > 0 && photo.height > 0
-    ? Math.max(1, Math.min(viewport.width, Math.floor((viewport.height - railSpace) * (photo.width / photo.height))))
-    : 0;
-  const frameStyle = zoomed ? undefined : fitWidth > 0 ? { width: `${fitWidth}px` } : undefined;
-
-  useLayoutEffect(() => {
-    const element = frameRef.current;
+    const element = figureRef.current;
     if (!element) return;
     const measure = () => {
       const rect = element.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
-      setStage(current => Math.abs(current.width - rect.width) < 0.5 && Math.abs(current.height - rect.height) < 0.5 ? current : { width: rect.width, height: rect.height });
+      setFigure(current => Math.abs(current.width - rect.width) < 0.5 && Math.abs(current.height - rect.height) < 0.5 ? current : { width: rect.width, height: rect.height });
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [zoomed]);
-
-  useEffect(() => {
-    closeRef.current?.focus({ preventScroll: true });
   }, []);
 
-  useEffect(() => {
-    if (!zoomed || !selectedId) return;
-    const container = scrollRef.current;
-    const box = boxRefs.current[selectedId];
-    if (!container || !box) return;
-    const containerRect = container.getBoundingClientRect();
-    const boxRect = box.getBoundingClientRect();
-    const left = boxRect.left - containerRect.left + container.scrollLeft - (container.clientWidth - boxRect.width) / 2;
-    const top = boxRect.top - containerRect.top + container.scrollTop - (container.clientHeight - boxRect.height) / 2;
-    container.scrollLeft = Math.max(0, left);
-    container.scrollTop = Math.max(0, top);
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    const frame = figureRef.current;
+    if (!scroller || !frame) return;
+    if (!zoomed) { scroller.scrollTo(0, 0); return; }
+    const kept = stacks.filter(stack => active.has(stack.id));
+    const focus = zoomFocus(selection ? [selection] : kept.length ? kept : stacks, photo);
+    const view = scroller.getBoundingClientRect();
+    const box = frame.getBoundingClientRect();
+    const x = box.left - view.left + scroller.scrollLeft + focus.x * box.width;
+    const y = box.top - view.top + scroller.scrollTop + focus.y * box.height;
+    const maxLeft = scroller.scrollWidth - scroller.clientWidth;
+    const maxTop = scroller.scrollHeight - scroller.clientHeight;
+    scroller.scrollTo(Math.max(0, Math.min(maxLeft, x - scroller.clientWidth / 2)), Math.max(0, Math.min(maxTop, y - scroller.clientHeight / 2)));
   }, [zoomed, selectedId]);
 
   useEffect(() => {
-    const handler = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); onClose(); return; }
+    closeRef.current?.focus({ preventScroll: true });
+    function keyboard(event: globalThis.KeyboardEvent) {
+      const panel = panelRef.current;
+      if (!panel) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        onCloseRef.current();
+        return;
+      }
       if (event.key !== 'Tab') return;
-      const dialog = dialogRef.current;
-      if (!dialog) return;
-      const focusable = [...dialog.querySelectorAll<HTMLElement>('button,[tabindex]')].filter(element => element.tabIndex >= 0 && element.getClientRects().length > 0 && !element.matches(':disabled,[aria-disabled="true"]') && !element.closest('[inert]'));
-      if (!focusable.length) return;
+      const fields = [...panel.querySelectorAll<HTMLElement>('button,[tabindex]')].filter(element => element.tabIndex >= 0 && !element.matches(':disabled,[aria-disabled="true"]') && !element.closest('[inert]') && element.getClientRects().length > 0);
+      const first = fields[0], last = fields.at(-1);
+      if (!first || !last) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      const index = focusable.indexOf(document.activeElement as HTMLElement);
-      const next = event.shiftKey
-        ? index <= 0 ? focusable[focusable.length - 1]! : focusable[index - 1]!
-        : index < 0 || index === focusable.length - 1 ? focusable[0]! : focusable[index + 1]!;
-      next.focus();
-    };
-    document.addEventListener('keydown', handler, true);
-    return () => document.removeEventListener('keydown', handler, true);
-  }, [onClose]);
+      const index = fields.indexOf(document.activeElement as HTMLElement);
+      (event.shiftKey ? index <= 0 ? last : fields[index - 1] : index < 0 || index === fields.length - 1 ? first : fields[index + 1])?.focus();
+    }
+    window.addEventListener('keydown', keyboard, true);
+    return () => window.removeEventListener('keydown', keyboard, true);
+  }, []);
 
-  return <div className="photo-inspect" role="dialog" aria-modal="true" aria-labelledby="photo-inspect-title" data-testid="photo-inspect" ref={dialogRef}>
-    <header className="photo-inspect-header">
+  return <div className="photo-inspect" role="dialog" aria-modal="true" aria-labelledby="photo-inspect-title" data-testid="photo-inspect" ref={panelRef}>
+    <div className="photo-inspect-head">
       <h3 id="photo-inspect-title">Inspect photo</h3>
       <button type="button" className="photo-inspect-close" data-testid="photo-inspect-close" ref={closeRef} onClick={onClose}>Close</button>
-    </header>
-    <div className="photo-inspect-toolbar">
-      {stacks.length > 0 && <button type="button" aria-pressed={markers} data-testid="photo-inspect-markers" onClick={onToggleMarkers}>{markers ? 'Hide markers' : 'Show markers'}</button>}
-      <button type="button" aria-pressed={zoomed} data-testid="photo-inspect-zoom" onClick={onToggleZoom}>{zoomed ? 'Fit to screen' : 'Zoom 2×'}</button>
     </div>
-    {markers && stacks.length > 0 && <div className="photo-inspect-select" role="group" aria-label="Select stack" data-testid="inspect-select-bar">
-      {stacks.map((stack, index) => {
-        const uncertain = flaggedStack(stack);
-        const selected = selectedId === stack.id;
-        return <button key={stack.id} type="button" className={`stack-badge stack-badge-pill${uncertain ? ' is-uncertain' : ''}${selected ? ' is-selected' : ''}`} style={{ backgroundColor: colors[index], color: '#ffffff', borderColor: uncertain ? 'var(--warning)' : colors[index], borderStyle: uncertain ? 'dashed' : 'solid' }} aria-pressed={selected} aria-label={`Select ${stack.label ?? `Stack ${index + 1}`}${uncertain ? ', needs review' : ''}`} data-testid={`inspect-badge-${index + 1}`} onClick={() => onSelect(stack.id)} onFocus={() => onSelect(stack.id)}>#{index + 1}{uncertain ? ' !' : ''}</button>;
-      })}
-    </div>}
-    {selection && <p className="photo-inspect-selection" role="status" aria-live="polite" data-testid="photo-inspect-selection"><strong>{selection.label}</strong> · {COLOR_LABELS[selection.colorFamily]} · {(() => {
-      if (stackCountUnsupported(selection)) {
-        const line = lines.find(item => item.stackId === selection.id);
-        const reason = selection.flags.includes('unseparated') ? 'undecidable stack boundary' : countUnsupportedReason(selection) ?? 'unsupported chip count';
-        if (line && !lineCountInvalid(line)) return `entered ${line.count} chips · ${selection.flags.includes('unseparated') ? 'check the photo for a missed second stack' : reason}`;
-        return `${reason} · enter the chip count`;
-      }
-      const line = lines.find(item => item.stackId === selection.id);
-      if (line && line.countConfirmed && !lineCountInvalid(line)) return `entered ${line.count} chips · photo suggestion ${selection.rawCount} chips`;
-      return `photo suggestion ${selection.rawCount} chips · enter the chip count${selection.confidence !== 'high' ? ' · needs review' : ''}`;
-    })()}</p>}
-    <div className="photo-inspect-scroll" tabIndex={0} ref={scrollRef}>
-      <div className={`photo-inspect-frame${zoomed ? ' is-zoomed' : ''}`} style={frameStyle}>
-        {markers && stacks.length > 0 && <StackTagRail stacks={stacks} photo={photo} stage={stage} prefix="inspect" colors={colors} selectedId={selectedId} />}
-        <div className="photo-inspect-stage" ref={frameRef} style={{ aspectRatio: `${photo.width} / ${photo.height}` }}>
-          <img className="photo-frame" src={imageUrl} alt={markers && stacks.length > 0 ? 'Chip stacks with numbered detections' : 'Chip stack photo'} decoding="sync" />
-          {markers && stacks.length > 0 && <InspectMarkers stacks={stacks} photo={photo} colors={colors} selectedId={selectedId} boxRefs={boxRefs} />}
+    <div className="photo-inspect-tools">
+      {stacks.length > 0 && <button type="button" className="inspect-action" aria-pressed={markers} data-testid="photo-inspect-markers" onClick={() => { setSlotHeight(slotRef.current?.offsetHeight ?? 0); setMarkers(value => !value); }}>{markers ? 'Hide markers' : 'Show markers'}</button>}
+      <button type="button" className="inspect-action" data-testid="photo-inspect-zoom" onClick={() => setZoomed(value => !value)}>{zoomed ? 'Fit to screen' : 'Zoom 2×'}</button>
+    </div>
+    {stacks.length > 0 && <div className="inspect-stack-slot" ref={slotRef} style={showMarkers ? undefined : { minHeight: `${slotHeight}px` }}>{showMarkers && <StackJumpBar stacks={stacks} active={active} linesByStackId={linesByStackId} selectedId={selectedId} onSelect={onSelect} prefix="inspect" label="Select stack" />}</div>}
+    <div className="photo-inspect-pane" style={{ '--photo-ratio': String(photo.width / Math.max(1, photo.height)), '--inspect-rail': stacks.length > 0 ? '28px' : '0px' } as CSSProperties}>
+      <div className={`photo-inspect-scroll${zoomed ? ' is-zoomed' : ''}`} ref={scrollRef} tabIndex={0} aria-label="Enlarged chip stack photo, scrollable" data-testid="photo-inspect-scroll">
+        <div className="photo-inspect-frame">
+          {stacks.length > 0 && <StackTagRail stacks={stacks} photo={photo} stage={figure} active={active} linesByStackId={linesByStackId} prefix="inspect" selectedId={selectedId} hidden={!showMarkers} />}
+          <div className="photo-inspect-figure photo-inspect-stage" ref={figureRef} style={{ aspectRatio: `${photo.width} / ${photo.height}` }}>
+            <img className="photo-frame" src={src} alt={showMarkers ? 'Chip stacks with numbered detections, enlarged for inspection' : 'Chip stacks, enlarged for inspection'} />
+            {showMarkers && <div className="stack-overlay photo-inspect-markers" aria-hidden="true"><StackBoxes stacks={stacks} photo={photo} active={active} linesByStackId={linesByStackId} selectedId={selectedId} /></div>}
+          </div>
         </div>
       </div>
     </div>
+    <p className="photo-inspect-selection" role="status" aria-live="polite" data-testid="photo-inspect-selection">{selection ? <><strong>#{selectionIndex + 1} {selection.label}</strong> · {COLOR_LABELS[selection.colorFamily]} · {inspectDetail(selection, linesByStackId.get(selection.id))}</> : stacks.length ? 'Tap a numbered tag to highlight its stack.' : ''}</p>
+    <p className="hint photo-inspect-note" data-testid="photo-inspect-note">{stacks.length === 0 ? 'Zoom in to count the chips before adding stacks by hand.' : markers ? 'Hide markers to check chip edges unobstructed.' : 'Markers hidden. Chip edges are unobstructed.'}</p>
   </div>;
 }
 
-function StackOverlay({ stacks, photo, active, colors, selectedId }: { stacks: DetectedStack[]; photo: { width: number; height: number }; active: Set<string>; colors: string[]; selectedId: string | null }) {
-  return <div className="stack-overlay" aria-hidden="true">
-    <svg className={`stack-boxes${selectedId ? ' has-selection' : ''}`} viewBox={`0 0 ${photo.width} ${photo.height}`} preserveAspectRatio="none" aria-hidden="true">
-      {orderedStacks(stacks, selectedId).map(({ stack, index }) => {
-        const selected = selectedId === stack.id;
-        const removed = !active.has(stack.id);
-        const casingClass = `stack-box-casing${removed ? ' is-removed' : ''}${selected ? ' is-selected' : selectedId ? ' is-dimmed' : ''}`;
-        const boxClass = `stack-box${flaggedStack(stack) ? ' is-uncertain' : ''}${removed ? ' is-removed' : ''}${selected ? ' is-selected' : selectedId ? ' is-dimmed' : ''}`;
-        return <g key={stack.id}>
-          <rect className={casingClass} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />
-          <rect className={boxClass} style={{ stroke: colors[index] }} x={stack.bbox.x} y={stack.bbox.y} width={stack.bbox.width} height={stack.bbox.height} rx={6} />
-        </g>;
-      })}
-    </svg>
-  </div>;
-}
-
-function StackJumpBar({ stacks, active, linesByStackId, colors, selectedId, onSelect, onFocus, badgeRef }: { stacks: DetectedStack[]; active: Set<string>; linesByStackId: Map<string, PhotoCashoutLine>; colors: string[]; selectedId: string | null; onSelect: (stackId: string) => void; onFocus: (stackId: string) => void; badgeRef: RefObject<HTMLButtonElement | null> }) {
-  return <div className="stack-jump">
-    <span className="stack-jump-label" id="photo-jump-label">Jump to stack</span>
-    <div className="stack-jump-bar" role="group" aria-labelledby="photo-jump-label">
+function StackJumpBar({ stacks, active, linesByStackId, selectedId, onSelect, onFocus, badgeRef, prefix = 'stack', label = 'Jump to stack' }: { stacks: DetectedStack[]; active: Set<string>; linesByStackId: Map<string, PhotoCashoutLine>; selectedId: string | null; onSelect: (stackId: string) => void; onFocus?: (stackId: string) => void; badgeRef?: RefObject<HTMLButtonElement | null>; prefix?: string; label?: string }) {
+  return <div className={`stack-jump${prefix === 'inspect' ? ' inspect-stack-bar' : ''}`}>
+    <span className="stack-jump-label" id={`${prefix}-jump-label`}>{label}</span>
+    <div className="stack-jump-bar" role="group" aria-labelledby={`${prefix}-jump-label`}>
       {stacks.map((stack, index) => {
-        const uncertain = flaggedStack(stack);
+        const line = linesByStackId.get(stack.id);
         const available = active.has(stack.id);
+        const tone = stackTone(stack, line);
         const selected = selectedId === stack.id;
-        return <button key={stack.id} type="button" ref={index === 0 ? badgeRef : undefined} className={`stack-badge stack-badge-pill${uncertain ? ' is-uncertain' : ''}${available ? '' : ' is-removed'}${selected ? ' is-selected' : ''}`} style={{ backgroundColor: colors[index], color: '#ffffff', borderColor: uncertain ? 'var(--warning)' : colors[index], borderStyle: uncertain ? 'dashed' : 'solid' }} tabIndex={available ? 0 : -1} aria-disabled={!available} aria-pressed={selected} aria-label={badgeLabel(stack, linesByStackId.get(stack.id))} data-testid={`stack-badge-${index + 1}`} onFocus={() => onSelect(stack.id)} onClick={available ? () => { onSelect(stack.id); onFocus(stack.id); } : undefined}>#{index + 1}{uncertain ? ' !' : ''}</button>;
+        return <button key={stack.id} type="button" ref={index === 0 ? badgeRef : undefined} className={`stack-badge stack-badge-pill${tone}${available ? '' : ' is-removed'}${selected ? ' is-selected' : ''}`} tabIndex={available ? 0 : -1} aria-disabled={!available} aria-pressed={selected} aria-label={badgeLabel(stack, line)} data-testid={`${prefix}-badge-${index + 1}`} onFocus={() => { if (available) onSelect(stack.id); }} onClick={available ? () => { onSelect(stack.id); onFocus?.(stack.id); } : undefined}>#{index + 1}{tagMark(tone)}</button>;
       })}
     </div>
   </div>;
 }
 
-function LineRow({ line, index, currency, colorMode, rawCount, unsupportedReason, marker, selected, onSelect, onChangeDenomination, onCount, onRemove, onQuick, quick, onFocusRef }: {
+function LineRow({ line, index, badge, currency, colorMode, flagged, marker, rawCount, unsupportedReason, selected, showQuick, showValueError, onActivate, onTouch, onChangeDenomination, onCount, onRemove, onQuick, quick, onFocusRef }: {
   line: PhotoCashoutLine;
   index: number;
+  badge: number | null;
   currency: string;
   colorMode: boolean;
+  flagged: boolean;
+  marker: boolean;
   rawCount: number;
   unsupportedReason: string | null;
-  marker: string;
   selected: boolean;
-  onSelect: () => void;
+  showQuick: boolean;
+  showValueError: boolean;
+  onActivate: () => void;
+  onTouch: () => void;
   onChangeDenomination: (value: string) => void;
   onCount: (count: string) => void;
   onRemove: () => void;
@@ -332,68 +371,49 @@ function LineRow({ line, index, currency, colorMode, rawCount, unsupportedReason
   onFocusRef: (element: HTMLInputElement | null) => void;
 }) {
   const total = lineTotal(line);
-  const tooLarge = total > MAX_MINOR;
+  const tooLarge = total > MAX_MINOR || valueTooLarge(line);
+  const totalText = money(String(total), currency);
   const countErrorId = `photo-line-count-error-${index + 1}`;
   const valueErrorId = `photo-line-value-error-${index + 1}`;
-  const provenance = lineProvenance(line);
+  const unsupported = Boolean(unsupportedReason && line.stackId) && !line.flags.includes('unseparated');
   const countInvalid = lineCountInvalid(line);
+  const status = unsupported && countInvalid ? 'inspect the photo and enter the chip count, or add separate stacks by hand' : lineStatus(line, rawCount, unsupportedReason);
+  const colorLabel = line.source === 'manual' ? '' : COLOR_LABELS[line.colorFamily];
+  const awaiting = countAwaiting(line);
   const valueInvalid = lineValueInvalid(line);
   const incomplete = countInvalid || valueInvalid;
-  const flagLabels = [...new Set(line.flags)].map(flag => FLAG_LABELS[flag] ?? flag).join(' · ');
-  const ambiguousBoundary = line.flags.includes('unseparated');
-  const unsupported = Boolean(unsupportedReason) && Boolean(line.stackId);
-  const status = ambiguousBoundary
-    ? countInvalid
-      ? 'Undecidable stack boundary · inspect the photo and enter the chip count, or add separate stacks by hand'
-      : `Undecidable boundary reconciled · ${line.count} chips entered; check the photo for a missed second stack`
-    : unsupported
-      ? countInvalid
-        ? `${unsupportedReason} · inspect the photo and enter the chip count, or add separate stacks by hand`
-        : `Unsupported photo count reconciled · ${line.source === 'verified' ? `verified ${line.count} chips` : `edited to ${line.count} chips`}`
-      : (() => {
-        const detail = line.source === 'manual'
-          ? 'Added by hand'
-          : line.source === 'verified'
-            ? `Count entered: ${line.count} chips (photo suggestion: ${rawCount})`
-            : line.source === 'edited'
-              ? countInvalid ? `Check chip count (photo suggestion: ${rawCount})` : `Edited to ${line.count} chips (photo suggestion: ${rawCount})`
-              : `Photo suggestion: ${rawCount} chips · check the photo and enter the count`;
-        return line.flags.length ? `${flagLabels} · ${detail}` : detail;
-      })();
-  return <li className={`chip-line${lineNeedsAction(line) || lineValueInvalid(line) || countInvalid ? ' needs-verification' : ''}${selected ? ' is-selected' : ''}`} data-testid={`photo-line-${index + 1}`} onFocusCapture={onSelect}>
-    <div className="chip-line-head">
-      <span className="line-swatches" aria-hidden="true">
-        {line.stackId && <span className="line-marker" style={{ background: marker }} />}
-        <span className={`stack-swatch color-${line.colorFamily}`} />
-      </span>
-      <strong id={`photo-line-label-${index + 1}`}>{line.label}</strong>
-      <span className="hint">{COLOR_LABELS[line.colorFamily]} · <span className="line-source" data-testid={`photo-line-source-${index + 1}`}>{provenance}</span>{colorMode && lineFollowsColor(line) ? ' · by color' : ''}</span>
-      <button type="button" className="text-button chip-remove" aria-label={`Remove ${line.label}`} data-testid={`photo-line-remove-${index + 1}`} onClick={onRemove}>Remove</button>
-    </div>
-    <div className={line.needsVerification ? 'line-verification' : 'line-confirmation'} data-testid={`photo-line-verification-${index + 1}`}>
-      <p className="line-flags">{status}</p>
-      <div className="verify-actions">
-        <span className={`verification-state${line.countConfirmed && !countInvalid ? ' is-verified' : ''}`} data-testid={`photo-line-count-state-${index + 1}`}>{line.countConfirmed && !countInvalid ? 'Count entered' : 'Count required'}</span>
-        <span className={`verification-state${line.denominationConfirmed ? ' is-verified' : ''}`} data-testid={`photo-line-value-state-${index + 1}`}>{line.denominationConfirmed ? 'Value verified' : 'Value not verified'}</span>
-      </div>
-    </div>
-    <div className="chip-line-controls">
+  const countUnclear = line.source === 'detected' && flagged && !line.countConfirmed;
+  const danger = tooLarge || countNeedsFix(line);
+  const attention = !danger && (awaiting || (flagged && lineNeedsAction(line)));
+  const reason = line.flags.length > 0 && lineNeedsAction(line) ? unsupported ? unsupportedReason! : [...new Set(line.flags)].map(flag => FLAG_LABELS[flag] ?? flag).join(', ') : '';
+  const showValueState = !tooLarge && line.denominationText.trim() !== '';
+  const countEntered = line.countConfirmed && !countInvalid;
+  const valueError = valueErrorText(line);
+  return <li className={`chip-line${danger ? ' is-danger' : attention ? ' needs-verification' : ''}${selected ? ' is-selected' : ''}`} data-testid={`photo-line-${index + 1}`} onFocus={event => { if (event.target instanceof HTMLInputElement) onActivate(); }}>
+    <div className="chip-line-main">
+      <span className={`stack-index color-${line.colorFamily}${marker ? ' has-marker' : ''}${danger ? ' is-danger' : attention ? ' is-uncertain' : ''}`} aria-hidden="true">{badge ?? '+'}</span>
+      <div className="value-field"><label className="denomination-field"><span className="sr-only">Value of one chip</span><input style={{ '--value-chars': Math.max(6, line.denominationText.length) } as CSSProperties} data-testid={`photo-line-denomination-${index + 1}`} aria-label={`${line.label} denomination in ${currency}`} aria-invalid={valueInvalid} aria-describedby={line.denominationError && showValueError ? valueErrorId : undefined} inputMode="decimal" autoComplete="off" placeholder={amountPlaceholder(currency)} value={line.denominationText} onChange={event => { onTouch(); onChangeDenomination(event.target.value); }} onBlur={onTouch} /></label></div>
+      <span className="chip-line-op" aria-hidden="true">×</span>
       <div className="count-field">
-        <label className="count-label" htmlFor={`photo-line-input-${index + 1}`} data-testid={`photo-line-count-label-${index + 1}`}>Count</label>
-        <div className="count-stepper" role="group" aria-label={`${line.label} chip count`}>
+        <div className={`count-stepper${countUnclear ? ' is-unclear' : ''}${awaiting ? ' is-awaiting' : ''}`} role="group" aria-label={`${line.label} chip count`}>
           <button type="button" aria-label={`Remove one chip from ${line.label}`} disabled={countInvalid || line.count <= 1} onClick={() => onCount(String(line.count - 1))}>−</button>
           <input ref={onFocusRef} id={`photo-line-input-${index + 1}`} data-testid={`photo-line-count-${index + 1}`} aria-label={`${line.label} chip count`} aria-invalid={countInvalid} aria-describedby={line.countError ? countErrorId : undefined} inputMode="numeric" pattern="[0-9]*" autoComplete="off" value={line.countText} onChange={event => onCount(event.target.value)} />
           <button type="button" aria-label={`Add one chip to ${line.label}`} disabled={countInvalid || line.count >= MAX_STACK_COUNT} onClick={() => onCount(String(line.count + 1))}>+</button>
         </div>
-        {line.countError && <p className="line-value-error" id={countErrorId} role="status" data-testid={countErrorId}>{line.countError}</p>}
       </div>
-      <div className="value-field">
-        <label className="denomination-field"><span>Each</span><input data-testid={`photo-line-denomination-${index + 1}`} aria-label={`${line.label} denomination in ${currency}`} aria-invalid={lineValueInvalid(line)} aria-describedby={line.denominationError ? valueErrorId : undefined} inputMode="decimal" autoComplete="off" value={line.denominationText} onChange={event => onChangeDenomination(event.target.value)} /></label>
-        {line.denominationError && <p className="line-value-error" id={valueErrorId} role="status" data-testid={valueErrorId}>{line.denominationError}</p>}
+      <div className={`count-caption${line.countError ? ' has-error' : ''}${awaiting ? ' is-prompt' : ''}`}>
+        <span className={`count-state verification-state${countEntered ? ' is-verified' : ''}`} data-testid={`photo-line-count-state-${index + 1}`}><label className="count-label" htmlFor={`photo-line-input-${index + 1}`} data-testid={`photo-line-count-label-${index + 1}`}>Count</label> <span className={line.countError ? 'sr-only' : undefined}>{countEntered ? 'entered' : 'required'}</span></span>
+        {line.countError && <p className="line-value-error count-error" id={countErrorId} role="status" data-testid={countErrorId}>{line.countError}</p>}
       </div>
-      <output className={`line-total${tooLarge ? ' is-too-large' : incomplete ? ' is-incomplete' : ''}`} data-testid={`photo-line-total-${index + 1}`} aria-label={tooLarge ? `${line.label} total too large` : incomplete ? `${line.label} total incomplete` : `${line.label} total ${money(String(total), currency)}`}>{tooLarge ? 'Too large' : incomplete ? '—' : money(String(total), currency)}</output>
+      <span className="chip-line-op chip-line-equals" aria-hidden="true">=</span>
+      <output className={`line-total${tooLarge ? ' is-too-large' : incomplete ? ' is-incomplete' : totalText.length > 8 ? ' is-long' : ''}`} data-testid={`photo-line-total-${index + 1}`} aria-label={tooLarge ? `${line.label} total too large` : incomplete ? `${line.label} total incomplete` : `${line.label} total ${totalText}`}>{tooLarge ? 'Too large' : incomplete ? '—' : totalText}</output>
     </div>
-    <div className="quick-amounts" aria-label={`${line.label} quick denominations`}>{quick.map(value => <button key={value} type="button" className={line.denomination === value ? 'is-active' : undefined} onClick={() => onQuick(value)}>{money(value, currency)}</button>)}</div>
+    {valueError && showValueError && <p className="line-value-error" id={valueErrorId} role="status" data-testid={valueErrorId}>{valueError}</p>}
+    {showQuick && <div className="quick-amounts" aria-label={`${line.label} quick denominations`}>{quick.map(value => <button key={value} type="button" className={line.denomination === value ? 'is-active' : undefined} onClick={() => onQuick(value)}>{money(value, currency)}</button>)}</div>}
+    <div className={line.needsVerification ? 'line-verification' : 'line-confirmation'} data-testid={`photo-line-verification-${index + 1}`}>
+      <p className="line-flags"><strong id={`photo-line-label-${index + 1}`} className="sr-only">{line.label}</strong>{colorLabel ? `${colorLabel} · ` : ''}<span className="line-source" data-testid={`photo-line-source-${index + 1}`}>{lineProvenance(line)}</span>{colorMode && lineFollowsColor(line) ? ' · by color' : ''}{reason && <> · <span className="line-reason" data-testid={`photo-line-reason-${index + 1}`}>{reason}</span></>} · <span className="line-status">{status}</span>{showValueState && <> · <span className={`verification-state${line.denominationConfirmed ? ' is-verified' : ''}`} data-testid={`photo-line-value-state-${index + 1}`}>{line.denominationConfirmed ? 'Value verified' : 'Value not verified'}</span></>}</p>
+      <button type="button" className="icon-button chip-remove" aria-label={`Remove ${line.label}`} title="Remove" data-testid={`photo-line-remove-${index + 1}`} onClick={onRemove}><TrashIcon /></button>
+    </div>
   </li>;
 }
 
@@ -406,6 +426,12 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   const [imageUrl, setImageUrl] = useState('');
   const [localError, setLocalError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [activeLineId, setActiveLineId] = useState<string | null>(null);
+  const [touchedDenominations, setTouchedDenominations] = useState<ReadonlySet<string>>(() => new Set());
+  const [reviewAttempted, setReviewAttempted] = useState(false);
+  const [inspecting, setInspecting] = useState(false);
+  const inspectOpenRef = useRef<HTMLButtonElement | null>(null);
+  const restoreInspectFocus = useRef(false);
   const [draftConflict, setDraftConflict] = useState(false);
   const cashoutIds = useRef<Set<string> | null>(null);
   const submitting = useRef(false);
@@ -420,13 +446,14 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   const lastPhase = useRef(photo.phase);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const fieldsRef = useRef<HTMLDivElement | null>(null);
+  const linesRef = useRef<HTMLDivElement | null>(null);
   const firstBadgeRef = useRef<HTMLButtonElement | null>(null);
   const [stage, setStage] = useState<StageSize>(() => initialStageSize(photo.photo ?? undefined));
-  const [inspecting, setInspecting] = useState(false);
   const [selectedStackId, setSelectedStackId] = useState<string | null>(null);
-  const [inspectMarkers, setInspectMarkers] = useState(true);
-  const [inspectZoom, setInspectZoom] = useState(false);
-  const inspectOpenRef = useRef<HTMLButtonElement | null>(null);
+  const [timeError, setTimeError] = useState('');
+  const timeRef = useRef<HTMLInputElement | null>(null);
+  const extraRef = useRef<HTMLDetailsElement | null>(null);
+  useRevealError('photo-time-error', timeError);
   const key = draftKey(banker!.id, state!.session.id, 'photo_cash_out', playerId);
   const initialDraft = useMemo<PhotoDraft>(() => ({ op_id: starting.binding.opId, amount_minor: '0', paid_now: false, method: null, note: '', occurred_at: '', lines_sig: '', completeness: false }), []);
   const draft = useDraft<PhotoDraft>(key, initialDraft, { requireConflictReview: true });
@@ -437,7 +464,6 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   const placeholders = quickDenominations(currency, state!.session.big_blind_minor);
 
   useEffect(() => () => { if (imageUrl) URL.revokeObjectURL(imageUrl); }, [imageUrl]);
-  useEffect(() => { setInspecting(false); setInspectMarkers(true); setInspectZoom(false); }, [photo.phase, imageUrl]);
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; photoRequestRef.current += 1; };
@@ -453,6 +479,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
     }
     if (photo.phase === 'review' && previous === 'capture') {
       if (fieldsRef.current) fieldsRef.current.scrollTop = 0;
+      if (linesRef.current) linesRef.current.scrollTop = 0;
       const target = firstBadgeRef.current ?? modeRefs.current[photo.mode] ?? (photo.lines.length ? lineRefs.current[photo.lines[0]!.id] : addMissedRef.current);
       target?.focus({ preventScroll: true });
       return;
@@ -462,6 +489,12 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
       target?.focus({ preventScroll: true });
     }
   }, [photo.phase]);
+
+  useLayoutEffect(() => {
+    if (photo.phase !== 'review' || !imageUrl) return;
+    if (fieldsRef.current) fieldsRef.current.scrollTop = 0;
+    if (linesRef.current) linesRef.current.scrollTop = 0;
+  }, [imageUrl, photo.phase === 'review']);
 
   useEffect(() => {
     if (photo.phase === 'capture') return;
@@ -503,22 +536,18 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
     return () => observer.disconnect();
   }, [photo.phase, photo.photo?.width, photo.photo?.height]);
 
+  useEffect(() => { setInspecting(false); }, [photo.phase, imageUrl]);
+
+  function closeInspector() {
+    restoreInspectFocus.current = true;
+    setInspecting(false);
+  }
+
   function close() {
     if (saving) return;
     photoRequestRef.current += 1;
     dispatch({ type: 'thaw' });
     open(null);
-  }
-
-  function openInspector() {
-    setInspectMarkers(true);
-    setInspectZoom(false);
-    setInspecting(true);
-  }
-
-  function closeInspector() {
-    setInspecting(false);
-    requestAnimationFrame(() => inspectOpenRef.current?.focus({ preventScroll: true }));
   }
 
   function continueDraft() {
@@ -535,6 +564,8 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
     if (!file) return;
     const requestId = ++photoRequestRef.current;
     setLocalError('');
+    setTouchedDenominations(new Set());
+    setReviewAttempted(false);
     setImageUrl(previous => { if (previous) URL.revokeObjectURL(previous); return ''; });
     if (!file.type.startsWith('image/')) {
       dispatch({ type: 'unsupported', message: 'That file is not an image. Choose a photo taken at the table.', requestId });
@@ -573,8 +604,13 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
     const line = photo.lines.find(item => item.stackId === stackId);
     if (!line) return;
     const input = lineRefs.current[line.id];
-    input?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    input?.focus({ preventScroll: true });
+    if (!input) return;
+    input.focus({ preventScroll: true });
+    requestAnimationFrame(() => (input.closest('li') ?? input).scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+  }
+
+  function touchDenomination(id: string) {
+    setTouchedDenominations(current => current.has(id) ? current : new Set(current).add(id));
   }
 
   function moveMode(event: KeyboardEvent<HTMLButtonElement>, mode: 'stack' | 'color') {
@@ -601,6 +637,8 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
     if (problem) { dispatch({ type: 'fail', message: bindingMessage(problem, state!) }); return; }
     const plan = planCashout(photo, state!);
     if (!plan.ok) { dispatch({ type: 'fail', message: plan.error }); return; }
+    const timeProblem = validateEntryTime(photo.occurredAt, timeWindow);
+    if (timeProblem) { setTimeError(timeProblem); if (extraRef.current) extraRef.current.open = true; timeRef.current?.focus({ preventScroll: true }); revealField('photo-time-error'); return; }
     submitting.current = true;
     setSaving(true);
     setLocalError('');
@@ -628,18 +666,27 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   const unverifiedCount = unconfirmedCount(photo.lines);
   const countIssues = invalidCountCount(photo.lines);
   const invalidCount = invalidValueCount(photo.lines);
-  const readyToReview = photo.lines.length > 0 && !overflow && draft.ready && !draft.reviewRequired && unverifiedCount === 0 && countIssues === 0 && invalidCount === 0 && photo.completenessConfirmed;
+  const verifiedReady = photo.lines.length > 0 && !overflow && draft.ready && unverifiedCount === 0 && countIssues === 0 && invalidCount === 0 && photo.completenessConfirmed;
   const countPending = unconfirmedCountCount(photo.lines);
+  const readyToReview = verifiedReady && !draft.reviewRequired;
   const valuePending = unconfirmedValueCount(photo.lines);
   const error = photo.error || localError;
   const conflict = draft.reviewRequired || draftConflict;
   const invalidCountLine = photo.lines.find(line => lineCountInvalid(line));
+  const tooLargeLine = photo.lines.find(valueTooLarge);
+  const stackById = new Map(photo.detections.map(stack => [stack.id, stack]));
+  const paneError = draft.error || (overflow && error === 'The cash-out total is too large' ? '' : error);
+  const lineFlagged = (line: PhotoCashoutLine) => line.source === 'manual' || line.flags.length > 0 || flaggedStack(line.stackId ? stackById.get(line.stackId) : undefined);
+  const quickLineId = activeLineId && photo.lines.some(line => line.id === activeLineId) ? activeLineId : photo.lines[0]?.id;
+  const totalLabel = photo.lines.length === 0 ? 'No stacks' : overflow ? 'Total too large' : !allLinesComplete ? `Subtotal (${completeCount} of ${photo.lines.length} ${photo.lines.length === 1 ? 'stack' : 'stacks'})` : conflict && verifiedReady ? 'Cash-out total' : readyToReview ? 'Confirmed total' : 'Unconfirmed total';
   const blocker = photo.lines.length === 0
     ? { testId: 'photo-no-stacks', text: 'Add at least one stack.' }
     : overflow
     ? { testId: 'photo-total-overflow', text: 'The cash-out total is too large.' }
     : countIssues > 0
     ? { testId: 'photo-count-error', text: countIssues === 1 ? `${invalidCountLine?.label ?? 'Stack 1'}: ${invalidCountLine?.countError ?? `Enter a whole number of chips from 1 to ${MAX_STACK_COUNT}.`}` : `Fix chip counts on ${countIssues} stacks (1–${MAX_STACK_COUNT}).` }
+    : tooLargeLine
+    ? { testId: 'photo-invalid-count', text: `${tooLargeLine.label}: chip value is too large.` }
     : invalidCount > 0
       ? { testId: 'photo-invalid-count', text: invalidCount === 1 ? 'Enter a chip value for 1 stack.' : `Enter chip values for ${invalidCount} stacks.` }
       : countPending > 0
@@ -649,21 +696,36 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
           : !photo.completenessConfirmed
             ? { testId: 'photo-completeness-hint', text: 'Check “Every stack is accounted for”.' }
             : null;
-  const markerColors = photo.detections.map((_, index) => markerColor(index));
   const selectedId = photo.detections.some(stack => stack.id === selectedStackId) ? selectedStackId : null;
   const linesByStackId = useMemo(() => new Map(photo.lines.filter(line => line.stackId).map(line => [line.stackId!, line])), [photo.lines]);
+  const flaggedStacks = photo.detections.flatMap((stack, index) => {
+    const line = linesByStackId.get(stack.id);
+    return line && lineFlagged(line) && !line.countConfirmed ? [{ stack, line, badge: index + 1 }] : [];
+  });
+  const firstFlag = flaggedStacks[0];
+  const firstFlagBlocked = Boolean(firstFlag && lineBlocked(firstFlag.line));
+  const jumpReason = !firstFlag ? '' : lineCountInvalid(firstFlag.line) ? 'Enter count' : firstFlagBlocked ? 'Too large' : firstFlag.line.source === 'detected' ? 'Count unclear' : 'Confirm count';
+  const reconciledLine = photo.lines.find(line => line.flags.includes('unseparated') && !lineCountInvalid(line));
+  const defaultTime = useMemo(() => photo.phase === 'confirm' ? defaultEntryInput({ started_at: state!.session.started_at, ended_at: state!.session.ended_at, server_now: state!.server_now }) : '', [photo.phase]);
+  const entryTime = useEntryTime(photo.occurredAt, defaultTime, occurredAt => dispatch({ type: 'occurredAt', occurredAt }));
+  const timeWindow = { started_at: state!.session.started_at, ended_at: state!.session.ended_at, server_now: state!.server_now, chip: true };
+  const paymentText = photo.paidNow ? methodLabel(photo.method ?? 'cash') : 'Unpaid';
+  const noDetections = Boolean(photo.photo) && photo.detections.length === 0 && !photo.loadingPhoto;
   const captureLabel = photo.loadingPhoto ? 'Reading photo…' : 'Take photo';
   const captureInput = <input data-testid="photo-input-camera" className="sr-only" type="file" accept="image/*" capture="environment" aria-label={photo.phase === 'capture' ? 'Take photo of the chip stacks' : 'Retake photo of the chip stacks'} disabled={!draft.ready || saving} onChange={event => { void choose(event); }} />;
   const uploadInput = <input data-testid="photo-input-upload" className="sr-only" type="file" accept="image/*" aria-label={photo.phase === 'capture' ? 'Attach existing chip stack photo' : 'Choose another chip stack photo'} disabled={!draft.ready || saving} onChange={event => { void choose(event); }} />;
 
   useLayoutEffect(() => {
     const controls = inspectOpenRef.current?.closest('.sheet')?.querySelector('.sheet-controls');
-    if (!controls) return;
-    for (const element of [...controls.children] as HTMLElement[]) {
+    for (const element of [...(controls?.children ?? [])] as HTMLElement[]) {
       if (element.classList.contains('photo-inspect')) continue;
       element.inert = inspecting;
       if (inspecting) element.setAttribute('aria-hidden', 'true');
       else element.removeAttribute('aria-hidden');
+    }
+    if (!inspecting && restoreInspectFocus.current) {
+      restoreInspectFocus.current = false;
+      inspectOpenRef.current?.focus({ preventScroll: true });
     }
   }, [inspecting, photo.phase]);
 
@@ -673,96 +735,108 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
     return <Sheet title={title} close={close} leadingClose className="photo-cashout">
       <div className="photo-form money-form">
         <div className="photo-fields money-fields">
-          <p className="money-player" data-testid="photo-player">{player.display_name}</p>
+          <div className="money-who"><PlayerAvatar name={player.display_name} /><p className="money-player" data-testid="photo-player">{player.display_name}</p></div>
           <p className="hint">Photos stay on this device and are never uploaded. Nothing is saved until you confirm.</p>
           <div className="photo-actions">
             <label className={`button-like primary${photo.loadingPhoto ? ' is-busy' : ''}`} aria-busy={photo.loadingPhoto}>{captureLabel}{captureInput}</label>
             <label className="button-like">Attach existing photo{uploadInput}</label>
           </div>
           {photo.loadingPhoto && <p className="hint" role="status" data-testid="photo-loading">Reading the photo. Stacks stay cleared until it finishes.</p>}
-          {(draft.error || error) && <ErrorText text={draft.error || error} />}
+          {draft.error ? <ErrorText text={draft.error} /> : error && (noDetections ? <p className="warning photo-retake" role="alert">{error}</p> : <ErrorText text={error} />)}
           {photo.photo && <>
-            {photo.detections.length === 0 && <p className="hint" data-testid="photo-no-detection-hint">No clear stacks were found. Inspect the photo, add stacks by hand, or go back to manual cash-out.</p>}
-            {imageUrl && photo.detections.length === 0 && <div className="photo-stage-tools"><button type="button" className="photo-inspect-open" data-testid="photo-inspect-open" ref={inspectOpenRef} aria-haspopup="dialog" aria-expanded={inspecting} onClick={openInspector}>Inspect photo</button></div>}
+            {photo.detections.length === 0 && <p className="hint photo-no-detection-hint" data-testid="photo-no-detection-hint">Inspect the photo to count chips, add stacks by hand, or go back to manual cash-out.</p>}
+            {imageUrl && photo.detections.length === 0 && <div className="photo-preview-row"><button type="button" className="photo-inspect-open" data-testid="photo-inspect-open" ref={inspectOpenRef} aria-haspopup="dialog" aria-expanded={inspecting} onClick={() => setInspecting(true)}>Inspect photo</button><img className="photo-preview" src={imageUrl} alt="Selected chip stacks" onClick={() => setInspecting(true)} /></div>}
             <button type="button" className="wide" data-testid="photo-add-by-hand" onClick={() => dispatch({ type: 'hand' })}>Add stacks by hand</button>
           </>}
           <button type="button" className="wide" data-testid="photo-manual-back" onClick={() => open({ kind: 'cash_out', player: playerId })}>Back to manual cash-out</button>
           <p className="hint">Line the camera up level with the stacks for an exact count. Unclear or hidden stacks always need a check.</p>
-          {imageUrl && photo.detections.length === 0 && <img className="photo-preview" src={imageUrl} alt="Selected chip stacks" onClick={openInspector} />}
         </div>
       </div>
-      {inspecting && imageUrl && <PhotoInspector imageUrl={imageUrl} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} stacks={photo.detections} lines={photo.lines} markers={inspectMarkers} zoomed={inspectZoom} colors={markerColors} selectedId={selectedId} onSelect={setSelectedStackId} onToggleMarkers={() => setInspectMarkers(value => !value)} onToggleZoom={() => setInspectZoom(value => !value)} onClose={closeInspector} />}
+      {inspecting && imageUrl && <PhotoInspector src={imageUrl} stacks={photo.detections} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} active={activeStackIds} linesByStackId={linesByStackId} selectedId={selectedId} onSelect={setSelectedStackId} onClose={closeInspector} />}
     </Sheet>;
   }
 
   if (photo.phase === 'review') {
     return <Sheet title={title} close={close} leadingClose className="photo-cashout">
-      <form className="photo-form money-form" noValidate onSubmit={event => { event.preventDefault(); dispatch({ type: 'review' }); }}>
-        <div className="photo-fields money-fields" ref={fieldsRef}>
-          <p className="money-player" data-testid="photo-player">{player.display_name}</p>
-          <div className="photo-review-top">
-            <div className="photo-stage-figure" style={{ width: `min(100%, calc(var(--photo-stage-height) * ${(photo.photo?.width ?? 1) / (photo.photo?.height ?? 1)}))` }}>
-              {photo.detections.length > 0 && <StackTagRail stacks={photo.detections} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} stage={stage} active={activeStackIds} prefix="stack" colors={markerColors} selectedId={selectedId} />}
-              <div className="photo-stage" ref={stageRef} style={{ aspectRatio: `${photo.photo?.width ?? 1} / ${photo.photo?.height ?? 1}`, width: '100%' }}>
-                <img className="photo-frame" src={imageUrl} alt="Chip stacks with numbered detections" decoding="sync" onClick={openInspector} />
-                <StackOverlay stacks={photo.detections} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} active={activeStackIds} colors={markerColors} selectedId={selectedId} />
+      <form className="photo-form money-form" noValidate onSubmit={event => { event.preventDefault(); setReviewAttempted(true); dispatch({ type: 'review' }); }} onKeyDown={event => { if (event.key === 'Enter' && event.target instanceof HTMLInputElement) setReviewAttempted(true); }}>
+        <div className="photo-fields money-fields photo-review" ref={fieldsRef}>
+          <div className="photo-review-bar">
+            <div className="money-who"><PlayerAvatar name={player.display_name} size="sm" /><p className="money-player" data-testid="photo-player" title={player.display_name}>{player.display_name}</p></div>
+            <div className="photo-mode segmented" role="radiogroup" aria-label="Denomination assignment">
+              <button type="button" role="radio" aria-checked={photo.mode === 'stack'} tabIndex={photo.mode === 'stack' ? 0 : -1} ref={element => { modeRefs.current.stack = element; }} data-testid="photo-mode-stack" onClick={() => dispatch({ type: 'mode', mode: 'stack' })} onKeyDown={event => moveMode(event, 'stack')}>By stack</button>
+              <button type="button" role="radio" aria-checked={photo.mode === 'color'} tabIndex={photo.mode === 'color' ? 0 : -1} ref={element => { modeRefs.current.color = element; }} data-testid="photo-mode-color" onClick={() => dispatch({ type: 'mode', mode: 'color' })} onKeyDown={event => moveMode(event, 'color')}>By color</button>
+            </div>
+          </div>
+          <div className="photo-review-media">
+            <div className="photo-stage-figure" style={{ '--photo-ratio': String((photo.photo?.width ?? 1) / (photo.photo?.height ?? 1)) } as CSSProperties}>
+              {photo.detections.length > 0 && <StackTagRail stacks={photo.detections} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} stage={stage} active={activeStackIds} linesByStackId={linesByStackId} prefix="stack" selectedId={selectedId} />}
+              <div className="photo-stage">
+                <div className="photo-stage-image" ref={stageRef} style={{ aspectRatio: `${photo.photo?.width ?? 1} / ${photo.photo?.height ?? 1}` }}>
+                  <img className="photo-frame" src={imageUrl} alt="Chip stacks with numbered detections" decoding="sync" onClick={() => setInspecting(true)} />
+                  <div className="stack-overlay" role="group" aria-label={`${photo.detections.length} detected chip stacks`}><StackBoxes stacks={photo.detections} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} active={activeStackIds} linesByStackId={linesByStackId} selectedId={selectedId} /></div>
+                </div>
               </div>
             </div>
-            <div className="photo-review-controls">
-              <div className="photo-stage-tools"><button type="button" className="photo-inspect-open" data-testid="photo-inspect-open" ref={inspectOpenRef} aria-haspopup="dialog" aria-expanded={inspecting} onClick={openInspector}>Inspect photo</button></div>
-              {photo.detections.length > 0 && <StackJumpBar stacks={photo.detections} active={activeStackIds} linesByStackId={linesByStackId} colors={markerColors} selectedId={selectedId} onSelect={setSelectedStackId} onFocus={focusLine} badgeRef={firstBadgeRef} />}
-              {photo.detections.length > 0 && <p className="hint photo-badge-hint">Numbered tags above the photo match the outlines. Use Jump to stack to open a row.</p>}
-              <p className="photo-estimate-note" data-testid="photo-estimate-note">Photo counts are estimates. Check every count and look for missed or hidden stacks.</p>
+            <div className={`photo-review-caption${firstFlag ? ' has-flag' : ''}`}>
+              {firstFlag && <button type="button" className={`flag-jump${firstFlagBlocked ? ' is-danger' : ''}`} data-testid="photo-flag-jump" aria-label={`Jump to ${firstFlag.line.label}, ${jumpReason.toLowerCase()}${flaggedStacks.length > 1 ? `, ${flaggedStacks.length - 1} more flagged` : ''}`} onClick={() => { setSelectedStackId(firstFlag.stack.id); focusLine(firstFlag.stack.id); }}><span className="flag-jump-mark" aria-hidden="true">!</span>Check #{firstFlag.badge}{flaggedStacks.length > 1 && <span className="flag-jump-more"> +{flaggedStacks.length - 1}</span>}<span className="flag-jump-reason"> · {jumpReason}</span></button>}
+              {photo.detections.length > 0 && <StackJumpBar stacks={photo.detections} active={activeStackIds} linesByStackId={linesByStackId} selectedId={selectedId} onSelect={setSelectedStackId} onFocus={focusLine} badgeRef={firstBadgeRef} />}
+              <button type="button" className="photo-inspect-open" data-testid="photo-inspect-open" ref={inspectOpenRef} aria-label="Inspect photo" aria-haspopup="dialog" aria-expanded={inspecting} onClick={() => setInspecting(true)}><SearchIcon /><span className="inspect-word">Inspect</span><span className="inspect-word-long"> photo</span></button>
+              <p className="hint photo-review-hints">{photo.detections.length > 0 && <span className="photo-badge-hint">Tags match the outlines. Tap a number to open its row.</span>} <span className="photo-mode-hint">{photo.mode === 'stack' ? 'Each stack keeps its own chip value.' : 'Same value for each chip color.'}</span></p>
             </div>
+            <p className="photo-estimate-note" data-testid="photo-estimate-note">Photo counts are estimates. Check each one.</p>
           </div>
-          {photo.lines.some(line => line.flags.length > 0 || line.source === 'manual') && <div className="uncertain-note warning" role="status" data-testid="photo-uncertain"><strong>Check the flagged stacks</strong><span>{photo.lines.filter(line => line.flags.length > 0 || line.source === 'manual').map(line => `${line.label}: ${[...new Set(line.flags)].map(flag => FLAG_LABELS[flag] ?? flag).join(', ') || 'added by hand'}`).join(' · ')}</span></div>}
-          <div className="photo-mode segmented" role="radiogroup" aria-label="Denomination assignment">
-            <button type="button" role="radio" aria-checked={photo.mode === 'stack'} tabIndex={photo.mode === 'stack' ? 0 : -1} ref={element => { modeRefs.current.stack = element; }} data-testid="photo-mode-stack" onClick={() => dispatch({ type: 'mode', mode: 'stack' })} onKeyDown={event => moveMode(event, 'stack')}>By stack</button>
-            <button type="button" role="radio" aria-checked={photo.mode === 'color'} tabIndex={photo.mode === 'color' ? 0 : -1} ref={element => { modeRefs.current.color = element; }} data-testid="photo-mode-color" onClick={() => dispatch({ type: 'mode', mode: 'color' })} onKeyDown={event => moveMode(event, 'color')}>By color</button>
+          <div className="photo-review-lines" ref={linesRef}>
+            {photo.lines.length > 0 && <div className="chip-lines-head" aria-hidden="true"><span className="chip-lines-head-value">Denomination</span><span className="chip-lines-head-count">Count</span><span className="chip-lines-head-total">Subtotal</span></div>}
+            <ul className="chip-lines" aria-label="Detected chip stacks">
+              {photo.lines.map((line, index) => {
+                const stackIndex = line.stackId ? photo.detections.findIndex(stack => stack.id === line.stackId) : -1;
+                const stack = stackIndex >= 0 ? photo.detections[stackIndex] : undefined;
+                return <LineRow key={line.id} line={line} index={index} badge={stackIndex >= 0 ? stackIndex + 1 : null} flagged={lineFlagged(line)} marker={stackIndex >= 0} rawCount={stack?.rawCount ?? line.count} unsupportedReason={stack && stackCountUnsupported(stack) ? countUnsupportedReason(stack) : null} selected={Boolean(line.stackId && selectedId === line.stackId)} showQuick={line.id === quickLineId} showValueError={touchedDenominations.has(line.id) || line.denominationText.trim() !== '' || line.source === 'manual' || reviewAttempted} onActivate={() => { setActiveLineId(line.id); if (line.stackId) setSelectedStackId(line.stackId); }} onTouch={() => touchDenomination(line.id)} currency={currency} colorMode={photo.mode === 'color'} quick={placeholders} onChangeDenomination={value => setText(line, value)} onQuick={value => { setActiveLineId(line.id); applyQuick(line, value); }} onCount={count => dispatch({ type: 'count', id: line.id, count })} onRemove={() => { pendingRowFocus.current = index; dispatch({ type: 'remove', id: line.id }); }} onFocusRef={element => { if (element) lineRefs.current[line.id] = element; else delete lineRefs.current[line.id]; }} />;
+              })}
+            </ul>
+            <button type="button" className="wide" data-testid="photo-add-missed" ref={addMissedRef} onClick={() => dispatch({ type: 'add' })}>Add missed stack</button>
+            <label className="photo-completeness"><input type="checkbox" data-testid="photo-completeness" checked={photo.completenessConfirmed} onChange={event => dispatch({ type: 'completeness', confirmed: event.target.checked })} /><span><strong>Every stack is accounted for</strong><span className="hint" data-testid="photo-completeness-help">{reconciledLine ? `${reconciledLine.count} chips entered for ${reconciledLine.label}. Check the photo for a missed second stack.` : <>Check the photo for hidden or missed stacks.<span className="completeness-extra"> Detection alone cannot prove the stacks are complete.</span></>}</span></span></label>
+            {!conflict && paneError && <ErrorText text={paneError} />}
           </div>
-          <p className="hint">{photo.mode === 'stack' ? 'Each stack keeps its own chip value.' : 'Changing one stack sets the same value for every stack of its color. Hand-added and unclear-color stacks keep their own value.'}</p>
-          <ul className="chip-lines" aria-label="Detected chip stacks">
-            {photo.lines.map((line, index) => <LineRow key={line.id} line={line} index={index} currency={currency} colorMode={photo.mode === 'color'} rawCount={photo.detections.find(stack => stack.id === line.stackId)?.rawCount ?? line.count} unsupportedReason={(() => { const stack = photo.detections.find(item => item.id === line.stackId); return stack && stackCountUnsupported(stack) ? countUnsupportedReason(stack) : null; })()} marker={markerColor(photo.detections.findIndex(stack => stack.id === line.stackId) >= 0 ? photo.detections.findIndex(stack => stack.id === line.stackId) : index)} selected={Boolean(line.stackId && selectedId === line.stackId)} onSelect={() => { if (line.stackId) setSelectedStackId(line.stackId); }} quick={placeholders} onChangeDenomination={value => setText(line, value)} onQuick={value => applyQuick(line, value)} onCount={count => dispatch({ type: 'count', id: line.id, count })} onRemove={() => { pendingRowFocus.current = index; dispatch({ type: 'remove', id: line.id }); }} onFocusRef={element => { if (element) lineRefs.current[line.id] = element; else delete lineRefs.current[line.id]; }} />)}
-          </ul>
-          <button type="button" className="wide" data-testid="photo-add-missed" ref={addMissedRef} onClick={() => dispatch({ type: 'add' })}>Add missed stack</button>
-          <label className="photo-completeness"><input type="checkbox" data-testid="photo-completeness" checked={photo.completenessConfirmed} onChange={event => dispatch({ type: 'completeness', confirmed: event.target.checked })} /><span><strong>Every stack is accounted for</strong><span className="hint">Check the photo for hidden or missed stacks. Detection alone cannot prove the stacks are complete.</span></span></label>
-          <div className="photo-actions">
+          <div className="photo-actions photo-secondary-actions">
             <label className="button-like" aria-disabled={!draft.ready || saving || undefined}>Retake photo{captureInput}</label>
             <label className="button-like" aria-disabled={!draft.ready || saving || undefined}>Choose another photo{uploadInput}</label>
-            <button type="button" className="wide photo-manual" data-testid="photo-manual-back" onClick={() => open({ kind: 'cash_out', player: playerId })}>Manual cash-out</button>
+            <button type="button" className="photo-manual" data-testid="photo-manual-back" onClick={() => open({ kind: 'cash_out', player: playerId })}>Manual cash-out</button>
           </div>
-          {!conflict && (draft.error || error) && <ErrorText text={draft.error || error} />}
         </div>
         <footer className="photo-actions-footer money-actions">
-          <p className="photo-running-total" data-testid="photo-total">{photo.lines.length === 0 ? 'No stacks' : overflow ? 'Total too large' : allLinesComplete ? readyToReview ? 'Confirmed total' : 'Unconfirmed total' : `Subtotal (${completeCount} of ${photo.lines.length} ${photo.lines.length === 1 ? 'stack' : 'stacks'})`} <strong>{photo.lines.length === 0 || overflow || (!allLinesComplete && completeCount === 0) ? '—' : totalText}</strong></p>
-          {blocker && <p className="photo-blocker warning" role="status" data-testid={blocker.testId}>{blocker.text}</p>}
-          {conflict && <div className="uncertain-note warning photo-conflict" role="alert" data-testid="photo-draft-conflict"><strong>This cash-out changed in another tab</strong><span>Check the saved ledger before confirming. If you intend a later payout, review the latest draft and continue as a fresh cash-out.</span><button type="button" className="wide" onClick={continueDraft}>Continue with this draft</button></div>}
+          <p className="photo-running-total" data-testid="photo-total">{totalLabel} <strong>{photo.lines.length === 0 || overflow || (!allLinesComplete && completeCount === 0) ? '—' : totalText}</strong></p>
+          {blocker && <p className={`photo-blocker ${blocker.testId === 'photo-total-overflow' || blocker.testId === 'photo-count-error' ? 'error' : 'warning'}`} role="status" data-testid={blocker.testId}>{blocker.text}</p>}
+          {conflict && <div className="uncertain-note warning photo-conflict" role="alert" data-testid="photo-draft-conflict"><strong>This cash-out changed in another tab</strong><span>Another tab changed this cash-out. Check the ledger, then continue with this draft or start over.</span><button type="button" className="wide" onClick={continueDraft}>Continue with this draft</button></div>}
           <button className="primary wide" data-testid="photo-review" ref={reviewRef} disabled={!readyToReview}>Review cash-out</button>
         </footer>
       </form>
-      {inspecting && imageUrl && <PhotoInspector imageUrl={imageUrl} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} stacks={photo.detections} lines={photo.lines} markers={inspectMarkers} zoomed={inspectZoom} colors={markerColors} selectedId={selectedId} onSelect={setSelectedStackId} onToggleMarkers={() => setInspectMarkers(value => !value)} onToggleZoom={() => setInspectZoom(value => !value)} onClose={closeInspector} />}
+      {inspecting && imageUrl && <PhotoInspector src={imageUrl} stacks={photo.detections} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} active={activeStackIds} linesByStackId={linesByStackId} selectedId={selectedId} onSelect={setSelectedStackId} onClose={closeInspector} />}
     </Sheet>;
   }
 
   return <Sheet title={title} close={close} leadingClose className="photo-cashout">
     <div className="photo-form money-form">
       <div className="photo-fields money-fields photo-confirm" data-testid="photo-confirm-step" ref={fieldsRef}>
-        <p className="money-player" data-testid="photo-player">{player.display_name}</p>
+        <div className="money-who"><PlayerAvatar name={player.display_name} size="sm" /><p className="money-player" data-testid="photo-player">{player.display_name}</p></div>
         <p className="hint">Review the chips counted for {player.display_name} and confirm the {confirmedTotalText} cash-out payout. Nothing has been saved yet.</p>
         <p className="confirm-total" data-testid="photo-total">Cash-out total <strong>{confirmedTotalText}</strong></p>
         {unverifiedCount > 0 && <div className="uncertain-note warning" role="alert" data-testid="photo-confirm-unverified"><strong>{unverifiedCount === 1 ? '1 stack is' : `${unverifiedCount} stacks are`} still unconfirmed</strong><span>Go back and explicitly confirm each count and value, or remove the stack, before confirming.</span></div>}
-        <fieldset className="payment-methods payment-choice" aria-label="Payment method"><legend>Paid to player</legend><div><button type="button" aria-pressed={!photo.paidNow} onClick={() => dispatch({ type: 'payment', paidNow: false })}>Unpaid</button>{(['cash', 'venmo', 'zelle'] as const).map(method => <button key={method} type="button" aria-pressed={photo.paidNow && photo.method === method} onClick={() => dispatch({ type: 'payment', paidNow: true, method })}>{methodLabel(method)}</button>)}</div></fieldset>
+        <fieldset className="payment-methods payment-choice" aria-label="Payment method"><legend>Paid to player</legend><div className="payment-choice-grid"><div className="paid-toggle"><button type="button" className="paid-on" aria-pressed={photo.paidNow} onClick={() => dispatch({ type: 'payment', paidNow: true, method: photo.method ?? 'cash' })}>Paid</button><button type="button" aria-pressed={!photo.paidNow} onClick={() => dispatch({ type: 'payment', paidNow: false })}>Unpaid</button></div><div className={`method-pills${photo.paidNow ? '' : ' is-unpaid'}`}>{(['cash', 'venmo', 'zelle'] as const).map(method => <button key={method} type="button" aria-pressed={photo.paidNow && photo.method === method} onClick={() => dispatch({ type: 'payment', paidNow: true, method })}>{methodLabel(method)}</button>)}</div></div></fieldset>
         <ul className="confirm-lines">
-          {photo.lines.map(line => <li key={line.id}><span>{line.label} <em className="confirm-source" data-testid={`confirm-source-${line.id}`}>{lineProvenance(line)}{line.needsVerification && line.countConfirmed && line.denominationConfirmed ? ' · flagged stack checked' : ''}</em></span><span data-testid={`confirm-line-${line.id}`}>{line.count} × {money(line.denomination, currency)}</span><strong>= {money(String(lineTotal(line)), currency)}</strong></li>)}
+          {photo.lines.map(line => <li key={line.id}><span>{line.label} <em className="confirm-source" data-testid={`confirm-source-${line.id}`}>{lineProvenance(line)}{lineFlagged(line) && line.countConfirmed && line.denominationConfirmed && <span className="confirm-checked"> · flagged stack checked</span>}</em></span><span data-testid={`confirm-line-${line.id}`}>{line.count} × {money(line.denomination, currency)}</span><strong>= {money(String(lineTotal(line)), currency)}</strong></li>)}
         </ul>
-        <label className="photo-note">Note<input data-testid="photo-note" value={photo.note} maxLength={500} onChange={event => dispatch({ type: 'note', note: event.target.value })} /></label>
-        <label className="photo-note">Entry time<input type="datetime-local" step="1" data-testid="photo-time" value={photo.occurredAt} onChange={event => dispatch({ type: 'occurredAt', occurredAt: event.target.value })} /></label>
+        <details className="photo-extra" open ref={extraRef}><summary>Entry time and note</summary><div className="photo-extra-fields">
+          <label className="photo-note">Entry time<input ref={timeRef} type="datetime-local" step="1" data-testid="photo-time" {...entryTimeBounds(timeWindow)} aria-invalid={timeError ? true : undefined} aria-describedby={timeError ? 'photo-time-error' : undefined} value={entryTime.value} onChange={event => { entryTime.onChange(event); setTimeError(validateEntryTime(event.target.value, timeWindow)); }} /></label>
+          {timeError && <p id="photo-time-error" className="error field-error" data-testid="photo-time-error" role="alert">{timeError}</p>}
+          <label className="photo-note">Note<input data-testid="photo-note" value={photo.note} maxLength={500} onChange={event => dispatch({ type: 'note', note: event.target.value })} /></label>
+        </div></details>
         {!conflict && (draft.error || error) && <ErrorText text={draft.error || error} />}
       </div>
       <footer className="photo-confirm-actions money-actions">
-        {conflict && <div className="uncertain-note warning photo-conflict" role="alert" data-testid="photo-draft-conflict"><strong>This cash-out changed in another tab</strong><span>Check the saved ledger before confirming. If you intend a later payout, review the latest draft and continue as a fresh cash-out.</span><button type="button" className="wide" onClick={continueDraft}>Continue with this draft</button></div>}
+        {conflict && <div className="uncertain-note warning photo-conflict" role="alert" data-testid="photo-draft-conflict"><strong>This cash-out changed in another tab</strong><span>Another tab changed this cash-out. Check the ledger, then continue with this draft or start over.</span><button type="button" className="wide" onClick={continueDraft}>Continue with this draft</button></div>}
         <button type="button" className="wide" data-testid="photo-back" ref={backRef} disabled={saving} onClick={() => dispatch({ type: 'back' })}>Back to stacks</button>
-        <button type="button" className="primary wide" data-testid="photo-confirm" disabled={saving || !draft.ready || overflow || draft.reviewRequired || draftConflict || unverifiedCount > 0 || countIssues > 0 || invalidCount > 0 || !photo.completenessConfirmed} onClick={() => { void submit(); }}>{saving ? 'Confirming…' : 'Confirm cash-out'}</button>
+        <button type="button" className={`primary wide${timeError ? ' is-blocked' : ''}`} data-testid="photo-confirm" aria-describedby={timeError ? 'photo-time-error' : undefined} disabled={saving || !draft.ready || overflow || draft.reviewRequired || draftConflict || unverifiedCount > 0 || countIssues > 0 || invalidCount > 0 || !photo.completenessConfirmed} onClick={() => { void submit(); }}>{saving ? 'Confirming…' : `Confirm ${confirmedTotalText ? `${confirmedTotalText} ` : ''}cash-out · ${paymentText}`}</button>
       </footer>
     </div>
   </Sheet>;

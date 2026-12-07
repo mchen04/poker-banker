@@ -15,7 +15,7 @@ Chip entries and actual payments remain separate. The banker can record Cash, Ve
 
 - In Buy-in, choose `Unpaid`, `Cash`, `Venmo` or `Zelle` in `Payment method`. A paid selection defaults only from this player’s own last method.
 - In Cash out, choose a payment method to record payment now, or retain `Unpaid` to pay later.
-- Open a player row → `Record payment`; choose `Player pays bank` or `Bank pays player` in the `Payment direction` group, then a method.
+- Open a player row → the payment action (`Collect $X from Name`, `Pay $X to Name`, or `Record payment` when settled); choose `Player pays bank` or `Bank pays player` in the `Payment direction` group, then a method.
 - In Activity or Player entries, correct the payment row and choose a button in `Replacement method`.
 
 ## Driving it with Playwright
@@ -65,7 +65,8 @@ export default async function ({ page, runId, step, checkState }: RecipeContext)
   await page.getByRole('group', { name: 'Payment direction', exact: true }).getByRole('button', { name: 'Bank pays player', exact: true }).click();
   await typeInput(page.getByTestId('money-amount'), '1');
   await page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: 'Cash', exact: true }).click();
-  await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+  await expect(page.getByTestId('money-submit')).toHaveText(`Pay $1.00 to ${player.display_name} · Cash`);
+  await page.getByTestId('money-submit').click();
   await expect(page.getByTestId('saved-confirmation')).toContainText('$1.00');
   state = await checkState();
   expect(state.entries.some(entry => entry.kind === 'payment_out' && entry.method === 'cash' && entry.amount_minor === '100')).toBe(true);

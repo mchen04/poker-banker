@@ -1,6 +1,7 @@
 import { effectiveEntries, playingTime, type PlayingInterval } from './timing.js';
 
 export type EntryKind = 'buy_in' | 'cash_out' | 'payment_in' | 'payment_out' | 'expense';
+const ENTRY_ORDER: Record<EntryKind, number> = { buy_in: 0, cash_out: 1, expense: 2, payment_in: 3, payment_out: 4 };
 export type PaymentMethod = 'cash' | 'venmo' | 'zelle';
 export type LedgerEntry = {
   id: string;
@@ -152,7 +153,7 @@ export function deriveSession(
       started_at: session.started_at, ended_at: session.ended_at,
       elapsed_ms: elapsed !== null && Number.isSafeInteger(elapsed) && elapsed >= 0 ? String(BigInt(elapsed)) : null,
     },
-    entries: [...entries].sort((a, b) => a.revision.length !== b.revision.length ? b.revision.length - a.revision.length : a.revision !== b.revision ? (a.revision > b.revision ? -1 : 1) : b.id.localeCompare(a.id)),
+    entries: [...entries].sort((a, b) => a.revision.length !== b.revision.length ? b.revision.length - a.revision.length : a.revision !== b.revision ? (a.revision > b.revision ? -1 : 1) : ENTRY_ORDER[a.kind] !== ENTRY_ORDER[b.kind] ? ENTRY_ORDER[a.kind] - ENTRY_ORDER[b.kind] : Number(Boolean(a.voids_entry_id)) - Number(Boolean(b.voids_entry_id)) || b.id.localeCompare(a.id)),
     events,
     totals: {
       total_in_minor: String(totalIn), total_out_minor: String(totalOut),

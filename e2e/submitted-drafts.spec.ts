@@ -87,10 +87,12 @@ test.describe("Frozen form reconciliation", () => {
     await createAccount(page);
     let state = await newSession(page, 'Recover rejected correction');
     const player = await addPlayer(page, 'Justin');
-    state = await call<SessionState>(page, `/sessions/${state.session.id}/timing`, 'PATCH', { op_id: crypto.randomUUID(), started_at: '2026-11-10T00:00:00Z', ended_at: '2026-11-10T06:00:00Z' });
+    state = await call<SessionState>(page, `/sessions/${state.session.id}/timing`, 'PATCH', { op_id: crypto.randomUUID(), started_at: '2026-11-09T22:00:00Z', ended_at: '2026-11-10T06:00:00Z' });
     state = await call<SessionState>(page, `/sessions/${state.session.id}/entries`, 'POST', { op_id: crypto.randomUUID(), player_id: player.id, kind: 'buy_in', amount_minor: '10000', paid_now: false, occurred_at: '2026-11-10T02:00:00Z' });
     const original = state.entries[0]!;
     await page.reload();
+    const stale = `**/api/sessions/${state.session.id}?since=*`;
+    await page.route(stale, route => route.fulfill({ status: 304 }));
     const bodies: { op_id: string; replacement_occurred_at: string }[] = [];
     let drop = true;
     await page.route(`**/api/sessions/${state.session.id}/entries/${original.id}/void`, async route => {
@@ -103,9 +105,21 @@ test.describe("Frozen form reconciliation", () => {
       await route.abort('failed');
     });
     await page.getByTestId(`entry-${original.id}`).getByRole('button', { name: 'Correct', exact: false }).click();
+    const time = page.getByTestId('correction-time');
+    await expect(time).toHaveAttribute('min', '2026-11-09T22:00:00');
+    await typeInput(page.getByLabel('Entry time', { exact: true }), '2026-11-09T21:00:00');
+    await page.getByRole('button', { name: 'Save correction', exact: true }).click();
+    await expect(page.getByTestId('correction-time-error')).toHaveText('Entry time must be after the session started');
+    await expect(time).toBeFocused();
+    await expect(time).toHaveAttribute('aria-invalid', 'true');
+    await expect(time).toHaveAttribute('aria-describedby', 'correction-time-error');
+    expect(bodies).toHaveLength(0);
     await typeInput(page.getByLabel('Entry time', { exact: true }), '2026-11-09T23:00:00');
+    await expect(page.getByTestId('correction-time-error')).toHaveCount(0);
+    await call<SessionState>(page, `/sessions/${state.session.id}/timing`, 'PATCH', { op_id: crypto.randomUUID(), started_at: '2026-11-10T00:00:00Z', ended_at: '2026-11-10T06:00:00Z' });
     await page.getByRole('button', { name: 'Save correction', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Check saved result', exact: true })).toBeEnabled();
+    await page.unroute(stale);
     await page.getByRole('button', { name: 'Check saved result', exact: true }).click();
     await expect(page.getByLabel('Entry time', { exact: true })).toHaveValue(/^2026-11-09T23:00(?::00)?$/);
     expect((await current(page)).entries).toHaveLength(1);
@@ -439,7 +453,7 @@ test.describe("Proven rejections", () => {
     });
     await openMoney(page, player.id);
     await typeInput(page.getByTestId('money-amount'), '100');
-    await page.getByRole('button', { name: 'Save entry', exact: true }).click();
+    await page.getByTestId('money-submit').click();
     await expect(page.getByRole('button', { name: 'Check saved entry', exact: true })).toBeEnabled();
     const queued = (await localRecords(page)).outbox[0]!;
     expect(queued.delivery).toBe('uncertain');

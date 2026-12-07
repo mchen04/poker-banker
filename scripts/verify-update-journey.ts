@@ -192,7 +192,7 @@ export async function verifyUpdateJourney({ page, browser, baseURL, evidence, ta
       const reversePlayer = await addPlayer(offline.page, `Current draft ${id}`);
       await offline.context.setOffline(true);
       await draft(offline.page, offline.player, '20', 'Zelle');
-      await offline.page.getByRole('button', { name: 'Save entry', exact: true }).click();
+      await offline.page.getByTestId('money-submit').click();
       await expect(offline.page.getByText('Not saved yet', { exact: true }).first()).toBeVisible();
       await draft(offline.page, reversePlayer.id, '7.50', 'Cash'); await keepMoneyDraft(offline.page);
       const currentRecords = await databaseSnapshot(offline.page);

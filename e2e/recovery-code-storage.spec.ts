@@ -53,6 +53,8 @@ for (const failure of ['draft quota', 'restoration marker'] as const) {
     const proceed = page.getByRole('button', { name: 'Continue to table', exact: true });
     await expect(proceed).toBeDisabled();
     await expect(page.getByRole('button', { name: 'Retry saving draft', exact: true })).toBeVisible();
+    await page.setViewportSize({ width: 393, height: 852 });
+    for (const control of [page.getByRole('button', { name: 'Retry saving draft', exact: true }), page.getByLabel('I saved these codes', { exact: true }), proceed]) await expect(control).toBeInViewport({ ratio: 1 });
     const { banker } = await call<{ banker: { id: string } }>(page, '/auth/me');
     const key = `${banker.id}/account/recovery-codes/`;
     await page.evaluate(() => window.dispatchEvent(new Event('codes-storage-recovered')));

@@ -224,7 +224,7 @@ test('server timer survives reload and another device, freezes at close, display
     await money(page, player.id, '30', { kind: 'Cash out' });
     const before = await current(page);
     await page.getByRole('button', { name: 'Per hour', exact: true }).click();
-    await expect(page.getByTestId(`result-${player.id}`)).toContainText('/hour');
+    await expect(page.getByTestId(`result-${player.id}`)).toContainText('Under 1 min');
     await page.getByRole('button', { name: 'BB', exact: true }).click();
     await expect(page.getByTestId(`result-${player.id}`)).toContainText('No big blind set');
     await page.getByRole('button', { name: 'Total', exact: true }).click();
@@ -300,7 +300,7 @@ test('offline queue excludes unconfirmed totals, survives reload, saves once and
     await page.context().setOffline(true);
     await openMoney(page, player.id);
     await typeInput(page.getByTestId('money-amount'), '20');
-    await page.getByRole('button', { name: 'Save entry', exact: true }).dblclick();
+    await page.getByTestId('money-submit').dblclick();
     await expect(page.getByText('Not saved yet', { exact: true }).first()).toBeVisible();
     await expect(page.getByTestId('totals')).not.toContainText('$20.00');
     const queued = await page.evaluate(async () => {

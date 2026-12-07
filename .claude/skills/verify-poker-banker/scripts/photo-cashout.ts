@@ -100,7 +100,7 @@ export default async function (context: RecipeContext) {
   expect(railEdges.clipped).toBe(0);
   await expect(page.locator('.stack-jump-label')).toHaveText('Jump to stack');
   await expect(page.locator('.stack-jump-bar')).toBeVisible();
-  await expect(page.locator('.photo-badge-hint')).toHaveText('Numbered tags above the photo match the outlines. Use Jump to stack to open a row.');
+  await expect(page.locator('.photo-badge-hint')).toHaveText('Tags match the outlines. Tap a number to open its row.');
   await page.getByTestId('photo-inspect-open').click();
   await expect(page.getByTestId('photo-inspect')).toBeVisible();
   await expect(page.getByTestId('photo-inspect-close')).toBeFocused();
