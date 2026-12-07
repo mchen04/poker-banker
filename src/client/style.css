@@ -550,13 +550,13 @@ select:disabled { opacity: 1; color: var(--muted); background-color: var(--subtl
 .photo-frame { display: block; width: 100%; height: 100%; object-fit: contain; }
 .stack-overlay { position: absolute; inset: 0; pointer-events: none; }
 .stack-boxes { position: absolute; inset: 0; width: 100%; height: 100%; }
-.stack-box-casing { fill: none; stroke: rgba(255, 255, 255, .92); stroke-width: 6; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
-.stack-box-casing.is-selected { stroke-width: 8; }
+.stack-box-casing { fill: none; stroke: rgba(255, 255, 255, .92); stroke-width: 4; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.stack-box-casing.is-selected { stroke-width: 5.5; }
 .stack-box-casing.is-removed { opacity: .25; }
 .stack-box { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .stack-box.is-uncertain { stroke: var(--warning); stroke-dasharray: 6 4; }
 .stack-box.is-removed { opacity: .35; }
-.stack-box.is-selected { stroke-width: 4; }
+.stack-box.is-selected { stroke-width: 3.5; }
 .stack-boxes.has-selection .stack-box.is-dimmed { opacity: .95; }
 .stack-badge { position: absolute; z-index: 1; width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; border: 0; border-radius: 999px; background: var(--accent); color: var(--accent-text); font-size: var(--text-footnote); font-weight: 700; line-height: 1; white-space: nowrap; pointer-events: auto; }
 .stack-badge.is-uncertain { background: var(--warning); color: var(--surface); }
@@ -566,7 +566,7 @@ select:disabled { opacity: 1; color: var(--muted); background-color: var(--subtl
 .stack-tag { position: absolute; top: 0; z-index: 1; display: grid; place-items: center; box-sizing: border-box; width: 22px; height: 22px; min-width: 22px; min-height: 22px; border-radius: 999px; background: var(--accent); color: var(--accent-text); font-size: var(--text-caption); font-weight: 700; line-height: 1; pointer-events: none; }
 .stack-tag-rail.is-flow .stack-tag { position: static; }
 .stack-tag { pointer-events: none; border: 2px solid transparent; padding: 0; }
-.stack-tag.is-selected { box-shadow: 0 0 0 3px var(--accent-soft); }
+.stack-tag.is-selected { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
 .stack-tag.is-removed { opacity: .45; }
 .stack-tag.is-uncertain { width: auto; min-width: 22px; padding: 0 5px; white-space: nowrap; background: var(--warning); color: var(--surface); }
 .photo-review-top { display: flex; flex-direction: column; gap: var(--space-2); }
@@ -601,7 +601,7 @@ select:disabled { opacity: 1; color: var(--muted); background-color: var(--subtl
 .line-marker { width: 10px; height: 10px; border-radius: 999px; flex: 0 0 auto; }
 .line-swatches { display: inline-flex; align-items: center; gap: 6px; }
 .stack-badge-pill { border: 2px solid transparent; }
-.stack-badge-pill.is-selected { box-shadow: 0 0 0 3px var(--accent-soft); }
+.stack-badge-pill.is-selected { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
 .chip-lines { list-style: none; display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; }
 .chip-line { padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface); }
 .chip-line.needs-verification { border-color: var(--warning); }
@@ -721,7 +721,7 @@ select:disabled { opacity: 1; color: var(--muted); background-color: var(--subtl
   .count-stepper { grid-template-columns: 44px minmax(0, 1fr) 44px; width: 100%; }
 }
 @media (prefers-contrast: more) {
-  .stack-box-casing { stroke-width: 8; }
+  .stack-box-casing { stroke-width: 6; }
   .stack-box { stroke-width: 3.5; }
   .chip-line, .confirm-lines, .denomination-field input, .photo-note input { border-color: var(--text); }
 }

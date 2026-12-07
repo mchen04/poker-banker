@@ -1561,7 +1561,7 @@ test.describe('Photo cash out', () => {
     expect(initial.boxes.every(box => box.fill === 'none' && box.vectorEffect === 'non-scaling-stroke')).toBe(true);
     expect(initial.boxes.filter(box => box.dimmed).every(box => box.opacity >= 0.85)).toBe(true);
     expect(initial.casings).toHaveLength(2);
-    expect(initial.casings.every(casing => casing.stroke.includes('255, 255, 255') && casing.strokeWidth >= 5 && casing.fill === 'none' && casing.vectorEffect === 'non-scaling-stroke')).toBe(true);
+    expect(initial.casings.every(casing => casing.stroke.includes('255, 255, 255') && casing.strokeWidth >= 4 && casing.fill === 'none' && casing.vectorEffect === 'non-scaling-stroke')).toBe(true);
     const selectedBox = initial.boxes.find(box => box.selected)!;
     const selectedCasing = initial.casings.find(casing => casing.selected)!;
     for (const box of initial.boxes.filter(box => box.dimmed)) expect(selectedBox.strokeWidth).toBeGreaterThan(box.strokeWidth);
