@@ -7,7 +7,7 @@ import { autoStartedTimer, retainedTimerAfterUndo } from './undo-timing';
 import type { PendingRecoveryCodes } from './views/Auth';
 import { AddPlayerSheet, CorrectionSheet, MoneySheet, PlayerSheet, RestoreEntrySheet, SessionView } from './views/Session';
 import type { SessionSummary } from './views/Settings';
-import { ClientContext, DraftSaveStatus, entryLabels, entryNouns, ErrorText, money, Sheet, storageFailure, type RestoreUndo, type SheetState } from './views/common';
+import { cancelSheetCloseRestore, ClientContext, DraftSaveStatus, entryLabels, entryNouns, ErrorText, money, Sheet, storageFailure, type RestoreUndo, type SheetState } from './views/common';
 import { RowsSkeleton, TableSkeleton } from './views/ui';
 
 const Auth = lazy(() => import('./views/Auth').then(module => ({ default: module.Auth })));
@@ -123,9 +123,8 @@ export function App() {
   useEffect(() => { setNoticeFocused(!!noticeElement.current?.contains(document.activeElement)); }, [noticeSequence, undoSave]);
   useEffect(() => {
     const target = noticeTarget.current;
-    if (!notice || !target) return;
-    if (sheetOpen.current) return;
     noticeTarget.current = null;
+    if (!target) return;
     const candidates = [target.selector, target.entryId ? `[data-testid="entry-${target.entryId}"]` : undefined, target.playerId ? `[data-player="${target.playerId}"]` : undefined].filter((value): value is string => !!value);
     if (!candidates.length) return;
     const timer = window.setTimeout(() => {
@@ -138,10 +137,11 @@ export function App() {
       const limit = Math.min(window.innerHeight - padding, toastTop);
       const rect = element.getBoundingClientRect();
       if (rect.top >= paddingTop && rect.bottom <= limit) return;
+      cancelSheetCloseRestore();
       window.scrollBy(0, rect.bottom > limit ? rect.bottom - limit : rect.top - paddingTop);
     }, 100);
     return () => window.clearTimeout(timer);
-  }, [notice, noticeSequence, sheet]);
+  }, [notice, noticeSequence]);
   useEffect(() => {
     const released = () => setNoticePressed(false);
     window.addEventListener('pointerup', released); window.addEventListener('pointercancel', released);

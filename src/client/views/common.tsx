@@ -450,6 +450,10 @@ export function ErrorText({ text, id }: { text: string; id?: string }) { return 
 let externalFocus: HTMLElement | null = null;
 let sheetCloseEpoch = 0;
 let sheetCloseCleanup: (() => void) | null = null;
+export function cancelSheetCloseRestore() {
+  sheetCloseCleanup?.();
+  sheetCloseCleanup = null;
+}
 if (typeof document !== 'undefined') document.addEventListener('focusin', event => {
   const target = event.target as HTMLElement | null;
   if (target && !target.closest('[role="dialog"]')) externalFocus = target;
