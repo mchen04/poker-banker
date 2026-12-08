@@ -5,7 +5,7 @@ import { formatRational, formatSquareRoot as formatSquareRootForReport } from '.
 import type { PlayerState, SessionSettings } from '../../domain/session';
 import { draftKey, listDeletedPlayers, type DeletedPlayer } from '../data';
 import { useDebouncedSearch } from '../search';
-import { currencyDecimal, duration, DraftRecovery, ErrorText, money, resultMoney, resultCurrencyDecimal, resultNumber, sessionLabel, Sheet, useClient, useDraft, useFormBusy } from './common';
+import { cancelSheetCloseRestore, currencyDecimal, duration, DraftRecovery, ErrorText, money, resultMoney, resultCurrencyDecimal, resultNumber, sessionLabel, Sheet, useClient, useDraft, useFormBusy } from './common';
 import { ChevronLeftIcon, ChevronRightIcon, FitText, PlayerAvatar, RowsSkeleton, TrashIcon } from './ui';
 
 type CurrencyResult = { currency: string; result_minor: string };
@@ -72,7 +72,7 @@ export function PlayersScreen({ chooseSession, dialogChange }: { chooseSession: 
     } catch (problem) { if (generation === deletedGeneration.current) setDeletedError(problem instanceof Error ? problem.message : 'Could not load deleted players'); }
     finally { loadingMore.current = false; setLoadingMoreDeleted(false); }
   }
-  useEffect(() => { if (!selected && returnToSearch) { searchField.current?.focus(); setReturnToSearch(false); } }, [selected, returnToSearch]);
+  useEffect(() => { if (!selected && returnToSearch) { cancelSheetCloseRestore(); searchField.current?.focus(); setReturnToSearch(false); } }, [selected, returnToSearch]);
   function showDialog(next: 'rename' | 'filter' | 'delete' | null) { setDialog(next); dialogChange(next !== null); }
   useEffect(() => () => dialogChange(false), [dialogChange]);
   useEffect(() => {

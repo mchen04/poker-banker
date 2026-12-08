@@ -66,8 +66,6 @@ export function App() {
     const element = backgroundRef.current;
     if (!element) return;
     element.inert = Boolean(sheet);
-    if (sheet) element.setAttribute('aria-hidden', 'true');
-    else element.removeAttribute('aria-hidden');
   }, [sheet]);
   sheetOpen.current = sheet !== null;
   useEffect(() => { setAppSheetOpen(sheet !== null); }, [sheet]);

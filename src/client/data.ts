@@ -898,6 +898,7 @@ export async function replaySubmittedDraft<T>(key: string, isCurrent = () => tru
     catch (problem) {
       if (problem instanceof AccountChangedError) throw problem;
       ensureCurrent();
+      changed();
       const mismatch = problem instanceof ApiError && problem.status === 409 && problem.code === 'idempotency_mismatch';
       if (isProvenNotApplied(problem) || mismatch) {
         const editable = { ...value, op_id: crypto.randomUUID(), ...(mismatch ? { __operation_conflict: operationMessage } : {}) };
@@ -1297,13 +1298,16 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
   };
   const pump = async () => {
     if (pumping) { rescan = true; return; }
-    if (!isCurrent() || !navigator.onLine) return;
+    if (!isCurrent()) return;
     pumping = true;
     try {
-      await drain();
-      if (!isCurrent() || !navigator.onLine) return;
+      if (navigator.onLine) {
+        await drain();
+        if (!isCurrent()) return;
+      }
       const items = (await listOutbox(banker)).filter(item => item.status !== 'rejected');
       if (!isCurrent() || !items.length) return;
+      if (!navigator.onLine) { schedule(500); return; }
       const now = Date.now();
       let delay = 30000;
       for (const item of items) {
