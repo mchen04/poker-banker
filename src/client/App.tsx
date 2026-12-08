@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { currentTableScroll, rememberTableScroll, setAppSheetOpen } from './scroll';
 import type { SessionState } from '../domain/session';
 import { bankerClient, blockBankerWork, clearBankerData, discoverAccount, discardItem, draftKey, enqueuedAt, outboxUncertain, invalidateBankerWork, listOutbox, listSubmittedDrafts, listSnapshots, pollSession, readBankerWork, readDraft, readSnapshot, replaySubmittedDraft, requestPersistence, resumeBankerWork, retryItem, storeSnapshot, syncOutbox, verifyBankerWork, warmStorage, type AccountSessions, type Banker, type BankerWork, type DraftCursor, type OutboxItem, type SubmittedDraft } from './data';
@@ -11,7 +11,9 @@ import { CloseSheet, DeletedSessions, HistorySheet, MenuSheet, ReopenSheet, Sess
 import { cancelSheetCloseRestore, ClientContext, DraftSaveStatus, entryLabels, entryNouns, ErrorText, money, Sheet, storageFailure, type RestoreUndo, type SheetState } from './views/common';
 import { PlayerAvatar, PlusIcon, RowsSkeleton, TableSkeleton } from './views/ui';
 
-const PhotoCashout = lazy(() => import('./views/PhotoCashout').then(module => ({ default: module.PhotoCashout })));
+let loadedPhotoCashout: ComponentType<{ title: string; playerId: string }> | null = null;
+const loadPhotoCashout = () => import('./views/PhotoCashout').then(module => { loadedPhotoCashout = module.PhotoCashout; return { default: module.PhotoCashout }; });
+const LazyPhotoCashout = lazy(loadPhotoCashout);
 
 type UndoSave = { bankerId: string; sessionId: string; entryId: string; revision: string; opId: string; timerStartedAt: string | null };
 type PendingRestore = RestoreUndo & { bankerId: string; opId: string };
@@ -69,10 +71,10 @@ export function App() {
   }, [sheet]);
   sheetOpen.current = sheet !== null;
   useEffect(() => { setAppSheetOpen(sheet !== null); }, [sheet]);
-  useEffect(() => { if (sheet?.kind === 'cash_out') void import('./views/PhotoCashout'); }, [sheet?.kind]);
+  useEffect(() => { if (sheet?.kind === 'cash_out') void loadPhotoCashout(); }, [sheet?.kind]);
   useEffect(() => {
     if (!banker || viewerToken) return;
-    const preload = () => { void import('./views/PhotoCashout'); };
+    const preload = () => { void loadPhotoCashout(); };
     const scheduler = window as Window & { requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number; cancelIdleCallback?: (handle: number) => void };
     if (typeof scheduler.requestIdleCallback === 'function') {
       const handle = scheduler.requestIdleCallback(preload, { timeout: 2000 });
@@ -518,7 +520,8 @@ export function App() {
     content = <MoneySheet key={`${state?.session.id}/${sheet.player}/${sheet.kind}`} title={title} playerId={sheet.player!} kind={sheet.kind === 'money' ? 'buy_in' : sheet.kind} initialAmount={sheet.amount} />;
   } else if (sheet?.kind === 'photo_cash_out') {
     title = 'Cash out';
-    content = <Suspense fallback={<Sheet title={title} close={() => setSheet(null)} leadingClose className="photo-cashout"><div className="photo-loading" role="status" aria-busy="true">Loading photo cash-out…</div></Sheet>}><PhotoCashout key={`${state?.session.id}/${sheet.player}`} title={title} playerId={sheet.player!} /></Suspense>;
+    const LoadedPhotoCashout = loadedPhotoCashout;
+    content = LoadedPhotoCashout ? <LoadedPhotoCashout key={`${state?.session.id}/${sheet.player}`} title={title} playerId={sheet.player!} /> : <Suspense fallback={<Sheet title={title} close={() => setSheet(null)} leadingClose className="photo-cashout"><div className="photo-loading" role="status" aria-busy="true">Loading photo cash-out…</div></Sheet>}><LazyPhotoCashout key={`${state?.session.id}/${sheet.player}`} title={title} playerId={sheet.player!} /></Suspense>;
   } else if (sheet?.kind === 'player') { title = state?.players.find(player => player.id === sheet.player)?.display_name ?? 'Player'; content = <PlayerSheet playerId={sheet.player!} />; }
   else if (sheet?.kind === 'choose-player') { title = 'Choose player'; content = <><ul className="choice-list">{state?.players.map(player => <li key={player.id}><button data-testid={`choose-buy-in-${player.id}`} aria-label={`Buy-in for ${player.display_name}`} onClick={() => boundOpen({ kind: 'money', player: player.id })}><PlayerAvatar name={player.display_name} size="sm" /><span className="choice-text"><strong>{player.display_name}</strong><small>{player.state === 'playing' ? 'Playing' : player.state === 'cashed_out' ? 'Cashed out · re-entry' : 'Not bought in'}</small></span></button></li>)}</ul><button className="wide choice-add" onClick={() => boundOpen({ kind: 'add' })}><PlusIcon />Add player</button></>; }
   else if (sheet?.kind === 'add') { title = 'Add player'; content = <AddPlayerSheet />; }
