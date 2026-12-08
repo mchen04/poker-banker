@@ -81,6 +81,26 @@ describe('accounts and recovery', () => {
     const expiry = await database.pool.query('SELECT expires_at > now() + interval \'179 days\' AS sliding FROM auth_sessions WHERE banker_id = $1', [account.banker.id]);
     expect(expiry.rows[0].sliding).toBe(true);
   });
+  it('bootstraps own sessions and ignores foreign or malformed session hints', async () => {
+    const a = await signup(), b = await signup();
+    const first = await game(a), second = await game(a);
+    const foreign = await game(b);
+    const roster = await ok<{ player: { id: string } }>(await request('/players', 'POST', { op_id: randomUUID(), display_name: 'Justin Tan' }, a));
+    await ok(await request('/players', 'POST', { op_id: randomUUID(), display_name: 'Other Banker Player' }, b));
+    const ownIds = [first.session.id, second.session.id].sort();
+    const boot = await ok<{ sessions: { id: string }[]; initial_session: SessionState | null }>(await request(`/auth/me?bootstrap=1&session=${first.session.id}`, 'GET', undefined, a));
+    expect(boot.sessions.map(item => item.id).sort()).toEqual(ownIds);
+    expect(boot.initial_session?.session.id).toBe(first.session.id);
+    const foreignHint = await ok<{ sessions: { id: string }[]; initial_session: SessionState | null }>(await request(`/auth/me?bootstrap=1&session=${foreign.session.id}`, 'GET', undefined, a));
+    expect(foreignHint.sessions.map(item => item.id).sort()).toEqual(ownIds);
+    expect(foreignHint.initial_session).toBeNull();
+    expect(foreignHint.sessions.map(item => item.id)).not.toContain(foreign.session.id);
+    const malformed = await ok<{ sessions: { id: string }[]; initial_session: SessionState | null }>(await request('/auth/me?bootstrap=1&session=not-a-uuid', 'GET', undefined, a));
+    expect(malformed.sessions.map(item => item.id).sort()).toEqual(ownIds);
+    expect(ownIds).toContain(malformed.initial_session?.session.id);
+    const minimal = await ok<{ players: { id: string; display_name: string; created_at: unknown; deleted_at: null }[] }>(await request('/players?minimal=1', 'GET', undefined, a));
+    expect(minimal.players).toEqual([{ id: roster.player.id, display_name: 'Justin Tan', created_at: expect.any(String), deleted_at: null }]);
+  });
   it('normalizes usernames and rejects weak credentials and duplicates', async () => {
     const account = await signup();
     const login = await request('/auth/login', 'POST', { username: account.banker.username.toUpperCase(), password: secret }, { cookie: '', ip: randomUUID() });

@@ -134,7 +134,8 @@ export function useDraft<T extends object>(key: string, initial: T, options: { r
   useEffect(() => {
     owner.active = true;
     const isCurrent = capture();
-    setReady(false); setError(''); setShownNotice(null); reviewBlocked.current = false; setReviewRequired(false);
+    setReady(false);
+    setError(''); setShownNotice(null); reviewBlocked.current = false; setReviewRequired(false);
     const observation: DraftCursor = {};
     void readDraft<Value>(key, observation).then(saved => {
       if (!isCurrent()) return;
@@ -380,7 +381,7 @@ function RecoveredDraftEditor({ recovery, busy, act }: { recovery: RecoveredDraf
   useEffect(() => {
     let active = true;
     const client = account.client;
-    if (existingPlayer && client) void client.api<{ players: { id: string; display_name: string }[] }>('/api/players').then(result => { if (active && client.isCurrent()) { setRoster(result.players); setRosterError(''); } }).catch(problem => { if (active && client.isCurrent()) setRosterError(problem instanceof Error ? problem.message : 'Could not load players'); });
+    if (existingPlayer && client) void client.api<{ players: { id: string; display_name: string }[] }>('/api/players?minimal=1').then(result => { if (active && client.isCurrent()) { setRoster(result.players); setRosterError(''); } }).catch(problem => { if (active && client.isCurrent()) setRosterError(problem instanceof Error ? problem.message : 'Could not load players'); });
     return () => { active = false; };
   }, [account.client, existingPlayer]);
   const fields = recoveryFields(value).filter(([key]) => !(existingPlayer && key === 'search') && !(key === 'new_player_name' && typeof value.search === 'string') && !(recovery.request?.method === 'PATCH' && /^\/api\/sessions\/[^/]+$/.test(recovery.request.path) && key === 'currency'));

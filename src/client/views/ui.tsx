@@ -39,20 +39,26 @@ function observeRoot(root: Element, callback: () => void) {
 
 export function FitText({ text, className = '', as: Tag = 'span', testId, min = 11, refit }: { text: string; className?: string; as?: 'span' | 'strong' | 'b'; testId?: string; min?: number; refit?: boolean | string }) {
   const ref = useRef<HTMLElement>(null);
+  const fitted = useRef({ styled: false, wrap: false });
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
     const fit = () => {
-      element.style.fontSize = '';
-      element.classList.remove('fit-wrap');
+      if (fitted.current.styled) element.style.fontSize = '';
+      if (fitted.current.wrap) element.classList.remove('fit-wrap');
+      fitted.current = { styled: false, wrap: false };
       const available = element.clientWidth;
-      if (!available || element.scrollWidth <= available) return;
+      if (!available) return;
+      let width = element.scrollWidth;
+      if (width <= available) return;
       let size = Number.parseFloat(getComputedStyle(element).fontSize);
-      for (let attempt = 0; attempt < 6 && element.scrollWidth > element.clientWidth && size > min; attempt++) {
-        size = Math.max(min, Math.floor(size * element.clientWidth / element.scrollWidth * 10 - 1) / 10);
+      for (let attempt = 0; attempt < 6 && width > available && size > min; attempt++) {
+        size = Math.max(min, Math.floor(size * available / width * 10 - 1) / 10);
         element.style.fontSize = `${size}px`;
+        fitted.current.styled = true;
+        width = element.scrollWidth;
       }
-      if (element.scrollWidth > element.clientWidth) element.classList.add('fit-wrap');
+      if (width > available) { element.classList.add('fit-wrap'); fitted.current.wrap = true; }
     };
     fit();
     const root = element.closest('li, .player-card, .totals, dl, .report-summary, .sheet, .workspace') ?? element.parentElement;

@@ -9,7 +9,7 @@ import type { AppContext, AppEnv } from './context.js';
 import { authRoutes, authenticate } from './auth.js';
 import { ApiError, conflict, notFound } from './errors.js';
 import * as v from './validation.js';
-import { assertOpen, bump, command, effectivePlayerEntries, event, insertEntry, loadSession, lockPlayers, playerHistory, playerRecord, playerRoster, playerSessions, readSnapshot, removalEntries, serverTime, sessionRow } from './store.js';
+import { assertOpen, bump, command, effectivePlayerEntries, event, insertEntry, loadSession, lockPlayers, playerHistory, playerRecord, playerRoster, playerSessions, readSnapshot, removalEntries, sessionRow } from './store.js';
 import { playerReport } from '../domain/report.js';
 import { viewerState, type SessionSettings } from '../domain/session.js';
 
@@ -176,7 +176,7 @@ export function createApp(pool: Database, config: Config = {}) {
     const row = await sessionRow(db, banker, id, true);
     assertOpen(row);
     if (row.started_at !== null) conflict('timer_started', 'Correct timing to change a started timer');
-    const startedAt = await serverTime(db);
+    const startedAt = row.server_now!;
     await assertTimingEntries(db, banker, id, startedAt, null);
     await db.query('UPDATE game_sessions SET started_at = $3, ended_at = NULL WHERE id = $1 AND banker_id = $2', [id, banker, startedAt]);
     const revision = await bump(db, banker, id);
@@ -257,7 +257,7 @@ export function createApp(pool: Database, config: Config = {}) {
     if (!seated.rowCount) notFound();
     if (seated.rows[0]!.removed_at !== null) conflict('player_removed', 'Restore this player before adding entries');
     const occurredAt = input.occurred_at ?? null;
-    assertOccurredAt(row, occurredAt, await serverTime(db), input.kind === 'buy_in' || input.kind === 'cash_out');
+    assertOccurredAt(row, occurredAt, row.server_now!, input.kind === 'buy_in' || input.kind === 'cash_out');
     const revision = await bump(db, banker, id);
     if (input.kind === 'buy_in' && row.started_at === null && occurredAt !== null) {
       const started = await db.query(`UPDATE game_sessions SET started_at = $3 WHERE id = $1 AND banker_id = $2
@@ -311,7 +311,7 @@ export function createApp(pool: Database, config: Config = {}) {
     if (input.replacement_method !== undefined && !payment) throw new ApiError(400, 'invalid_request', 'Only a payment has a method');
     const replacing = input.replacement_amount_minor !== undefined || input.replacement_method !== undefined || input.replacement_occurred_at !== undefined;
     const replacementTime = input.replacement_occurred_at === undefined ? original.occurred_at : input.replacement_occurred_at;
-    if (replacing) assertOccurredAt(row, replacementTime, await serverTime(db), original.kind === 'buy_in' || original.kind === 'cash_out');
+    if (replacing) assertOccurredAt(row, replacementTime, row.server_now!, original.kind === 'buy_in' || original.kind === 'cash_out');
     const revision = await bump(db, banker, id);
     await insertEntry(db, banker, id, revision, { ...original, voids_entry_id: original.id, restores_entry_id: null, removal_id: null });
     if (replacing) await insertEntry(db, banker, id, revision, {
@@ -347,7 +347,7 @@ export function createApp(pool: Database, config: Config = {}) {
     if (state.players.some(player => player.state === 'playing' || (player.state === 'seated' && (player.payment_in_minor !== '0' || player.payment_out_minor !== '0' || player.expense_minor !== '0')))) conflict('players_active', 'Cash out every player with entries before closing');
     const discrepancy = state.totals.discrepancy_minor!;
     if (discrepancy !== '0' && input.accept_discrepancy_minor !== discrepancy) conflict('discrepancy_unaccepted', 'Accept the exact discrepancy before closing');
-    const endedAt = row.ended_at ?? await serverTime(db);
+    const endedAt = row.ended_at ?? row.server_now!;
     await assertTimingEntries(db, banker, id, row.started_at, endedAt);
     if (row.started_at !== null && Date.parse(endedAt) < Date.parse(row.started_at)) conflict('invalid_timing', 'End must be at or after start');
     await db.query("UPDATE game_sessions SET status = 'closed', closed_at = now(), closed_balanced = $3, ended_at = $4 WHERE id = $1 AND banker_id = $2", [id, banker, discrepancy === '0', endedAt]);
@@ -398,6 +398,12 @@ export function createApp(pool: Database, config: Config = {}) {
   app.get('/api/players', async c => {
     const query = v.searchQuery.parse(c.req.query());
     const banker = c.get('banker').id;
+    if (query.minimal === '1') {
+      const result = await pool.query<{ id: string; display_name: string; created_at: string; deleted_at: string | null }>(
+        'SELECT id,display_name,created_at::text,deleted_at::text FROM players WHERE banker_id=$1 AND deleted_at IS NULL AND position($2 in name_key)>0 ORDER BY name_key,id',
+        [banker, recordName(query.q ?? '')]);
+      return c.json({ players: result.rows });
+    }
     const result = await readSnapshot(pool, db => playerRoster(db, banker, recordName(query.q ?? '')));
     return c.json({ players: result });
   });

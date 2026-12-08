@@ -157,6 +157,7 @@ function storage(): Promise<IDBDatabase> {
   });
   return database;
 }
+export function warmStorage(): Promise<void> { return storage().then(() => {}, () => {}); }
 async function all<T>(name: string): Promise<T[]> {
   const db = await storage();
   const transaction = db.transaction(name, 'readonly');
@@ -232,8 +233,15 @@ function publicRequest(path: string, method: string): boolean {
   return (method === 'POST' && ['/api/auth/signup', '/api/auth/login', '/api/auth/recover'].includes(path))
     || (method === 'GET' && /^\/api\/view\/[^/?]+(?:\?.*)?$/.test(path));
 }
-export function discoverAccount(): Promise<{ banker: Banker }> {
-  return http('/api/auth/me', 'GET', undefined, parse<{ banker: Banker }>);
+export type AccountSessions = { sessions: { id: string; name: string; played_on: string; currency: string; status: string; revision: string }[]; initial_session: SessionState | null };
+export function discoverAccount(options: { bootstrap?: boolean; session?: string | null } = {}): Promise<{ banker: Banker } & Partial<AccountSessions>> {
+  const params = new URLSearchParams();
+  if (options.bootstrap) {
+    params.set('bootstrap', '1');
+    if (options.session) params.set('session', options.session);
+  }
+  const query = params.toString();
+  return http(query ? `/api/auth/me?${query}` : '/api/auth/me', 'GET', undefined, parse<{ banker: Banker } & Partial<AccountSessions>>);
 }
 export type BankerClient = {
   bankerId: string;
@@ -1254,7 +1262,7 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
   const isCurrent = () => !stopped && generation(banker) === epoch && syncRuns.get(banker) === run;
   if (!channel && 'BroadcastChannel' in window) {
     channel = new BroadcastChannel('poker-banker');
-    channel.onmessage = () => window.dispatchEvent(new Event('pb-data'));
+    channel.onmessage = () => { window.dispatchEvent(new Event('pb-data')); };
   }
   const drain = async () => {
     if (running || !isCurrent() || !navigator.onLine) return;

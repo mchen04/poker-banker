@@ -40,7 +40,7 @@ export function SessionForm({ creating, created }: { creating: boolean; created:
     if (!creating) return;
     let active = true;
     setRosterStatus('loading'); setRosterError('');
-    void api<{ players: { id: string; display_name: string }[] }>('/api/players')
+    void api<{ players: { id: string; display_name: string }[] }>('/api/players?minimal=1')
       .then(result => { if (active) { setRoster(result.players); setRosterStatus('loaded'); } })
       .catch(problem => { if (active) { setRosterError(problem instanceof Error ? problem.message : 'Could not load saved players.'); setRosterStatus('error'); } });
     return () => { active = false; };
