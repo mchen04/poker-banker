@@ -107,3 +107,93 @@ it.each([null, 409, {}, ['already_seated']])('does not accept a malformed API er
   try { await client.api('/api/sessions/s/players', 'POST', {}); } catch (error) { problem = error; }
   expect(isProvenNotApplied(problem)).toBe(false);
 });
+
+function outboxStorage() {
+  const modes: IDBTransactionMode[] = [];
+  const request = (result: unknown) => {
+    const value: { result?: unknown; error?: DOMException; onsuccess?: (() => void) | null; onerror?: (() => void) | null } = { result };
+    queueMicrotask(() => value.onsuccess?.());
+    return value;
+  };
+  const db: Record<string, any> = {
+    transaction(_names: string | string[], mode: IDBTransactionMode = 'readonly') {
+      modes.push(mode);
+      const tx: Record<string, any> = {
+        error: undefined as DOMException | undefined,
+        oncomplete: undefined as (() => void) | undefined,
+        onabort: undefined as (() => void) | undefined,
+        onerror: undefined as (() => void) | undefined,
+        abort() { tx.onabort?.(); },
+        objectStore() {
+          return {
+            getAll: () => request([]),
+            get: () => request(undefined),
+            put: () => request(undefined),
+            add: () => request(undefined),
+            delete: () => request(undefined),
+          };
+        },
+      };
+      setTimeout(() => tx.oncomplete?.(), 0);
+      return tx;
+    },
+  };
+  const factory = {
+    open() {
+      const opening: Record<string, any> = { result: db };
+      queueMicrotask(() => opening.onsuccess?.());
+      return opening;
+    },
+  };
+  return { modes, factory };
+}
+
+function dataWindow() {
+  const listeners = new Map<string, Set<() => void>>();
+  return {
+    setTimeout,
+    clearTimeout,
+    addEventListener(type: string, listener: () => void) {
+      let current = listeners.get(type);
+      if (!current) listeners.set(type, current = new Set());
+      current.add(listener);
+    },
+    removeEventListener(type: string, listener: () => void) { listeners.get(type)?.delete(listener); },
+    dispatchEvent(event: Event) {
+      for (const listener of [...(listeners.get(event.type) ?? [])]) listener();
+      return true;
+    },
+  };
+}
+
+describe('outbox sync scheduling', () => {
+  it('claims before reading the outbox while still notifying on mount and pb-data until stopped', async () => {
+    vi.resetModules();
+    const storage = outboxStorage();
+    vi.stubGlobal('indexedDB', storage.factory);
+    vi.stubGlobal('navigator', { onLine: true });
+    vi.stubGlobal('window', dataWindow());
+    const data = await import('../src/client/data');
+    const onChange = vi.fn(() => { void data.listOutbox('banker'); });
+    const stop = data.syncOutbox('banker', () => {}, onChange);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(storage.modes[0]).toBe('readwrite');
+    expect(storage.modes).toContain('readonly');
+    const afterMount = storage.modes.length;
+    window.dispatchEvent(new Event('pb-data'));
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(storage.modes[afterMount]).toBe('readwrite');
+    const afterEvent = storage.modes.length;
+    data.invalidateBankerWork('banker');
+    window.dispatchEvent(new Event('pb-data'));
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(storage.modes.length).toBe(afterEvent);
+    stop();
+    window.dispatchEvent(new Event('pb-data'));
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(onChange).toHaveBeenCalledTimes(2);
+  });
+});
