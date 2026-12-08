@@ -1,6 +1,6 @@
 import { defaultEntryInput, entryTimeBounds, localInputTime, submittedAt, validateEntryTime } from '../clock';
 import { useDebouncedSearch } from '../search';
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import type { EntryKind, LedgerEntry, PaymentMethod, PlayerState, SessionState } from '../../domain/session';
 import { MAX_MINOR, currencyExponent, parseMoney } from '../../domain/money';
 import { moneyOptions } from '../money-options';
@@ -63,7 +63,7 @@ function textMeasureContext() {
   return measureCanvas;
 }
 
-export function SessionView({ state, viewer = false }: { state: SessionState; viewer?: boolean }) {
+export const SessionView = memo(function SessionView({ state, viewer = false }: { state: SessionState; viewer?: boolean }) {
   const { open } = useClient();
   const [mode, setMode] = useState<DisplayMode>(() => (localStorage.getItem('pb-display') as DisplayMode) || 'total');
   const settings = state.session;
@@ -94,26 +94,28 @@ export function SessionView({ state, viewer = false }: { state: SessionState; vi
     const canvas = textMeasureContext();
     const subgrid = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('grid-template-columns', 'subgrid');
     const measure = () => {
+      const styles = new Map<Element, CSSStyleDeclaration>();
+      const styleOf = (element: Element) => { let style = styles.get(element); if (!style) { style = getComputedStyle(element); styles.set(element, style); } return style; };
       const cards = [...section.querySelectorAll<HTMLElement>('.player-card')];
       if (!cards.length || !canvas) { setCrowded(''); setStacked(''); setLedgerFull(false); return; }
       const sectionWas = section.className;
       const was = cards.map(card => card.className);
       for (let i = 0; i < cards.length; i++) cards[i]!.classList.remove('amount-below', 'actions-below');
-      section.style.removeProperty('--actions-w');
       let actionsWidth = 0;
       for (const group of section.querySelectorAll<HTMLElement>('.player-actions')) {
         const buttons = [...group.querySelectorAll<HTMLElement>('button')];
         if (!buttons.length) continue;
-        const gap = Number.parseFloat(getComputedStyle(group).columnGap) || 0;
-        const natural = buttons.reduce((sum, button) => { const style = getComputedStyle(button); canvas.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`; return sum + Math.max(Number.parseFloat(style.minWidth) || 0, Math.ceil(canvas.measureText(button.textContent ?? '').width + Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight) + Number.parseFloat(style.borderLeftWidth) + Number.parseFloat(style.borderRightWidth)) + 1); }, 0) + gap * (buttons.length - 1);
+        const gap = Number.parseFloat(styleOf(group).columnGap) || 0;
+        const natural = buttons.reduce((sum, button) => { const style = styleOf(button); canvas.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`; return sum + Math.max(Number.parseFloat(style.minWidth) || 0, Math.ceil(canvas.measureText(button.textContent ?? '').width + Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight) + Number.parseFloat(style.borderLeftWidth) + Number.parseFloat(style.borderRightWidth)) + 1); }, 0) + gap * (buttons.length - 1);
         actionsWidth = Math.max(actionsWidth, natural);
       }
-      section.style.setProperty('--actions-w', `${Math.ceil(actionsWidth)}px`);
+      const actions = `${Math.ceil(actionsWidth)}px`;
+      if (section.style.getPropertyValue('--actions-w') !== actions) section.style.setProperty('--actions-w', actions);
       const textWidth = (element: HTMLElement | null) => {
         if (!element) return 0;
         const inline = element.style.fontSize;
         element.style.fontSize = '';
-        const style = getComputedStyle(element);
+        const style = styleOf(element);
         canvas.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
         element.style.fontSize = inline;
         return canvas.measureText((element.textContent ?? '').trim()).width;
@@ -122,22 +124,30 @@ export function SessionView({ state, viewer = false }: { state: SessionState; vi
         const wrap = card.querySelector<HTMLElement>('.player-position-wrap');
         if (!wrap) return 0;
         const label = wrap.querySelector<HTMLElement>('.position-label');
-        const gap = Number.parseFloat(getComputedStyle(wrap).columnGap) || 0;
+        const gap = Number.parseFloat(styleOf(wrap).columnGap) || 0;
         return Math.ceil(textWidth(wrap.querySelector<HTMLElement>('.player-position')) + (label ? textWidth(label) + gap : 0)) + 1;
       };
-      const nameFit = (card: HTMLElement, compact: boolean) => {
+      const fits = new Map<HTMLElement, { normal: ReturnType<typeof fitName> | null; compact: ReturnType<typeof fitName> | null }>();
+      function fitName(card: HTMLElement, compact: boolean) {
         const name = card.querySelector<HTMLElement>('.player-name strong');
         if (!name) return null;
         const row = card.querySelector<HTMLElement>('.player-row');
         const amount = compact ? amountWidth(card) : 0;
-        const style = getComputedStyle(name);
-        canvas.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-        const width = compact && row ? row.clientWidth - (amount ? amount + (Number.parseFloat(getComputedStyle(row).columnGap) || 0) : 0) : name.clientWidth;
+        const style = styleOf(name);
+        canvas!.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const width = compact && row ? row.clientWidth - (amount ? amount + (Number.parseFloat(styleOf(row).columnGap) || 0) : 0) : name.clientWidth;
         const text = name.textContent ?? '';
-        const longest = Math.max(0, ...text.split(/[\s-]+/).map(word => canvas.measureText(word).width));
-        const full = canvas.measureText(text).width;
+        const longest = Math.max(0, ...text.split(/[\s-]+/).map(word => canvas!.measureText(word).width));
+        const full = canvas!.measureText(text).width;
         const unbroken = compact && !!row && longest > row.clientWidth - 1;
         return { width, wide: full > width * 2.05 || unbroken, tight: longest > width, wraps: full > width };
+      }
+      const nameFit = (card: HTMLElement, compact: boolean) => {
+        let fit = fits.get(card);
+        if (!fit) { fit = { normal: null, compact: null }; fits.set(card, fit); }
+        if (compact) { if (fit.compact === null) fit.compact = fitName(card, true); return fit.compact; }
+        if (fit.normal === null) fit.normal = fitName(card, false);
+        return fit.normal;
       };
       let full = false;
       if (subgrid && section.clientWidth >= 520) {
@@ -149,6 +159,7 @@ export function SessionView({ state, viewer = false }: { state: SessionState; vi
         });
       }
       section.classList.remove('ledger-full');
+      styles.clear();
       const tight: string[] = [], wide: string[] = [];
       if (!full) {
         for (const card of cards) if (nameFit(card, true)?.wide) wide.push(card.dataset.player ?? '');
@@ -166,11 +177,11 @@ export function SessionView({ state, viewer = false }: { state: SessionState; vi
           if (fit.wraps || fit.tight || collides) tight.push(card.dataset.player ?? '');
         }
       }
-      for (let i = 0; i < cards.length; i++) cards[i]!.className = was[i]!;
-      section.className = sectionWas;
-      setLedgerFull(full);
-      setCrowded(tight.join(' '));
-      setStacked(wide.join(' '));
+      for (let i = 0; i < cards.length; i++) if (cards[i]!.className !== was[i]) cards[i]!.className = was[i]!;
+      if (section.className !== sectionWas) section.className = sectionWas;
+      setLedgerFull(previous => previous === full ? previous : full);
+      setCrowded(previous => previous === tight.join(' ') ? previous : tight.join(' '));
+      setStacked(previous => previous === wide.join(' ') ? previous : wide.join(' '));
     };
     measure();
     let last = -1;
@@ -230,7 +241,7 @@ export function SessionView({ state, viewer = false }: { state: SessionState; vi
     </div>
     <Activity state={state} />
   </div>;
-}
+});
 function StartTimer() {
   const { state, mutate, notify } = useClient();
   return <button className="text-button meta-action" onClick={() => { void mutate(`/api/sessions/${state!.session.id}/start`, { op_id: crypto.randomUUID() }).catch(error => notify(error.message)); }}>Start timer</button>;
@@ -276,7 +287,7 @@ export function entryMarks(entries: LedgerEntry[]) {
   };
 }
 const markLabels: Partial<Record<EntryMark, string>> = { deleted: 'Deleted', removed: 'Removed', voided: 'Voided' };
-export function Activity({ state, onlyPlayer }: { state: SessionState; onlyPlayer?: string }) {
+export const Activity = memo(function Activity({ state, onlyPlayer }: { state: SessionState; onlyPlayer?: string }) {
   const { banker, open, pending } = useClient();
   const mark = entryMarks(state.entries);
   const deleting = new Set(pending.filter(item => item.session_id === state.session.id).flatMap(item => { const match = /\/entries\/([^/]+)\/void$/.exec(item.path); return match ? [match[1]!] : []; }));
@@ -301,7 +312,7 @@ export function Activity({ state, onlyPlayer }: { state: SessionState; onlyPlaye
     const restorable = writable && status === 'deleted' && seatedIds.has(entry.player_id);
     return <li key={entry.id} data-testid={`entry-${entry.id}`} className={cancelled ? 'is-voided' : undefined}>{editable ? <button className="entry-row" aria-label={spoken('Correct')} onClick={() => open({ kind: 'correction', entry: entry.id, player: entry.player_id })}>{body}</button> : restorable ? <button className="entry-row" aria-label={spoken('Deleted')} onClick={() => open({ kind: 'restore-entry', entry: entry.id, player: entry.player_id })}>{body}</button> : awaiting ? <button className="entry-row" aria-disabled="true" aria-label={spoken('Delete pending')} onClick={event => event.preventDefault()}>{body}</button> : <div className="entry-row">{body}</div>}</li>;
   })}</ul></section>;
-}
+});
 export function PlayerSheet({ playerId }: { playerId: string }) {
   const { state, open } = useClient();
   const player = state!.players.find(player => player.id === playerId)!;
@@ -589,7 +600,7 @@ export function AddPlayerSheet() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   useFormBusy(busy);
-  useEffect(() => { let active = true; void api<{ players: RosterPlayer[] }>(`/api/players?q=${encodeURIComponent(settledSearch)}`).then(result => { if (active) { setPlayers(result.players); setLoadedSearch(settledSearch); } }).catch(error => { if (active) setError(error.message); }); return () => { active = false; }; }, [settledSearch]);
+  useEffect(() => { let active = true; void api<{ players: RosterPlayer[] }>(`/api/players?q=${encodeURIComponent(settledSearch)}&minimal=1`).then(result => { if (active) { setPlayers(result.players); setLoadedSearch(settledSearch); } }).catch(error => { if (active) setError(error.message); }); return () => { active = false; }; }, [settledSearch]);
   async function add(body: Record<string, unknown>) {
     if (busy) return; setBusy(true); setError('');
     try { await savedSearch.submit(`/api/sessions/${state!.session.id}/players`, { op_id: savedSearch.value.op_id, ...body }, 'POST'); open(null); }

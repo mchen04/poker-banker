@@ -32,15 +32,24 @@ export async function lockPlayers(db: Queryable, banker: string, players: string
 
 export async function loadSession(db: Queryable, banker: string, session: string, includeDeleted = false, prefetched?: SessionRow) {
   const row = prefetched ?? await sessionRow(db, banker, session, false, includeDeleted);
-  const allPlayers = await db.query<{ id: string; display_name: string; removed_at: string | null }>(
-    `SELECT p.id, p.display_name, ${isoTime('sp.removed_at')} AS removed_at FROM session_players sp JOIN players p ON p.id = sp.player_id AND p.banker_id = sp.banker_id
-     WHERE sp.session_id = $1 AND sp.banker_id = $2 ORDER BY (sp.removed_at IS NOT NULL), CASE WHEN sp.removed_at IS NULL THEN sp.added_at ELSE sp.removed_at END, p.id`, [session, banker]);
-  const entries = await db.query<LedgerEntry>(
-    `SELECT id, player_id, kind, amount_minor::text, note, method, ${isoTime('occurred_at')} AS occurred_at, voids_entry_id, restores_entry_id, removal_id, created_at::text, revision::text
-     FROM ledger_entries WHERE session_id = $1 AND banker_id = $2 ORDER BY ledger_entries.revision, created_at, id`, [session, banker]);
-  const events = await db.query<SessionEvent>(
-    `SELECT id, kind, detail, created_at::text, revision::text FROM session_events
-     WHERE session_id = $1 AND banker_id = $2 ORDER BY session_events.revision DESC, id`, [session, banker]);
+  const result = await db.query<{ players: { id: string; display_name: string; removed_at: string | null }[]; entries: LedgerEntry[]; events: SessionEvent[] }>(
+    `SELECT
+      coalesce((SELECT jsonb_agg(jsonb_build_object('id', p.id, 'display_name', p.display_name, 'removed_at', ${isoTime('sp.removed_at')})
+        ORDER BY (sp.removed_at IS NOT NULL), CASE WHEN sp.removed_at IS NULL THEN sp.added_at ELSE sp.removed_at END, p.id)
+        FROM session_players sp JOIN players p ON p.id = sp.player_id AND p.banker_id = sp.banker_id
+        WHERE sp.session_id = $1 AND sp.banker_id = $2), '[]'::jsonb) AS players,
+      coalesce((SELECT jsonb_agg(jsonb_build_object('id', e.id, 'player_id', e.player_id, 'kind', e.kind, 'amount_minor', e.amount_minor::text,
+        'note', e.note, 'method', e.method, 'occurred_at', ${isoTime('e.occurred_at')}, 'voids_entry_id', e.voids_entry_id,
+        'restores_entry_id', e.restores_entry_id, 'removal_id', e.removal_id, 'created_at', e.created_at::text, 'revision', e.revision::text)
+        ORDER BY e.revision, e.created_at, e.id)
+        FROM ledger_entries e WHERE e.session_id = $1 AND e.banker_id = $2), '[]'::jsonb) AS entries,
+      coalesce((SELECT jsonb_agg(jsonb_build_object('id', ev.id, 'kind', ev.kind, 'detail', ev.detail, 'created_at', ev.created_at::text, 'revision', ev.revision::text)
+        ORDER BY ev.revision DESC, ev.id)
+        FROM session_events ev WHERE ev.session_id = $1 AND ev.banker_id = $2), '[]'::jsonb) AS events`,
+    [session, banker]);
+  const allPlayers = { rows: result.rows[0]!.players };
+  const entries = { rows: result.rows[0]!.entries };
+  const events = { rows: result.rows[0]!.events };
   const players: { id: string; display_name: string }[] = [];
   const removed: RemovedPlayer[] = [];
   for (let i = 0; i < allPlayers.rows.length; i++) {
@@ -177,7 +186,7 @@ function summarizeHistory(history: Awaited<ReturnType<typeof playerSessions>>) {
 export async function playerHistory(db: Queryable, banker: string, player: string) {
   const record = await playerRecord(db, banker, player);
   const history = await playerSessions(db, banker, record);
-  return { player: record, ...summarizeHistory(history), sessions: history.map(({ has_entries: _, ...item }) => item) };
+  return { player: record, ...summarizeHistory(history), sessions: history };
 }
 
 export async function playerRoster(db: Queryable, banker: string, search: string) {

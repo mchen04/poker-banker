@@ -8,6 +8,7 @@ import { transaction } from './db.js';
 import { ApiError } from './errors.js';
 import type { AppContext, AppEnv, Banker } from './context.js';
 import { username, password, loginPassword } from './validation.js';
+import { loadSession, readSnapshot, sessionRow } from './store.js';
 
 const lifetime = 180 * 24 * 60 * 60;
 const options = { algorithm: Algorithm.Argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 };
@@ -76,10 +77,15 @@ async function guarded<T>(pool: Database, user: string, ip: string, attempt: (db
 export async function authenticate(pool: Database, c: AppContext): Promise<Banker> {
   const token = getCookie(c, 'pb_session');
   if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) throw new ApiError(401, 'unauthorized', 'Sign in to continue');
-  const result = await pool.query<Banker>(`UPDATE auth_sessions a SET last_seen_at = now(), expires_at = now() + interval '180 days'
-    FROM bankers b WHERE a.banker_id = b.id AND a.token_hash = $1 AND a.expires_at > now() RETURNING b.id, b.username`, [digest(token)]);
-  const banker = result.rows[0];
-  if (!banker) throw new ApiError(401, 'unauthorized', 'Sign in to continue');
+  const result = await pool.query<Banker & { needs_slide: boolean }>(`SELECT b.id, b.username,
+    (a.expires_at < now() + interval '179 days 23 hours') AS needs_slide
+    FROM auth_sessions a JOIN bankers b ON a.banker_id = b.id
+    WHERE a.token_hash = $1 AND a.expires_at > now()`, [digest(token)]);
+  const found = result.rows[0];
+  if (!found) throw new ApiError(401, 'unauthorized', 'Sign in to continue');
+  if (found.needs_slide) await pool.query(`UPDATE auth_sessions SET last_seen_at = now(), expires_at = now() + interval '180 days'
+    WHERE token_hash = $1 AND expires_at > now()`, [digest(token)]);
+  const banker = { id: found.id, username: found.username };
   c.header('X-PB-Banker-ID', banker.id);
   const expectedBanker = c.req.header('X-PB-Expected-Banker-ID');
   if (expectedBanker && expectedBanker !== banker.id) throw new ApiError(409, 'account_changed', 'Account changed. Sign in to check your saved work.');
@@ -126,7 +132,30 @@ export function authRoutes(pool: Database, ip: (c: AppContext) => string) {
     return c.json(result);
   });
   router.use('*', async (c, next) => { await authenticate(pool, c); await next(); });
-  router.get('/me', c => c.json({ banker: c.get('banker') }));
+  router.get('/me', async c => {
+    const banker = c.get('banker');
+    if (c.req.query('bootstrap') !== '1') return c.json({ banker });
+    const requested = c.req.query('session');
+    const session = requested ? z.uuid().parse(requested) : null;
+    const result = await readSnapshot(pool, async db => {
+      const rows = await db.query<{ id: string; name: string; played_on: string; currency: string; status: string; revision: string }>(
+        `SELECT id, name, to_char(played_on,'YYYY-MM-DD') AS played_on, currency, status, revision::text FROM game_sessions
+         WHERE banker_id = $1 AND deleted_at IS NULL ORDER BY played_on DESC,id DESC LIMIT 31`, [banker.id]);
+      const sessions = rows.rows.slice(0, 30);
+      const target = session ?? sessions[0]?.id;
+      let initial_session = null;
+      if (target) {
+        try {
+          const row = await sessionRow(db, banker.id, target);
+          initial_session = await loadSession(db, banker.id, target, false, row);
+        } catch (problem) {
+          if (!(problem instanceof ApiError) || problem.status !== 404) throw problem;
+        }
+      }
+      return { sessions, initial_session };
+    });
+    return c.json({ banker, ...result });
+  });
   router.post('/logout', async c => {
     const body = await c.req.text();
     z.strictObject({}).parse(body === '' ? {} : JSON.parse(body));

@@ -13,7 +13,7 @@ describe('migration transactions and ownership', () => {
   afterAll(async () => { await database?.stop(); });
   it('migrates an empty database and reruns without changing its migration receipt', async () => {
     const before = await database.pool.query('SELECT * FROM schema_migrations');
-    expect(before.rows).toHaveLength(2);
+    expect(before.rows).toHaveLength(3);
     await migrate(database.pool);
     expect((await database.pool.query('SELECT * FROM schema_migrations')).rows).toEqual(before.rows);
     expect((await database.pool.query("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")).rows).toHaveLength(12);
