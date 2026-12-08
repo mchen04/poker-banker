@@ -25,5 +25,5 @@ test('roster searches debounce the final text and wait for exact-name lookup bef
   await typeInput(find, 'Mike', { append: true });
   await expect(page.getByTestId(/^roster-player-/)).toHaveCount(1);
   await expect(page.getByTestId(/^roster-player-/)).toContainText('Mike');
-  expect(searches).toEqual(['Mike']);
+  await expect.poll(() => searches).toEqual(['Mike']);
 });
