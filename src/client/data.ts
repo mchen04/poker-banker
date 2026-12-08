@@ -1326,7 +1326,7 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
       if (rescan && isCurrent()) { rescan = false; schedule(0); }
     }
   };
-  const signal = () => { if (isCurrent()) { onChange(); if (isCurrent()) void pump().catch(onStorageError); } };
+  const signal = () => { if (isCurrent()) { void pump().catch(onStorageError); if (isCurrent()) onChange(); } };
   const visibility = () => { if (!isCurrent()) return; if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return; signal(); };
   const online = () => {
     if (!isCurrent()) return;

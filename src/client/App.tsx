@@ -303,7 +303,6 @@ export function App() {
     const account = banker;
     const generation = epoch.current;
     const changed = () => { void Promise.all([listOutbox(account.id), listSubmittedDrafts(account.id)]).then(([items, forms]) => { if (epoch.current === generation) { setPending(items); setSubmittedForms(forms); for (const [op, value] of enqueuedAt) if (Date.now() - value.at > 5000) enqueuedAt.delete(op); if (!items.length) setNotice(current => current === 'Not saved yet' ? '' : current); } }).catch(storageFailure); };
-    changed();
     const stop = syncOutbox(account.id, (next, item, receipt) => {
       if (epoch.current !== generation) return;
       update(next);
@@ -326,8 +325,7 @@ export function App() {
       if (saved && next.revision === receipt.revision) setUndoSave({ bankerId: account.id, sessionId: receipt.session.id, entryId: saved.id, revision: receipt.revision, opId: crypto.randomUUID(), timerStartedAt: autoStartedTimer(receipt, saved.id) });
     }, changed);
     stopSync.current = stop;
-    window.addEventListener('pb-data', changed);
-    return () => { stop(); window.removeEventListener('pb-data', changed); stopSync.current = null; };
+    return () => { stop(); stopSync.current = null; };
   }, [banker, loggingOut, accountChanged, update, notify, offerUndo]);
   useEffect(() => {
     if (loggingOut || accountChanged || (!viewerToken && (!banker || !sessionId || !client))) return;
