@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import type { Banker, BankerClient, OutboxItem } from '../data';
-import { deleteDraft, dismissDraftConflict, DraftConflictError, draftAbsent, draftConflict, draftConflictNotice, draftConflictNotices, draftSaveFailed, hasRetainedDraft, enqueue, flushDraftWrites, prepareDraftSubmission, readDraft, replaySubmittedDraft, writeDraft, type DraftCursor, type DraftRequest, type RecoveredDraft, listRecoveredDrafts, resolveRecoveredDraft, editRecoveredDraft } from '../data';
+import { deleteDraft, dismissDraftConflict, DraftConflictError, draftConflict, draftConflictNotice, draftConflictNotices, draftSaveFailed, hasRetainedDraft, enqueue, flushDraftWrites, prepareDraftSubmission, readDraft, replaySubmittedDraft, writeDraft, type DraftCursor, type DraftRequest, type RecoveredDraft, listRecoveredDrafts, resolveRecoveredDraft, editRecoveredDraft } from '../data';
 import type { LedgerEntry, SessionState } from '../../domain/session';
 import { currencyExponent, formatMoney } from '../../domain/money';
 import { formatRational, formatSquareRoot, type Rational } from '../../domain/rational';
@@ -84,14 +84,13 @@ export function sessionLabel(session: { played_on: string; name: string }) {
 export const entryLabels: Record<LedgerEntry['kind'], string> = { buy_in: 'Buy-in', cash_out: 'Cash-out', payment_in: 'Player paid bank', payment_out: 'Bank paid player', expense: 'Tips and meals' };
 export const entryNouns: Record<LedgerEntry['kind'], string> = { buy_in: 'buy-in', cash_out: 'cash-out', payment_in: 'payment', payment_out: 'payout', expense: 'tips and meals' };
 export function methodLabel(method: string | null) { return method ? method.charAt(0).toUpperCase() + method.slice(1) : ''; }
-const isDraftAbsent = (key: string) => typeof draftAbsent === 'function' && draftAbsent(key);
 export function useDraft<T extends object>(key: string, initial: T, options: { requireConflictReview?: boolean } = {}) {
   const client = useContext(ClientContext);
   type Value = T & { __submitted?: DraftRequest };
   const [value, setValue] = useState<Value>(initial);
   const latestValue = useRef<Value>(initial);
-  const cursor = useRef<DraftCursor>(isDraftAbsent(key) ? { version: null } : {});
-  const [ready, setReady] = useState(isDraftAbsent(key));
+  const cursor = useRef<DraftCursor>({});
+  const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
   const [reviewRequired, setReviewRequired] = useState(false);
   const reviewBlocked = useRef(false);
@@ -106,7 +105,7 @@ export function useDraft<T extends object>(key: string, initial: T, options: { r
   if (previousKey.current !== key) {
     scope.current.active = false;
     scope.current = { active: true, version: 0 };
-    initialValue.current = initial; previousKey.current = key; submitted.current = undefined; inFlight.current = undefined; cursor.current = isDraftAbsent(key) ? { version: null } : {}; reviewBlocked.current = false;
+    initialValue.current = initial; previousKey.current = key; submitted.current = undefined; inFlight.current = undefined; cursor.current = {}; reviewBlocked.current = false;
   }
   const owner = scope.current;
   const current = () => scope.current === owner && owner.active && (!client || (client.banker?.id === key.split('/')[0] && client.isCurrent?.() !== false));
@@ -135,10 +134,9 @@ export function useDraft<T extends object>(key: string, initial: T, options: { r
   useEffect(() => {
     owner.active = true;
     const isCurrent = capture();
-    const warmAbsent = cursor.current.version === null && isDraftAbsent(key);
-    if (!warmAbsent) setReady(false);
+    setReady(false);
     setError(''); setShownNotice(null); reviewBlocked.current = false; setReviewRequired(false);
-    const observation: DraftCursor = warmAbsent ? cursor.current : {};
+    const observation: DraftCursor = {};
     void readDraft<Value>(key, observation).then(saved => {
       if (!isCurrent()) return;
       cursor.current = observation; adopt(saved ?? initialValue.current);

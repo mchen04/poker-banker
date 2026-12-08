@@ -164,6 +164,8 @@ export const SessionView = memo(function SessionView({ state, viewer = false }: 
       if (!full) {
         for (const card of cards) if (nameFit(card, true)?.wide) wide.push(card.dataset.player ?? '');
         if (wide.length) for (const card of cards) card.classList.add('actions-below');
+        fits.clear();
+        styles.clear();
         for (let i = 0; i < cards.length; i++) {
           const card = cards[i]!;
           const fit = nameFit(card, true);

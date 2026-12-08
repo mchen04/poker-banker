@@ -136,12 +136,13 @@ export function authRoutes(pool: Database, ip: (c: AppContext) => string) {
     const banker = c.get('banker');
     if (c.req.query('bootstrap') !== '1') return c.json({ banker });
     const requested = c.req.query('session');
-    const session = requested ? z.uuid().parse(requested) : null;
+    const parsed = requested ? z.uuid().safeParse(requested) : null;
+    const session = parsed?.success ? parsed.data : null;
     const result = await readSnapshot(pool, async db => {
       const rows = await db.query<{ id: string; name: string; played_on: string; currency: string; status: string; revision: string }>(
         `SELECT id, name, to_char(played_on,'YYYY-MM-DD') AS played_on, currency, status, revision::text FROM game_sessions
-         WHERE banker_id = $1 AND deleted_at IS NULL ORDER BY played_on DESC,id DESC LIMIT 31`, [banker.id]);
-      const sessions = rows.rows.slice(0, 30);
+         WHERE banker_id = $1 AND deleted_at IS NULL ORDER BY played_on DESC,id DESC LIMIT 30`, [banker.id]);
+      const sessions = rows.rows;
       const target = session ?? sessions[0]?.id;
       let initial_session = null;
       if (target) {

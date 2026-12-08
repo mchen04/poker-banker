@@ -72,9 +72,6 @@ const queuedDraftIntents = new Set<DraftIntent>();
 type DraftReservation = { cursor: DraftCursor; version?: string | null; value?: unknown; throughRevision: number };
 const draftReservations = new Set<DraftReservation>();
 const draftIntents = new Map<string, DraftIntent>();
-let draftKeyCache: Set<string> | null = null;
-let draftKeyLoad: Promise<void> | null = null;
-let storageListener = false;
 let draftRevision = 0;
 const activeClears = new Map<string, IDBTransaction>();
 let channel: BroadcastChannel | undefined;
@@ -160,24 +157,7 @@ function storage(): Promise<IDBDatabase> {
   });
   return database;
 }
-function refreshDraftKeys(): Promise<void> {
-  if (draftKeyLoad) return draftKeyLoad;
-  draftKeyLoad = storage().then(async db => {
-    const keys = await req(db.transaction('drafts', 'readonly').objectStore('drafts').getAllKeys()) as IDBValidKey[];
-    draftKeyCache = new Set(keys.map(key => String(key)));
-  }).catch(() => {}).finally(() => { draftKeyLoad = null; });
-  return draftKeyLoad;
-}
-export function warmStorage(): Promise<void> {
-  if (!storageListener) {
-    storageListener = true;
-    window.addEventListener('storage', () => { draftKeyCache = null; void refreshDraftKeys(); });
-  }
-  return storage().then(() => refreshDraftKeys(), () => {});
-}
-export function draftAbsent(key: string): boolean {
-  return !!draftKeyCache && !draftKeyCache.has(key) && !draftIntents.has(key) && !draftWrites.has(key) && !draftConflictNotifications.has(key);
-}
+export function warmStorage(): Promise<void> { return storage().then(() => {}, () => {}); }
 async function all<T>(name: string): Promise<T[]> {
   const db = await storage();
   const transaction = db.transaction(name, 'readonly');
@@ -589,7 +569,6 @@ function saveDraftIntent(key: string, intent: DraftIntent, restoreAbsent = false
       }
       store.put(next);
       await done;
-      draftKeyCache?.add(key);
       if (restoring) { intent.value = value; intent.revision = ++draftRevision; }
       advanceDraftCursor(intent.cursor, intent.expectedVersion, draftVersion(next), intent.revision);
       if (draftIntents.get(key) === intent) draftIntents.delete(key);
@@ -645,7 +624,6 @@ export function deleteDraft(key: string, isCurrent = () => true, observation?: D
     try { assertDraftVersion(key, existing, expected); } catch (problem) { await done; if (isCurrent()) rejectDraftIntent(key, cursor, intent, problem); throw problem; }
     if ((existing?.value as DraftValue | undefined)?.__submitted) { await done; throw new Error('Check the saved result before discarding this submitted form'); }
     store.delete(key); await done;
-    draftKeyCache?.delete(key);
     advanceDraftCursor(cursor, expected, null);
     if (draftIntents.get(key) === intent) draftIntents.delete(key);
     changed();
@@ -691,7 +669,6 @@ export async function prepareDraftSubmission<T extends object>(key: string, valu
     const nextRecord = { key, banker_id: banker, value: fresh, updated_at: Date.now() } satisfies DraftRecord;
     store.put(nextRecord);
     await done;
-    draftKeyCache?.add(key);
     advanceDraftCursor(cursor, expected, draftVersion(nextRecord));
     operationNotice(key, fresh, draftVersion(nextRecord), cursor);
     return { request, first: false, value: fresh, previouslyConfirmed: true };
@@ -699,7 +676,7 @@ export async function prepareDraftSubmission<T extends object>(key: string, valu
   const selected = previous ?? priorRequest ?? structuredClone(request);
   const next = previous ? existing!.value as T & { __submitted: DraftRequest } : { ...value, __submitted: selected };
   const nextRecord = previous ? existing : { key, banker_id: banker, value: next, updated_at: Date.now() };
-  if (!previous) { store.put(nextRecord!); draftKeyCache?.add(key); }
+  if (!previous) store.put(nextRecord!);
   if (!claimedOperation) rememberOperation(store, banker, selected, claimedOperation, false, { key, value });
   await done;
   advanceDraftCursor(cursor, expected, draftVersion(nextRecord));
@@ -753,10 +730,9 @@ async function finishDraftSubmission(key: string, request: DraftRequest, replayI
       if (!recoveredExisting) store.put(nextRecord);
       else store.put({ key: `${key.split('/')[0]}/_operations/recovered/${String(request.body.op_id)}/${String(fresh.op_id)}`, banker_id: key.split('/')[0]!, kind: 'recovered_edit', value: { source_key: recoveredSource, editable: fresh }, updated_at: Date.now() } satisfies DraftRecord);
       store.delete(key);
-      draftKeyCache?.delete(key);
     }
-    else if (editable) { nextRecord = { key, banker_id: key.split('/')[0]!, value: mismatch ? { ...recoveryFormValue(editable, request), __recovery_request: request } : editable, updated_at: Date.now() }; store.put(nextRecord); draftKeyCache?.add(key); }
-    else { store.delete(key); draftKeyCache?.delete(key); }
+    else if (editable) { nextRecord = { key, banker_id: key.split('/')[0]!, value: mismatch ? { ...recoveryFormValue(editable, request), __recovery_request: request } : editable, updated_at: Date.now() }; store.put(nextRecord); }
+    else store.delete(key);
     const original = operationRequest(operation);
     if (mismatch && original && operation?.kind !== 'acknowledged_operation' && !sameRequest(original, request)) {
       const originalKey = `${key.split('/')[0]}/_operations/uncertain/${String(request.body.op_id)}`;
@@ -1087,7 +1063,7 @@ async function enqueueRecord(input: EnqueueInput): Promise<OutboxItem | DraftCon
   };
   if (!claimed) rememberOperation(drafts, input.banker_id, request, claimed, false, input.draft_key ? { key: input.draft_key, value: input.draft_value ?? draft?.value } : undefined);
   store.add(item);
-  if (input.draft_key) { transaction.objectStore('drafts').delete(input.draft_key); draftKeyCache?.delete(input.draft_key); }
+  if (input.draft_key) transaction.objectStore('drafts').delete(input.draft_key);
   await done;
   if (cursor) advanceDraftCursor(cursor, expected, null);
   changed();
@@ -1165,7 +1141,7 @@ export async function clearBankerData(banker: string, consent?: BankerWork): Pro
     ]);
     requireConsent(workSnapshot(banker, drafts, outbox), consent);
     const accepted = [...draftIntents].filter(([key]) => key.split('/')[0] === banker);
-    for (const record of drafts) if (record.banker_id === banker) { transaction.objectStore('drafts').delete(record.key); draftKeyCache?.delete(record.key); }
+    for (const record of drafts) if (record.banker_id === banker) transaction.objectStore('drafts').delete(record.key);
     for (const item of outbox) if (item.banker_id === banker) transaction.objectStore('outbox').delete(item.op_id);
     for (const record of snapshots) if (record?.banker_id === banker) transaction.objectStore('snapshots').delete(record.key);
     await done;
@@ -1286,7 +1262,7 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
   const isCurrent = () => !stopped && generation(banker) === epoch && syncRuns.get(banker) === run;
   if (!channel && 'BroadcastChannel' in window) {
     channel = new BroadcastChannel('poker-banker');
-    channel.onmessage = () => { draftKeyCache = null; void refreshDraftKeys(); window.dispatchEvent(new Event('pb-data')); };
+    channel.onmessage = () => { window.dispatchEvent(new Event('pb-data')); };
   }
   const drain = async () => {
     if (running || !isCurrent() || !navigator.onLine) return;

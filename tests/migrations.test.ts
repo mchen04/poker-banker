@@ -17,6 +17,8 @@ describe('migration transactions and ownership', () => {
     await migrate(database.pool);
     expect((await database.pool.query('SELECT * FROM schema_migrations')).rows).toEqual(before.rows);
     expect((await database.pool.query("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")).rows).toHaveLength(12);
+    expect((await database.pool.query("SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'ledger_entries_banker_player'")).rows)
+      .toEqual([{ indexname: 'ledger_entries_banker_player' }]);
   });
   it('enforces cross-account session and player ownership in composite foreign keys', async () => {
     const a = randomUUID(), b = randomUUID(), session = randomUUID(), player = randomUUID();

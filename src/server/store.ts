@@ -5,7 +5,7 @@ import { conflict, notFound } from './errors.js';
 import { effectiveEntries } from '../domain/timing.js';
 import { deriveSession, type LedgerEntry, type PaymentMethod, type RemovedPlayer, type SessionEvent, type SessionSettings } from '../domain/session.js';
 
-type SessionRow = SessionSettings & { banker_id: string; revision: string; server_now?: string };
+type SessionRow = SessionSettings & { banker_id: string; revision: string; server_now: string };
 type Queryable = Pick<Transaction, 'query'>;
 
 const isoTime = (column: string) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
