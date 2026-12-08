@@ -544,14 +544,14 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
       const closed = element.closest('details:not([open])');
       return !closed || (element.parentElement === closed && element.tagName === 'SUMMARY');
     };
-    const available = (element: HTMLElement) => element.getClientRects().length > 0
+    const focusable = (element: HTMLElement) => element.getClientRects().length > 0
       && !element.matches(':disabled')
-      && element.getAttribute('aria-disabled') !== 'true'
       && !element.closest('[inert]')
       && !element.closest('[hidden]')
       && getComputedStyle(element).visibility !== 'hidden'
       && getComputedStyle(element).display !== 'none'
       && closedDetailsSummary(element);
+    const available = (element: HTMLElement) => focusable(element) && element.getAttribute('aria-disabled') !== 'true';
     function focusEditor() {
       if (focused || !panel) return;
       const editors = [...panel.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('input:not([type="checkbox"]),select,textarea')].filter(editor => available(editor) && editor.dataset.autofocus !== 'false');
@@ -677,7 +677,7 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
         if (sync) settleScroll();
         const active = document.activeElement;
         if (!force && active && active !== document.body && active !== document.documentElement) return;
-        const target = candidates.find(element => element.isConnected && !element.closest('[inert]') && available(element)) ?? candidates.find(element => element.isConnected && !element.closest('[inert]'));
+        const target = candidates.find(element => element.isConnected && !element.closest('[inert]') && focusable(element)) ?? candidates.find(element => element.isConnected && !element.closest('[inert]'));
         if (!target) return;
         if (target.tagName === 'MAIN') target.tabIndex = -1;
         target.focus({ preventScroll: true });
