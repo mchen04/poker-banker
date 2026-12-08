@@ -202,17 +202,26 @@ export async function playerRoster(db: Queryable, banker: string, search: string
     player_id: string; currency: string; result_minor: string | null;
     owed_to_banker_minor: string; owed_by_banker_minor: string;
   }>(`WITH RECURSIVE entries AS MATERIALIZED (
-    SELECT id, session_id, player_id, kind, amount_minor::numeric AS amount_minor,
-      occurred_at, voids_entry_id, restores_entry_id, revision, created_at
-    FROM ledger_entries WHERE banker_id = $1 AND player_id = ANY($2::uuid[])
+    SELECT e.id, e.session_id, e.player_id, e.kind, e.amount_minor::numeric AS amount_minor,
+      e.occurred_at, e.voids_entry_id, e.restores_entry_id, e.revision, e.created_at, s.status AS session_status
+    FROM ledger_entries e
+    JOIN session_players sp ON sp.session_id = e.session_id AND sp.player_id = e.player_id AND sp.banker_id = e.banker_id
+    JOIN game_sessions s ON s.id = e.session_id AND s.banker_id = e.banker_id
+    WHERE e.banker_id = $1 AND e.player_id = ANY($2::uuid[]) AND sp.removed_at IS NULL AND s.deleted_at IS NULL
+  ), voided_ids AS MATERIALIZED (
+    SELECT DISTINCT voids_entry_id AS id FROM entries WHERE voids_entry_id IS NOT NULL
   ), live AS (
-    SELECT e.* FROM entries e WHERE e.voids_entry_id IS NULL
-      AND NOT EXISTS (SELECT 1 FROM entries v WHERE v.voids_entry_id = e.id)
+    SELECT e.* FROM entries e WHERE e.voids_entry_id IS NULL AND e.kind <> 'expense'
+      AND NOT EXISTS (SELECT 1 FROM voided_ids v WHERE v.id = e.id)
+  ), closed_chip AS MATERIALIZED (
+    SELECT e.* FROM entries e WHERE e.session_status = 'closed' AND e.kind IN ('buy_in', 'cash_out')
+  ), live_chip AS MATERIALIZED (
+    SELECT e.* FROM live e WHERE e.session_status = 'closed' AND e.kind IN ('buy_in', 'cash_out')
   ), restore_parent AS (
-    SELECT id, restores_entry_id AS parent_id FROM entries WHERE restores_entry_id IS NOT NULL
+    SELECT id, restores_entry_id AS parent_id FROM closed_chip WHERE restores_entry_id IS NOT NULL
   ), correction_parent AS (
     SELECT DISTINCT ON (e.id) e.id, correction.voids_entry_id AS parent_id
-    FROM entries e JOIN entries correction ON correction.session_id = e.session_id
+    FROM closed_chip e JOIN closed_chip correction ON correction.session_id = e.session_id
       AND correction.player_id = e.player_id AND correction.kind = e.kind
       AND correction.revision = e.revision AND correction.voids_entry_id IS NOT NULL
     WHERE e.voids_entry_id IS NULL AND e.restores_entry_id IS NULL
@@ -222,20 +231,23 @@ export async function playerRoster(db: Queryable, banker: string, search: string
     UNION ALL
     SELECT id, parent_id FROM correction_parent
   ), ancestry AS (
-    SELECT id, id AS current_id, session_id, player_id, kind, revision AS original_revision
-    FROM live WHERE kind IN ('buy_in', 'cash_out')
+    SELECT e.id, e.id AS current_id, e.session_id, e.player_id, e.kind, e.revision AS original_revision
+    FROM parents p JOIN live_chip e ON e.id = p.id
     UNION ALL
     SELECT a.id, parent.id, a.session_id, a.player_id, a.kind, parent.revision
     FROM ancestry a JOIN parents p ON p.id = a.current_id
-    JOIN entries parent ON parent.id = p.parent_id AND parent.session_id = a.session_id
+    JOIN closed_chip parent ON parent.id = p.parent_id AND parent.session_id = a.session_id
       AND parent.player_id = a.player_id AND parent.kind = a.kind
       AND parent.revision < a.original_revision
+  ), ancestry_min AS (
+    SELECT id, min(original_revision) AS original_revision FROM ancestry GROUP BY id
+  ), unknown_times AS (
+    SELECT session_id, player_id, bool_or(occurred_at IS NULL) AS unknown_time FROM live_chip GROUP BY session_id, player_id
   ), chip_order AS (
     SELECT e.id, e.session_id, e.player_id, e.kind, e.occurred_at, e.revision,
-      min(a.original_revision) AS original_revision,
-      bool_or(e.occurred_at IS NULL) OVER (PARTITION BY e.session_id, e.player_id) AS unknown_time
-    FROM live e JOIN ancestry a ON a.id = e.id
-    GROUP BY e.id, e.session_id, e.player_id, e.kind, e.occurred_at, e.revision
+      coalesce(m.original_revision, e.revision) AS original_revision, u.unknown_time
+    FROM live_chip e LEFT JOIN ancestry_min m ON m.id = e.id
+      JOIN unknown_times u ON u.session_id = e.session_id AND u.player_id = e.player_id
   ), last_chip AS (
     SELECT DISTINCT ON (session_id, player_id) session_id, player_id, kind
     FROM chip_order ORDER BY session_id, player_id,
