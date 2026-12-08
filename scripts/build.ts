@@ -3,8 +3,10 @@ import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { build, type PluginOption } from 'vite';
 import { pathToFileURL } from 'node:url';
-import type { ProcessOwner } from './owned-process';
+import { withShutdownDeadline, type ProcessOwner } from './owned-process';
 import { generateIcons } from './icons';
+import { createPool } from '../src/server/db';
+import { runGuardedProductionMigration } from './migrate';
 
 export async function buildProduction(owner: ProcessOwner, options: { release: string; plugins?: PluginOption[] }) {
   const release = options.release.trim();
@@ -14,6 +16,12 @@ export async function buildProduction(owner: ProcessOwner, options: { release: s
   try {
     await runOwned(owner, process.execPath, ['node_modules/typescript/bin/tsc', '--noEmit'], { stdio: 'inherit' });
     await generateIcons();
+    const productionDatabase = process.env.VERCEL_ENV === 'production' ? (process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL) : undefined;
+    if (productionDatabase) {
+      const pool = createPool(productionDatabase);
+      try { await runGuardedProductionMigration(pool); }
+      finally { await withShutdownDeadline('Production migration pool shutdown', () => pool.end()); }
+    }
     await owner.launch(() => build({ plugins: options.plugins ?? [] }));
     owner.checkpoint();
     async function files(directory: string): Promise<string[]> {

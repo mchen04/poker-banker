@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { migrate } from '../scripts/migrate';
+import { migrate, runGuardedProductionMigration } from '../scripts/migrate';
 import { SHUTDOWN_GRACE_MS, withShutdownDeadline } from '../scripts/owned-process';
 import type { Database } from '../src/server/db';
 import { testDatabase } from './database';
@@ -108,5 +108,72 @@ describe('bounded migration failure cleanup', () => {
         expect(queries.some(sql => sql.includes('pg_advisory_unlock'))).toBe(false);
       } else expect(result!.message).toContain('Migration advisory unlock exceeded shutdown deadline');
     } finally { await withShutdownDeadline('Migration fixture cleanup', () => rm(directory, { recursive: true, force: true })); }
+  });
+});
+
+describe('guarded production migration', () => {
+  let database: Awaited<ReturnType<typeof testDatabase>>;
+  let directory: string;
+  const files = ['0001_foundation.sql', '0002_deletions.sql', '0003_perf_indexes.sql'];
+  beforeAll(async () => {
+    await mkdir('.cache', { recursive: true });
+    directory = await mkdtemp(resolve('.cache/migrations-guard-'));
+    for (const file of files) await copyFile(resolve('migrations', file), resolve(directory, file));
+    database = await testDatabase();
+  });
+  afterAll(async () => {
+    await database?.stop();
+    await withShutdownDeadline('Guarded migration fixture cleanup', () => rm(directory, { recursive: true, force: true }));
+  });
+  async function pendingIndex() {
+    await database.pool.query("DELETE FROM schema_migrations WHERE version = '0003_perf_indexes.sql'");
+    await database.pool.query('DROP INDEX IF EXISTS ledger_entries_banker_player');
+  }
+  it('applies 0003 and verifies the index in one non-secret report line', async () => {
+    await pendingIndex();
+    const lines: string[] = [];
+    const report = await runGuardedProductionMigration(database.pool, { directory, log: line => lines.push(line) });
+    expect(report).toMatchObject({ applied: ['0003_perf_indexes.sql'], pending: [], indisvalid: true, indisready: true });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^\[prod-migration\] /);
+    expect(lines[0]).not.toMatch(/postgres(?:ql)?:\/\/|127\.0\.0\.1|DATABASE_URL/);
+    expect(JSON.parse(lines[0]!.slice('[prod-migration] '.length))).toMatchObject({
+      applied: ['0003_perf_indexes.sql'], pending: [], indisvalid: true, indisready: true,
+    });
+    expect((await database.pool.query("SELECT version FROM schema_migrations WHERE version = '0003_perf_indexes.sql'")).rows).toHaveLength(1);
+    expect((await database.pool.query("SELECT i.indisvalid, i.indisready FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'ledger_entries_banker_player'")).rows)
+      .toEqual([{ indisvalid: true, indisready: true }]);
+  });
+  it('is idempotent when 0003 is already applied', async () => {
+    const lines: string[] = [];
+    const report = await runGuardedProductionMigration(database.pool, { directory, log: line => lines.push(line) });
+    expect(report).toMatchObject({ applied: [], pending: [], indisvalid: true, indisready: true });
+    expect(lines).toHaveLength(1);
+  });
+  it('verifies the index independently of the migration receipt', async () => {
+    await pendingIndex();
+    await migrate(database.pool, directory);
+    await database.pool.query('DROP INDEX ledger_entries_banker_player');
+    await expect(runGuardedProductionMigration(database.pool, { directory, log: () => {} })).rejects.toMatchObject({ code: 'index_not_verified' });
+  });
+  it('refuses unexpected pending migrations before migrating', async () => {
+    await pendingIndex();
+    const extra = await mkdtemp(resolve('.cache/migrations-guard-extra-'));
+    try {
+      for (const file of files) await copyFile(resolve(directory, file), resolve(extra, file));
+      await writeFile(`${extra}/0004_unexpected.sql`, 'SELECT 1');
+      await expect(runGuardedProductionMigration(database.pool, { directory: extra, log: () => {} })).rejects.toMatchObject({ code: 'unexpected_pending_migrations' });
+    } finally { await withShutdownDeadline('Guarded migration extra cleanup', () => rm(extra, { recursive: true, force: true })); }
+  });
+  it('refuses ledger tables at the lock threshold', async () => {
+    await pendingIndex();
+    const banker = randomUUID(), session = randomUUID(), player = randomUUID(), entry = randomUUID();
+    await database.pool.query("INSERT INTO bankers(id,username,password_hash) VALUES ($1,'guard-banker','hash')", [banker]);
+    await database.pool.query("INSERT INTO players(id,banker_id,display_name,name_key) VALUES ($1,$2,'Guard','guard')", [player, banker]);
+    await database.pool.query("INSERT INTO game_sessions(id,banker_id,name,played_on,currency) VALUES ($1,$2,'Guard game','2026-11-10','USD')", [session, banker]);
+    await database.pool.query('INSERT INTO session_players(session_id,player_id,banker_id) VALUES ($1,$2,$3)', [session, player, banker]);
+    await database.pool.query("INSERT INTO ledger_entries(id,banker_id,session_id,player_id,kind,amount_minor,revision) VALUES ($1,$2,$3,$4,'buy_in',1000,1)", [entry, banker, session, player]);
+    await expect(runGuardedProductionMigration(database.pool, { directory, maxRows: 1, log: () => {} })).rejects.toMatchObject({ code: 'ledger_too_large' });
+    expect((await database.pool.query("SELECT version FROM schema_migrations WHERE version = '0003_perf_indexes.sql'")).rows).toHaveLength(0);
   });
 });

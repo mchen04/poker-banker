@@ -395,7 +395,7 @@ it('loads the current frozen record for a key-only recovery while preserving its
   expect(retained.__submitted).toBeUndefined();
   expect(a.hasPendingLocalWrites()).toBe(false);
   expect(a.draftSaveFailed(key)).toBe(false);
-  expect(server.fetch).toHaveBeenNthCalledWith(2, request.path, expect.objectContaining({ body: JSON.stringify(request.body) }));
+  expect(server.fetch).toHaveBeenNthCalledWith(1, request.path, expect.objectContaining({ body: JSON.stringify(request.body) }));
 });
 
 it('retains the dirty value baseline when a restoring read fails before a later edit', async () => {
@@ -607,7 +607,7 @@ it.each([false, true])('adopts the retained edit and clears a three-tab rejected
     expect(editing.hasPendingLocalWrites()).toBe(false);
     await expect(editing.flushDraftWrites()).resolves.toBeUndefined();
     await expect(editing.flushDraftWrites()).resolves.toBeUndefined();
-    expect(server.fetch).toHaveBeenNthCalledWith(2, request.path, expect.objectContaining({ body: JSON.stringify(request.body) }));
+    expect(server.fetch).toHaveBeenNthCalledWith(1, request.path, expect.objectContaining({ body: JSON.stringify(request.body) }));
   } finally { harness.close(); }
 });
 
@@ -835,7 +835,7 @@ it.each([false, true])('releases a rejected quota value when an observed frozen 
   if (retained) expect(recovered?.amount).toBe('25');
   else expect(recovered).toBeUndefined();
   await expect(editing.flushDraftWrites()).resolves.toBeUndefined();
-  expect(server.fetch).toHaveBeenCalledTimes(2);
+  expect(server.fetch).toHaveBeenCalledTimes(1);
   const row = storage.state().get('drafts')!.get(key);
   if (retained) expect((row?.value as typeof newer).amount).toBe('25');
   else expect(row).toBeUndefined();

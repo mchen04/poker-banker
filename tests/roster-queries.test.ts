@@ -17,7 +17,7 @@ beforeAll(async () => {
   expect(login.status).toBe(200); cookie = login.headers.get('set-cookie')!.split(';')[0]!;
 });
 afterAll(async () => { await database?.stop(); });
-it('loads the forty-player seeded roster with six database calls and preserves history with seven', async () => {
+it('loads the forty-player seeded roster with six database calls and preserves history with six', async () => {
   const query = pg.Client.prototype.query;
   let calls = 0;
   const spy = vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...args: Parameters<typeof query>) { calls++; return query.apply(this, args); } as typeof query);
@@ -36,7 +36,7 @@ it('loads the forty-player seeded roster with six database calls and preserves h
   const detail = await history.json() as { player: { id: string }; sessions: unknown[]; cumulative: unknown[] };
   expect(detail.player.id).toBe(fixture.playerId); expect(detail.sessions.length).toBeGreaterThan(60);
   expect(detail.cumulative).toEqual(body.players.find(player => player.id === fixture.playerId)!.cumulative);
-  expect(calls).toBe(7);
+  expect(calls).toBe(6);
   const other = randomUUID();
   expect((await app.request(`${origin}/api/players/${other}`, { headers: { cookie } })).status).toBe(404);
 });

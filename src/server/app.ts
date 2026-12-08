@@ -9,7 +9,7 @@ import type { AppContext, AppEnv } from './context.js';
 import { authRoutes, authenticate } from './auth.js';
 import { ApiError, conflict, notFound } from './errors.js';
 import * as v from './validation.js';
-import { assertOpen, bump, command, effectivePlayerEntries, event, insertEntry, loadSession, lockPlayers, playerHistory, playerRecord, playerRoster, playerSessions, readSnapshot, removalEntries, sessionRow } from './store.js';
+import { assertOpen, bump, command, effectivePlayerEntries, event, insertEntry, loadSession, lockPlayers, playerHistory, playerRecord, playerRoster, playerSessions, readSnapshot, removalEntries, sessionByShareToken, sessionRow } from './store.js';
 import { playerReport } from '../domain/report.js';
 import { viewerState, type SessionSettings } from '../domain/session.js';
 
@@ -73,15 +73,10 @@ export function createApp(pool: Database, config: Config = {}) {
     const token = c.req.param('token');
     if (!/^[A-Za-z0-9_-]{22}$/.test(token)) notFound();
     const query = v.sinceQuery.parse(c.req.query());
-    if (query.since) {
-      const check = await pool.query<{ revision: string }>('SELECT revision::text FROM game_sessions WHERE share_token = $1 AND deleted_at IS NULL', [token]);
-      if (check.rows[0]?.revision === query.since) return c.body(null, 304);
-    }
     const result = await readSnapshot(pool, async db => {
-      const found = await db.query<{ id: string; banker_id: string; revision: string }>('SELECT id,banker_id,revision::text FROM game_sessions WHERE share_token = $1 AND deleted_at IS NULL', [token]);
-      const session = found.rows[0] ?? notFound();
+      const session = await sessionByShareToken(db, token);
       if (query.since === session.revision) return null;
-      return viewerState(await loadSession(db, session.banker_id, session.id));
+      return viewerState(await loadSession(db, session.banker_id, session.id, false, session));
     });
     return result ? c.json(result) : c.body(null, 304);
   });
@@ -282,7 +277,7 @@ export function createApp(pool: Database, config: Config = {}) {
     const row = await sessionRow(db, banker, id, true);
     assertOpen(row);
     if (row.revision !== input.expected_revision) conflict('revision_mismatch', 'Session changed. Review it before undoing');
-    const state = await loadSession(db, banker, id);
+    const state = await loadSession(db, banker, id, false, row);
     const original = state.entries.find(entry => entry.id === entryId) ?? notFound();
     if (original.voids_entry_id || state.entries.some(entry => entry.voids_entry_id === original.id)) conflict('already_voided', 'This entry cannot be undone');
     if (original.revision !== input.expected_revision) conflict('revision_mismatch', 'Only the latest saved entry can be undone');
@@ -303,7 +298,7 @@ export function createApp(pool: Database, config: Config = {}) {
     const entryId = v.id.parse(c.req.param('entry_id'));
     const row = await sessionRow(db, banker, id, true);
     assertOpen(row);
-    const state = await loadSession(db, banker, id);
+    const state = await loadSession(db, banker, id, false, row);
     const original = state.entries.find(entry => entry.id === entryId) ?? notFound();
     if (original.voids_entry_id || state.entries.some(entry => entry.voids_entry_id === original.id)) conflict('already_voided', 'This entry cannot be voided again');
     if (input.replacement_amount_minor === '0' && original.kind !== 'cash_out') throw new ApiError(400, 'invalid_request', 'Only a cash-out may be zero');
@@ -323,8 +318,9 @@ export function createApp(pool: Database, config: Config = {}) {
   app.post('/api/sessions/:id/entries/:entry_id/restore', c => mutate(c, pool, v.commandOnly, async (db, banker) => {
     const id = v.id.parse(c.req.param('id'));
     const entryId = v.id.parse(c.req.param('entry_id'));
-    assertOpen(await sessionRow(db, banker, id, true));
-    const state = await loadSession(db, banker, id);
+    const row = await sessionRow(db, banker, id, true);
+    assertOpen(row);
+    const state = await loadSession(db, banker, id, false, row);
     const original = state.entries.find(entry => entry.id === entryId) ?? notFound();
     if (original.voids_entry_id) conflict('not_voided', 'Only a voided entry can be restored');
     const voidRow = state.entries.find(entry => entry.voids_entry_id === original.id);
@@ -343,7 +339,7 @@ export function createApp(pool: Database, config: Config = {}) {
     const row = await sessionRow(db, banker, id, true);
     assertOpen(row);
     if (row.revision !== input.expected_revision) conflict('revision_mismatch', 'Session changed. Review it before closing');
-    const state = await loadSession(db, banker, id);
+    const state = await loadSession(db, banker, id, false, row);
     if (state.players.some(player => player.state === 'playing' || (player.state === 'seated' && (player.payment_in_minor !== '0' || player.payment_out_minor !== '0' || player.expense_minor !== '0')))) conflict('players_active', 'Cash out every player with entries before closing');
     const discrepancy = state.totals.discrepancy_minor!;
     if (discrepancy !== '0' && input.accept_discrepancy_minor !== discrepancy) conflict('discrepancy_unaccepted', 'Accept the exact discrepancy before closing');
@@ -433,12 +429,18 @@ export function createApp(pool: Database, config: Config = {}) {
     await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`player:${banker}/${id}`]);
     await playerRecord(db, banker, id);
     const sessions = await db.query<{ session_id: string }>(`SELECT sp.session_id FROM session_players sp JOIN game_sessions s ON s.id = sp.session_id AND s.banker_id = sp.banker_id
-      WHERE sp.player_id = $1 AND sp.banker_id = $2 AND s.deleted_at IS NULL ORDER BY sp.session_id`, [id, banker]);
-    for (const session of sessions.rows) await sessionRow(db, banker, session.session_id, true);
+      WHERE sp.player_id = $1 AND sp.banker_id = $2 AND s.deleted_at IS NULL ORDER BY sp.session_id FOR UPDATE OF s`, [id, banker]);
     await db.query('UPDATE players SET display_name = $3, name_key = $4 WHERE id = $1 AND banker_id = $2', [id, banker, input.display_name, recordName(input.display_name)]);
-    for (const session of sessions.rows) {
-      const revision = await bump(db, banker, session.session_id);
-      await event(db, banker, session.session_id, revision, 'renamed', { player_id: id, display_name: input.display_name });
+    const ids = sessions.rows.map(session => session.session_id);
+    const revisions = ids.length ? await db.query<{ id: string; revision: string }>(
+      'UPDATE game_sessions SET revision = revision + 1, updated_at = clock_timestamp() WHERE banker_id = $1 AND id = ANY($2::uuid[]) RETURNING id, revision::text', [banker, ids]) : undefined;
+    if (revisions?.rows.length) {
+      const count = revisions.rows.length;
+      await db.query(
+        `INSERT INTO session_events(id,banker_id,session_id,kind,detail,revision)
+         SELECT * FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::text[], $5::jsonb[], $6::bigint[])`,
+        [Array.from({ length: count }, () => randomUUID()), Array.from({ length: count }, () => banker), revisions.rows.map(row => row.id),
+          Array.from({ length: count }, () => 'renamed'), Array.from({ length: count }, () => JSON.stringify({ player_id: id, display_name: input.display_name })), revisions.rows.map(row => row.revision)]);
     }
     return { player: await playerRecord(db, banker, id) };
   }));

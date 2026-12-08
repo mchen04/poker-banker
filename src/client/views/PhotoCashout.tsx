@@ -30,7 +30,7 @@ import {
 } from '../../domain/photo-cashout';
 import { defaultEntryInput, entryTimeBounds, submittedAt, validateEntryTime } from '../clock';
 import { initialStageSize, planTagRail, type StageSize } from '../photo-cashout/badges';
-import { analyzeChipPixels } from '../photo-cashout/vision';
+import { analyzeChipPixels, MAX_DIMENSION } from '../photo-cashout/vision';
 import { draftKey } from '../data';
 import { effectiveEntries } from '../../domain/timing';
 import { MAX_MINOR } from '../../domain/money';
@@ -68,7 +68,7 @@ function readFile(file: File): Promise<{ data: ImageData; width: number; height:
     const context = canvas.getContext('2d', { willReadFrequently: true });
     if (!context) { fail('This device cannot read photos in the browser'); return; }
     const draw = (width: number, height: number, drawable: CanvasImageSource) => {
-      const limit = 1100;
+      const limit = MAX_DIMENSION;
       const scale = Math.min(1, limit / Math.max(width, height));
       canvas.width = Math.max(1, Math.round(width * scale));
       canvas.height = Math.max(1, Math.round(height * scale));
@@ -772,7 +772,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
               {photo.detections.length > 0 && <StackTagRail stacks={photo.detections} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} stage={stage} active={activeStackIds} linesByStackId={linesByStackId} prefix="stack" selectedId={selectedId} />}
               <div className="photo-stage">
                 <div className="photo-stage-image" ref={stageRef} style={{ aspectRatio: `${photo.photo?.width ?? 1} / ${photo.photo?.height ?? 1}` }}>
-                  <img className="photo-frame" src={imageUrl} alt="Chip stacks with numbered detections" decoding="sync" onClick={() => setInspecting(true)} />
+                  <img className="photo-frame" src={imageUrl} alt="Chip stacks with numbered detections" decoding="async" onClick={() => setInspecting(true)} />
                   <div className="stack-overlay" role="group" aria-label={`${photo.detections.length} detected chip stacks`}><StackBoxes stacks={photo.detections} photo={{ width: photo.photo?.width ?? 1, height: photo.photo?.height ?? 1 }} active={activeStackIds} linesByStackId={linesByStackId} selectedId={selectedId} /></div>
                 </div>
               </div>

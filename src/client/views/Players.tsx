@@ -82,14 +82,14 @@ export function PlayersScreen({ chooseSession, dialogChange }: { chooseSession: 
   }, [settledSearch, refresh]);
   useEffect(() => {
     let active = true;
-    if (!online || !loaded) return;
+    if (!online) return;
     const generation = ++deletedGeneration.current;
     setDeletedError('');
     const previous = deletedNext;
     setDeletedNext(null);
     void listDeletedPlayers(client!).then(result => { if (active && generation === deletedGeneration.current) { setDeleted(result.players); setDeletedNext(result.next); } }).catch(problem => { if (active && generation === deletedGeneration.current) { setDeletedNext(previous); setDeletedError(problem instanceof Error ? problem.message : 'Could not load deleted players'); } });
     return () => { active = false; };
-  }, [refresh, online, loaded]);
+  }, [refresh, online]);
   useEffect(() => {
     if (!selected) return;
     let active = true;
