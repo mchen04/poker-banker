@@ -176,4 +176,15 @@ describe('guarded production migration', () => {
     await expect(runGuardedProductionMigration(database.pool, { directory, maxRows: 1, log: () => {} })).rejects.toMatchObject({ code: 'ledger_too_large' });
     expect((await database.pool.query("SELECT version FROM schema_migrations WHERE version = '0003_perf_indexes.sql'")).rows).toHaveLength(0);
   });
+  it('skips the row lock guard when no migrations are pending', async () => {
+    await migrate(database.pool, directory);
+    const banker = randomUUID(), session = randomUUID(), player = randomUUID(), entry = randomUUID();
+    await database.pool.query("INSERT INTO bankers(id,username,password_hash) VALUES ($1,$2,'hash')", [banker, `guard-applied-${banker.slice(0, 8)}`]);
+    await database.pool.query("INSERT INTO players(id,banker_id,display_name,name_key) VALUES ($1,$2,'Guard','guard')", [player, banker]);
+    await database.pool.query("INSERT INTO game_sessions(id,banker_id,name,played_on,currency) VALUES ($1,$2,'Guard game','2026-11-10','USD')", [session, banker]);
+    await database.pool.query('INSERT INTO session_players(session_id,player_id,banker_id) VALUES ($1,$2,$3)', [session, player, banker]);
+    await database.pool.query("INSERT INTO ledger_entries(id,banker_id,session_id,player_id,kind,amount_minor,revision) VALUES ($1,$2,$3,$4,'buy_in',1000,1)", [entry, banker, session, player]);
+    const report = await runGuardedProductionMigration(database.pool, { directory, maxRows: 1, log: () => {} });
+    expect(report).toMatchObject({ applied: [], pending: [], indisvalid: true });
+  });
 });

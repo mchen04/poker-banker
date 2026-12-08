@@ -322,7 +322,7 @@ function PhotoInspector({ src, stacks, photo, active, linesByStackId, selectedId
         <div className="photo-inspect-frame">
           {stacks.length > 0 && <StackTagRail stacks={stacks} photo={photo} stage={figure} active={active} linesByStackId={linesByStackId} prefix="inspect" selectedId={selectedId} hidden={!showMarkers} />}
           <div className="photo-inspect-figure photo-inspect-stage" ref={figureRef} style={{ aspectRatio: `${photo.width} / ${photo.height}` }}>
-            <img className="photo-frame" src={src} alt={showMarkers ? 'Chip stacks with numbered detections, enlarged for inspection' : 'Chip stacks, enlarged for inspection'} />
+            <img className="photo-frame" src={src} decoding="async" alt={showMarkers ? 'Chip stacks with numbered detections, enlarged for inspection' : 'Chip stacks, enlarged for inspection'} />
             {showMarkers && <div className="stack-overlay photo-inspect-markers" aria-hidden="true"><StackBoxes stacks={stacks} photo={photo} active={active} linesByStackId={linesByStackId} selectedId={selectedId} /></div>}
           </div>
         </div>

@@ -9,7 +9,7 @@ import type { AppContext, AppEnv } from './context.js';
 import { authRoutes, authenticate } from './auth.js';
 import { ApiError, conflict, notFound } from './errors.js';
 import * as v from './validation.js';
-import { assertOpen, bump, command, effectivePlayerEntries, event, insertEntry, loadSession, lockPlayers, playerHistory, playerRecord, playerRoster, playerSessions, readSnapshot, removalEntries, sessionByShareToken, sessionRow } from './store.js';
+import { assertOpen, bump, command, effectivePlayerEntries, event, insertEntry, loadSession, lockPlayers, playerHistory, playerRecord, playerRoster, playerSessions, readSnapshot, removalEntries, serverTime, sessionByShareToken, sessionRow } from './store.js';
 import { playerReport } from '../domain/report.js';
 import { viewerState, type SessionSettings } from '../domain/session.js';
 
@@ -343,7 +343,7 @@ export function createApp(pool: Database, config: Config = {}) {
     if (state.players.some(player => player.state === 'playing' || (player.state === 'seated' && (player.payment_in_minor !== '0' || player.payment_out_minor !== '0' || player.expense_minor !== '0')))) conflict('players_active', 'Cash out every player with entries before closing');
     const discrepancy = state.totals.discrepancy_minor!;
     if (discrepancy !== '0' && input.accept_discrepancy_minor !== discrepancy) conflict('discrepancy_unaccepted', 'Accept the exact discrepancy before closing');
-    const endedAt = row.ended_at ?? row.server_now!;
+    const endedAt = row.ended_at ?? await serverTime(db);
     await assertTimingEntries(db, banker, id, row.started_at, endedAt);
     if (row.started_at !== null && Date.parse(endedAt) < Date.parse(row.started_at)) conflict('invalid_timing', 'End must be at or after start');
     await db.query("UPDATE game_sessions SET status = 'closed', closed_at = now(), closed_balanced = $3, ended_at = $4 WHERE id = $1 AND banker_id = $2", [id, banker, discrepancy === '0', endedAt]);

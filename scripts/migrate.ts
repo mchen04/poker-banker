@@ -63,17 +63,20 @@ export async function runGuardedProductionMigration(pool: Database, options: Gua
     const stats = await pool.query<{ rows: string; size: string }>("SELECT count(*)::text AS rows, pg_size_pretty(pg_relation_size('public.ledger_entries')) AS size FROM ledger_entries");
     const rowCount = Number(stats.rows[0]?.rows ?? 0);
     const size = stats.rows[0]?.size ?? '0 bytes';
-    if (!Number.isFinite(rowCount) || rowCount >= maxRows) {
-      throw new ProductionMigrationError('ledger_too_large', `ledger_entries exceeds the ${maxRows} row lock guard`);
+    if (pending.length) {
+      if (!Number.isFinite(rowCount) || rowCount >= maxRows) {
+        throw new ProductionMigrationError('ledger_too_large', `ledger_entries exceeds the ${maxRows} row lock guard`);
+      }
+      await migrate(pool, directory);
     }
-    await migrate(pool, directory);
     const receipt = await pool.query<{ version: string }>('SELECT version FROM schema_migrations WHERE version = $1', ['0003_perf_indexes.sql']);
     const index = await pool.query<{ indisvalid: boolean; indisready: boolean; indexdef: string }>(
       `SELECT i.indisvalid, i.indisready, pg_get_indexdef(i.indexrelid) AS indexdef
        FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_class t ON t.oid = i.indrelid
-       WHERE c.relname = 'ledger_entries_banker_player' AND t.relname = 'ledger_entries' LIMIT 1`);
+       JOIN pg_namespace n ON n.oid = t.relnamespace
+       WHERE n.nspname = 'public' AND c.relname = 'ledger_entries_banker_player' AND t.relname = 'ledger_entries' LIMIT 1`);
     const verified = index.rows[0];
-    if (!receipt.rowCount || !verified || verified.indisvalid !== true || verified.indisready !== true) {
+    if (!receipt.rowCount || !verified || verified.indisvalid !== true || verified.indisready !== true || !verified.indexdef.includes('(banker_id, player_id, session_id)')) {
       throw new ProductionMigrationError('index_not_verified', 'The ledger_entries_banker_player index is not valid and ready');
     }
     const report: GuardedMigrationReport = {

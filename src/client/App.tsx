@@ -328,7 +328,7 @@ export function App() {
     stopSync.current = stop;
     window.addEventListener('pb-data', changed);
     return () => { stop(); window.removeEventListener('pb-data', changed); stopSync.current = null; };
-  }, [banker, loggingOut, accountChanged, update, notify, offerUndo, refreshSessions]);
+  }, [banker, loggingOut, accountChanged, update, notify, offerUndo]);
   useEffect(() => {
     if (loggingOut || accountChanged || (!viewerToken && (!banker || !sessionId || !client))) return;
     let active = true;
