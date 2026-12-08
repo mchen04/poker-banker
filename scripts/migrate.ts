@@ -36,6 +36,61 @@ export async function migrate(pool: Database, directory = fileURLToPath(new URL(
   if (failures.length) throw new AggregateError(failures, 'Migration cleanup failed');
 }
 
+export class ProductionMigrationError extends Error {
+  constructor(public code: string, message: string) { super(message); this.name = 'ProductionMigrationError'; }
+}
+
+export type GuardedMigrationOptions = { directory?: string; maxRows?: number; log?: (line: string) => void };
+export type GuardedMigrationReport = {
+  applied: string[]; pending: string[]; ledger_rows: number; ledger_size: string;
+  index: string; indisvalid: boolean; indisready: boolean;
+};
+
+export async function runGuardedProductionMigration(pool: Database, options: GuardedMigrationOptions = {}): Promise<GuardedMigrationReport> {
+  const directory = options.directory ?? fileURLToPath(new URL('../migrations/', import.meta.url));
+  const maxRows = options.maxRows ?? 500000;
+  const log = options.log ?? ((line: string) => console.log(line));
+  try {
+    const files = (await readdir(directory)).filter(file => /^\d{4}_[a-z0-9_]+\.sql$/.test(file)).sort();
+    const table = await pool.query<{ present: boolean }>("SELECT to_regclass('public.schema_migrations') IS NOT NULL AS present");
+    const applied = new Set(table.rows[0]?.present
+      ? (await pool.query<{ version: string }>('SELECT version FROM schema_migrations')).rows.map(row => row.version)
+      : []);
+    const pending = files.filter(file => !applied.has(file));
+    if (pending.length && (pending.length !== 1 || pending[0] !== '0003_perf_indexes.sql')) {
+      throw new ProductionMigrationError('unexpected_pending_migrations', `Unexpected pending migrations: ${pending.join(', ')}`);
+    }
+    const stats = await pool.query<{ rows: string; size: string }>("SELECT count(*)::text AS rows, pg_size_pretty(pg_relation_size('public.ledger_entries')) AS size FROM ledger_entries");
+    const rowCount = Number(stats.rows[0]?.rows ?? 0);
+    const size = stats.rows[0]?.size ?? '0 bytes';
+    if (pending.length) {
+      if (!Number.isFinite(rowCount) || rowCount >= maxRows) {
+        throw new ProductionMigrationError('ledger_too_large', `ledger_entries exceeds the ${maxRows} row lock guard`);
+      }
+      await migrate(pool, directory);
+    }
+    const receipt = await pool.query<{ version: string }>('SELECT version FROM schema_migrations WHERE version = $1', ['0003_perf_indexes.sql']);
+    const index = await pool.query<{ indisvalid: boolean; indisready: boolean; indexdef: string }>(
+      `SELECT i.indisvalid, i.indisready, pg_get_indexdef(i.indexrelid) AS indexdef
+       FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_class t ON t.oid = i.indrelid
+       JOIN pg_namespace n ON n.oid = t.relnamespace
+       WHERE n.nspname = 'public' AND c.relname = 'ledger_entries_banker_player' AND t.relname = 'ledger_entries' LIMIT 1`);
+    const verified = index.rows[0];
+    if (!receipt.rowCount || !verified || verified.indisvalid !== true || verified.indisready !== true || !verified.indexdef.includes('(banker_id, player_id, session_id)')) {
+      throw new ProductionMigrationError('index_not_verified', 'The ledger_entries_banker_player index is not valid and ready');
+    }
+    const report: GuardedMigrationReport = {
+      applied: pending, pending: [], ledger_rows: rowCount, ledger_size: size,
+      index: verified.indexdef, indisvalid: verified.indisvalid, indisready: verified.indisready,
+    };
+    log(`[prod-migration] ${JSON.stringify(report)}`);
+    return report;
+  } catch (error) {
+    if (error instanceof ProductionMigrationError) throw error;
+    throw new ProductionMigrationError('migration_failed', 'Production migration could not be completed');
+  }
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const connectionString = process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL;
   if (!connectionString) throw new Error('DATABASE_URL_UNPOOLED or DATABASE_URL is required');

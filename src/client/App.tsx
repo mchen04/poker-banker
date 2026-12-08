@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { currentTableScroll, rememberTableScroll, setAppSheetOpen } from './scroll';
 import type { SessionState } from '../domain/session';
 import { bankerClient, blockBankerWork, clearBankerData, discoverAccount, discardItem, draftKey, enqueuedAt, outboxUncertain, invalidateBankerWork, listOutbox, listSubmittedDrafts, listSnapshots, pollSession, readBankerWork, readDraft, readSnapshot, replaySubmittedDraft, requestPersistence, resumeBankerWork, retryItem, storeSnapshot, syncOutbox, verifyBankerWork, warmStorage, type AccountSessions, type Banker, type BankerWork, type DraftCursor, type OutboxItem, type SubmittedDraft } from './data';
@@ -11,7 +11,9 @@ import { CloseSheet, DeletedSessions, HistorySheet, MenuSheet, ReopenSheet, Sess
 import { cancelSheetCloseRestore, ClientContext, DraftSaveStatus, entryLabels, entryNouns, ErrorText, money, Sheet, storageFailure, type RestoreUndo, type SheetState } from './views/common';
 import { PlayerAvatar, PlusIcon, RowsSkeleton, TableSkeleton } from './views/ui';
 
-const PhotoCashout = lazy(() => import('./views/PhotoCashout').then(module => ({ default: module.PhotoCashout })));
+let loadedPhotoCashout: ComponentType<{ title: string; playerId: string }> | null = null;
+const loadPhotoCashout = () => import('./views/PhotoCashout').then(module => { loadedPhotoCashout = module.PhotoCashout; return { default: module.PhotoCashout }; });
+const LazyPhotoCashout = lazy(loadPhotoCashout);
 
 type UndoSave = { bankerId: string; sessionId: string; entryId: string; revision: string; opId: string; timerStartedAt: string | null };
 type PendingRestore = RestoreUndo & { bankerId: string; opId: string };
@@ -64,12 +66,21 @@ export function App() {
     const element = backgroundRef.current;
     if (!element) return;
     element.inert = Boolean(sheet);
-    if (sheet) element.setAttribute('aria-hidden', 'true');
-    else element.removeAttribute('aria-hidden');
   }, [sheet]);
   sheetOpen.current = sheet !== null;
   useEffect(() => { setAppSheetOpen(sheet !== null); }, [sheet]);
-  useEffect(() => { if (sheet?.kind === 'cash_out') void import('./views/PhotoCashout'); }, [sheet?.kind]);
+  useEffect(() => { if (sheet?.kind === 'cash_out') void loadPhotoCashout(); }, [sheet?.kind]);
+  useEffect(() => {
+    if (!banker || viewerToken) return;
+    const preload = () => { void loadPhotoCashout(); };
+    const scheduler = window as Window & { requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number; cancelIdleCallback?: (handle: number) => void };
+    if (typeof scheduler.requestIdleCallback === 'function') {
+      const handle = scheduler.requestIdleCallback(preload, { timeout: 2000 });
+      return () => scheduler.cancelIdleCallback?.(handle);
+    }
+    const timer = window.setTimeout(preload, 0);
+    return () => window.clearTimeout(timer);
+  }, [banker]);
   const noticeBudget = useRef({ sequence: 0, remaining: 8000 });
   const noticeParts = notice.split(' · ');
   const noticeSplit = noticeParts.length === 3 && /^(Saved|Deleted|Restored) /.test(notice);
@@ -303,7 +314,6 @@ export function App() {
         const fresh = submitted !== undefined && submitted.at > 0 && Date.now() - submitted.at < 5000;
         if (deletion.leave) void latest.current.leave(account, deletion);
         else offerUndo(deletion.text, deletion.undo, fresh ? { entryId: deletion.entryId, selector: deletion.selector } : undefined, submitted?.scrollY);
-        void refreshSessions(account);
         return;
       }
       const created = receipt.entries.filter(entry => entry.revision === receipt.revision && entry.player_id === item.body.player_id && !entry.voids_entry_id);
@@ -314,12 +324,11 @@ export function App() {
       const fresh = submitted !== undefined && submitted.at > 0 && Date.now() - submitted.at < 5000;
       notify(saved ? `Saved ${entryLabels[saved.kind].toLowerCase()} · ${player?.display_name ?? 'Player'} · ${money(saved.amount_minor, receipt.session.currency)}` : `Saved ${item.label}`, fresh && typeof item.body.player_id === 'string' ? { playerId: item.body.player_id } : undefined, submitted?.scrollY);
       if (saved && next.revision === receipt.revision) setUndoSave({ bankerId: account.id, sessionId: receipt.session.id, entryId: saved.id, revision: receipt.revision, opId: crypto.randomUUID(), timerStartedAt: autoStartedTimer(receipt, saved.id) });
-      void refreshSessions(account);
     }, changed);
     stopSync.current = stop;
     window.addEventListener('pb-data', changed);
     return () => { stop(); window.removeEventListener('pb-data', changed); stopSync.current = null; };
-  }, [banker, loggingOut, accountChanged, update, notify, offerUndo, refreshSessions]);
+  }, [banker, loggingOut, accountChanged, update, notify, offerUndo]);
   useEffect(() => {
     if (loggingOut || accountChanged || (!viewerToken && (!banker || !sessionId || !client))) return;
     let active = true;
@@ -349,7 +358,7 @@ export function App() {
         else if (!current.current) setError('Unable to load this session. Reconnect to try again.');
       } finally { requestRunning = false; if (isCurrent() && pendingForce && visible()) void refresh(); }
     }
-    void refresh();
+    if (!hydratedHere) void refresh();
     const timer = window.setInterval(() => { void refresh(); }, 2000);
     for (const event of ['visibilitychange', 'pageshow', 'focus', 'online']) window.addEventListener(event, refresh);
     document.addEventListener('visibilitychange', refresh);
@@ -509,7 +518,8 @@ export function App() {
     content = <MoneySheet key={`${state?.session.id}/${sheet.player}/${sheet.kind}`} title={title} playerId={sheet.player!} kind={sheet.kind === 'money' ? 'buy_in' : sheet.kind} initialAmount={sheet.amount} />;
   } else if (sheet?.kind === 'photo_cash_out') {
     title = 'Cash out';
-    content = <Suspense fallback={<Sheet title={title} close={() => setSheet(null)} leadingClose className="photo-cashout"><div className="photo-loading" role="status" aria-busy="true">Loading photo cash-out…</div></Sheet>}><PhotoCashout key={`${state?.session.id}/${sheet.player}`} title={title} playerId={sheet.player!} /></Suspense>;
+    const LoadedPhotoCashout = loadedPhotoCashout;
+    content = LoadedPhotoCashout ? <LoadedPhotoCashout key={`${state?.session.id}/${sheet.player}`} title={title} playerId={sheet.player!} /> : <Suspense fallback={<Sheet title={title} close={() => setSheet(null)} leadingClose className="photo-cashout"><div className="photo-loading" role="status" aria-busy="true">Loading photo cash-out…</div></Sheet>}><LazyPhotoCashout key={`${state?.session.id}/${sheet.player}`} title={title} playerId={sheet.player!} /></Suspense>;
   } else if (sheet?.kind === 'player') { title = state?.players.find(player => player.id === sheet.player)?.display_name ?? 'Player'; content = <PlayerSheet playerId={sheet.player!} />; }
   else if (sheet?.kind === 'choose-player') { title = 'Choose player'; content = <><ul className="choice-list">{state?.players.map(player => <li key={player.id}><button data-testid={`choose-buy-in-${player.id}`} aria-label={`Buy-in for ${player.display_name}`} onClick={() => boundOpen({ kind: 'money', player: player.id })}><PlayerAvatar name={player.display_name} size="sm" /><span className="choice-text"><strong>{player.display_name}</strong><small>{player.state === 'playing' ? 'Playing' : player.state === 'cashed_out' ? 'Cashed out · re-entry' : 'Not bought in'}</small></span></button></li>)}</ul><button className="wide choice-add" onClick={() => boundOpen({ kind: 'add' })}><PlusIcon />Add player</button></>; }
   else if (sheet?.kind === 'add') { title = 'Add player'; content = <AddPlayerSheet />; }

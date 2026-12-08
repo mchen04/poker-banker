@@ -7,7 +7,8 @@ type Clues = { bgLum: number; bg: [number, number, number] };
 type Mask = { values: Uint8Array; families: Uint8Array; surfaces: Uint8Array };
 
 const FAMILIES: Family[] = ['white', 'red', 'green', 'blue', 'black', 'yellow', 'mixed', 'unknown'];
-const MAX_DIMENSION = 960;
+export const MAX_DIMENSION = 960;
+const FAMILY_INDEX: Record<Family, number> = { white: 0, red: 1, green: 2, blue: 3, black: 4, yellow: 5, mixed: 6, unknown: 7 };
 const CHROMA: Family[] = ['red', 'green', 'blue', 'yellow'];
 
 function hex(rgb: [number, number, number]): string {
@@ -42,13 +43,7 @@ function hueOf(r: number, g: number, b: number, max: number, delta: number): num
   return hue < 0 ? hue + 360 : hue;
 }
 
-function classify(r: number, g: number, b: number): Family {
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  const delta = max - min;
-  const v = max / 255;
-  const sat = max > 0 ? delta / max : 0;
-  const hue = hueOf(r, g, b, max, delta);
+function familyOf(max: number, delta: number, v: number, sat: number, hue: number): Family {
   if (v < 0.14) return 'black';
   if (v < 0.32 && sat < 0.28) return 'black';
   if (sat < 0.17) return v > 0.48 ? 'white' : 'unknown';
@@ -57,6 +52,13 @@ function classify(r: number, g: number, b: number): Family {
   if (hue >= 200 && hue < 272) return 'blue';
   if (hue >= 24 && hue < 72) return sat > 0.78 && v > 0.45 ? 'yellow' : 'mixed';
   return 'mixed';
+}
+
+function classify(r: number, g: number, b: number): Family {
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const delta = max - min;
+  return familyOf(max, delta, max / 255, max > 0 ? delta / max : 0, hueOf(r, g, b, max, delta));
 }
 
 function pixel(rgba: Uint8ClampedArray, offset: number): Pixel {
@@ -95,16 +97,27 @@ function downscale(rgba: Uint8ClampedArray, width: number, height: number, limit
 }
 
 function background(rgba: Uint8ClampedArray, width: number, height: number): Clues {
-  const rs: number[] = [], gs: number[] = [], bs: number[] = [];
+  const rs = new Uint32Array(256), gs = new Uint32Array(256), bs = new Uint32Array(256);
   const band = Math.max(1, Math.round(Math.min(width, height) * 0.02));
+  let total = 0;
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       if (x >= band && x < width - band && y >= band && y < height - band) continue;
       const offset = (y * width + x) * 4;
-      rs.push(rgba[offset]!); gs.push(rgba[offset + 1]!); bs.push(rgba[offset + 2]!);
+      rs[rgba[offset]!]!++; gs[rgba[offset + 1]!]!++; bs[rgba[offset + 2]!]!++;
+      total++;
     }
   }
-  const median = (values: number[]) => values.length ? values.sort((a, b) => a - b)[Math.floor(values.length / 2)]! : 0;
+  const target = total >> 1;
+  const median = (histogram: Uint32Array) => {
+    if (!total) return 0;
+    let running = 0;
+    for (let value = 0; value < 256; value++) {
+      running += histogram[value]!;
+      if (running > target) return value;
+    }
+    return 255;
+  };
   const r = median(rs), g = median(gs), b = median(bs);
   return { bgLum: 0.2126 * r + 0.7152 * g + 0.0722 * b, bg: [r, g, b] };
 }
@@ -129,7 +142,6 @@ function gradientFloor(lum: Float32Array, width: number, height: number) {
 }
 
 function buildMask(rgba: Uint8ClampedArray, lum: Float32Array, width: number, height: number, clues: Clues): Mask {
-  const index = new Map<Family, number>(FAMILIES.map((family, f) => [family, f]));
   const values = new Uint8Array(width * height);
   const families = new Uint8Array(width * height);
   const surfaces = new Uint8Array(width * height);
@@ -138,14 +150,19 @@ function buildMask(rgba: Uint8ClampedArray, lum: Float32Array, width: number, he
   for (let y = 1; y < height - 1; y++) {
     for (let x = 1; x < width - 1; x++) {
       const i = y * width + x;
-      const sample = pixel(rgba, i * 4);
-      const family = classify(sample.r, sample.g, sample.b);
-      families[i] = index.get(family)!;
+      const offset = i * 4;
+      const r = rgba[offset]!, g = rgba[offset + 1]!, b = rgba[offset + 2]!;
+      const max = Math.max(r, g, b), min = Math.min(r, g, b);
+      const delta = max - min;
+      const sat = max > 0 ? delta / max : 0;
+      const sampleLum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const family = familyOf(max, delta, max / 255, sat, hueOf(r, g, b, max, delta));
+      families[i] = FAMILY_INDEX[family];
       const edge = Math.max(Math.abs(lum[i + width]! - lum[i - width]!), Math.abs(lum[i + 1]! - lum[i - 1]!));
-      const chroma = (family === 'red' && sample.sat > 0.42) || (family === 'green' && sample.sat > 0.30) || (family === 'blue' && sample.sat > 0.34);
-      const neutralSurface = sample.sat < 0.22 && ((sample.lum > clues.bgLum + 45 && sample.lum > 115) || (sample.lum < clues.bgLum - 55 && clues.bgLum > 90) || (family === 'black' && sample.lum < clues.bgLum - 40 && clues.bgLum > 80));
+      const chroma = (family === 'red' && sat > 0.42) || (family === 'green' && sat > 0.30) || (family === 'blue' && sat > 0.34);
+      const neutralSurface = sat < 0.22 && ((sampleLum > clues.bgLum + 45 && sampleLum > 115) || (sampleLum < clues.bgLum - 55 && clues.bgLum > 90) || (family === 'black' && sampleLum < clues.bgLum - 40 && clues.bgLum > 80));
       const strongEdge = edge >= Math.max(floor, 9);
-      const bgDistance = Math.abs(sample.r - clues.bg[0]) + Math.abs(sample.g - clues.bg[1]) + Math.abs(sample.b - clues.bg[2]);
+      const bgDistance = Math.abs(r - clues.bg[0]) + Math.abs(g - clues.bg[1]) + Math.abs(b - clues.bg[2]);
       const backgroundPixel = bgDistance < 44 && family === bgFamily && !strongEdge;
       if (!backgroundPixel && (chroma || neutralSurface || strongEdge)) values[i] = 1;
       if (!backgroundPixel && (chroma || neutralSurface)) surfaces[i] = 1;
@@ -340,17 +357,23 @@ function interiorSeam(lum: Float32Array, width: number, x0: number, x1: number, 
   const rows = Math.max(1, bottom - top + 1);
   const window = Math.max(2, Math.min(12, Math.round(span * 0.06)));
   const seamCap = Math.min(14, Math.max(8, Math.round(span * 0.06)));
+  const samples = new Float64Array(window * 2);
   const baselineAt = (x: number, y: number) => {
-    const values: number[] = [];
+    let size = 0;
     for (let k = 1; k <= window; k++) {
       const left = x - k, right = x + k;
-      if (left >= x0) values.push(lum[y * width + left]!);
-      if (right <= x1) values.push(lum[y * width + right]!);
+      if (left >= x0) samples[size++] = lum[y * width + left]!;
+      if (right <= x1) samples[size++] = lum[y * width + right]!;
     }
-    if (!values.length) return lum[y * width + x]!;
-    values.sort((first, second) => first - second);
-    const middle = values.length >> 1;
-    return values.length % 2 ? values[middle]! : (values[middle - 1]! + values[middle]!) / 2;
+    if (!size) return lum[y * width + x]!;
+    for (let index = 1; index < size; index++) {
+      const value = samples[index]!;
+      let position = index - 1;
+      while (position >= 0 && samples[position]! > value) { samples[position + 1] = samples[position]!; position--; }
+      samples[position + 1] = value;
+    }
+    const middle = size >> 1;
+    return size % 2 ? samples[middle]! : (samples[middle - 1]! + samples[middle]!) / 2;
   };
   const runs: { start: number; width: number }[] = [];
   let runStart = -1;
@@ -403,7 +426,6 @@ function interiorDriftSeam(lum: Float32Array, width: number, x0: number, x1: num
   const span = x1 - x0 + 1;
   const seamCap = Math.min(14, Math.max(8, Math.round(span * 0.06)));
   const values = new Float32Array(end - start + 1);
-  const sorted = new Float32Array(values.length);
   const maxStep = Math.max(2, Math.round(rows * 0.02));
   const requiredRows = Math.max(10, Math.ceil(rows * 0.8));
   for (const sign of [1, -1] as const) {
@@ -414,10 +436,7 @@ function interiorDriftSeam(lum: Float32Array, width: number, x0: number, x1: num
     let bestLength = 0, bestMin = Number.POSITIVE_INFINITY, bestMax = Number.NEGATIVE_INFINITY;
     for (let y = top; y <= bottom; y++) {
       for (let x = start, index = 0; x <= end; x++, index++) values[index] = lum[y * width + x]!;
-      sorted.set(values);
-      sorted.sort();
-      const middle = sorted.length >> 1;
-      const baseline = sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
+      const baseline = medianFloat(values);
       const threshold = sign > 0 ? Math.max(1.5, baseline * 0.02) : Math.max(1.2, baseline * 0.012);
       let nearCenter = Number.NaN, nearWidth = 0, nearStrength = Number.NEGATIVE_INFINITY;
       let farCenter = Number.NaN, farWidth = 0, farStrength = Number.NEGATIVE_INFINITY;
@@ -468,6 +487,43 @@ function median(values: number[]): number {
   return [...values].sort((left, right) => left - right)[Math.floor(values.length / 2)]!;
 }
 
+function selectKth(values: number[] | Float32Array, k: number): void {
+  let left = 0, right = values.length - 1;
+  while (left < right) {
+    const pivot = values[k]!;
+    let first = left, last = right;
+    do {
+      while (values[first]! < pivot) first++;
+      while (values[last]! > pivot) last--;
+      if (first <= last) {
+        const value = values[first]!;
+        values[first] = values[last]!;
+        values[last] = value;
+        first++;
+        last--;
+      }
+    } while (first <= last);
+    if (last < k) left = first;
+    if (k < first) right = last;
+  }
+}
+
+function medianInPlace(values: number[] | Float32Array): number {
+  if (!values.length) return 0;
+  const middle = Math.floor(values.length / 2);
+  selectKth(values, middle);
+  return values[middle]!;
+}
+
+function medianFloat(values: Float32Array): number {
+  const middle = values.length >> 1;
+  selectKth(values, middle);
+  if (values.length % 2) return values[middle]!;
+  let lower = values[0]!;
+  for (let index = 1; index < middle; index++) lower = Math.max(lower, values[index]!);
+  return (lower + values[middle]!) / 2;
+}
+
 function columnSpan(mask: Mask, width: number, height: number, x: number): Span | null {
   const holesAllowed = Math.max(3, Math.round(height * 0.02));
   let bestTop = -1, bestBottom = -1, bestLength = 0, runTop = -1, hole = 0;
@@ -507,14 +563,19 @@ function splitSilhouette(mask: Mask, lum: Float32Array, width: number, height: n
     if (span) { tops.push(span.top); bottoms.push(span.bottom); }
   }
   if (tops.length < minimumWidth) return [piece];
-  const observedHeight = median(bottoms) - median(tops) + 1;
+  const observedHeight = medianInPlace(bottoms) - medianInPlace(tops) + 1;
   const step = Math.max(8, Math.round(observedHeight * 0.25));
   const minSegment = Math.max(minimumWidth, Math.round((piece.x1 - piece.x0 + 1) * 0.25));
   let stepCut = -1, bestStep = 0, bestTopDifference = 0, bestBottomDifference = 0;
   const tolerance = Math.max(3, Math.round(step * 0.25));
-  const purity = (values: number[], center: number) => values.filter(value => Math.abs(value - center) <= tolerance).length / values.length;
+  const purity = (values: number[], center: number) => {
+    let close = 0;
+    for (let index = 0; index < values.length; index++) if (Math.abs(values[index]! - center) <= tolerance) close++;
+    return close / values.length;
+  };
+  const leftTops: number[] = [], rightTops: number[] = [], leftBottoms: number[] = [], rightBottoms: number[] = [];
   for (let cut = piece.x0 + minSegment; cut <= piece.x1 - minSegment + 1; cut++) {
-    const leftTops: number[] = [], rightTops: number[] = [], leftBottoms: number[] = [], rightBottoms: number[] = [];
+    leftTops.length = 0; rightTops.length = 0; leftBottoms.length = 0; rightBottoms.length = 0;
     for (let x = piece.x0; x <= piece.x1; x++) {
       const span = spans[x - piece.x0];
       if (!span) continue;
@@ -522,8 +583,8 @@ function splitSilhouette(mask: Mask, lum: Float32Array, width: number, height: n
       else { rightTops.push(span.top); rightBottoms.push(span.bottom); }
     }
     if (leftTops.length < minSegment || rightTops.length < minSegment) continue;
-    const leftTop = median(leftTops), rightTop = median(rightTops);
-    const leftBottom = median(leftBottoms), rightBottom = median(rightBottoms);
+    const leftTop = medianInPlace(leftTops), rightTop = medianInPlace(rightTops);
+    const leftBottom = medianInPlace(leftBottoms), rightBottom = medianInPlace(rightBottoms);
     const agreement = Math.min(purity(leftTops, leftTop), purity(rightTops, rightTop), purity(leftBottoms, leftBottom), purity(rightBottoms, rightBottom));
     if (agreement < 0.8) continue;
     const topDifference = Math.abs(leftTop - rightTop);
@@ -547,17 +608,20 @@ function splitSilhouette(mask: Mask, lum: Float32Array, width: number, height: n
       if (span) { segmentTops.push(span.top); segmentBottoms.push(span.bottom); }
     }
     if (segmentTops.length < minimumWidth) { result.push({ ...segment, ambiguous: segmentAmbiguous }); continue; }
-    const top = median(segmentTops), bottom = median(segmentBottoms);
+    const top = medianInPlace(segmentTops), bottom = medianInPlace(segmentBottoms);
     if (bottom - top + 1 > segmentWidth * 0.8) { result.push({ ...segment, ambiguous: segmentAmbiguous }); continue; }
     const margin = Math.max(1, Math.round((bottom - top) * 0.08));
     const profile = new Float32Array(segmentWidth);
+    const values: number[] = [];
     for (let x = segment.x0; x <= segment.x1; x++) {
-      const values: number[] = [];
+      values.length = 0;
       for (let y = Math.max(0, top + margin); y <= Math.min(height - 1, bottom - margin); y++) values.push(lum[y * width + x]!);
-      profile[x - segment.x0] = median(values);
+      profile[x - segment.x0] = medianInPlace(values);
     }
     const smoothed = smoothProfile(profile, 1);
-    const baseline = median([...smoothed].filter(value => value > 0));
+    const positives: number[] = [];
+    for (let index = 0; index < smoothed.length; index++) if (smoothed[index]! > 0) positives.push(smoothed[index]!);
+    const baseline = medianInPlace(positives);
     if (baseline <= 0) { result.push({ ...segment, ambiguous: segmentAmbiguous }); continue; }
     const threshold = Math.max(12, baseline * 0.2);
     const minSide = Math.max(minimumWidth, Math.round(segmentWidth * 0.2));
@@ -844,7 +908,7 @@ function adjacentOffset(pixels: Uint8ClampedArray, mask: Mask, width: number, he
 export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], width: number, height: number, options: AnalyzeOptions = {}): DetectedStack[] {
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 8 || height < 8) throw new Error('Unsupported image dimensions');
   if (input.length < width * height * 4) throw new Error('Image data is incomplete');
-  const rgba = input instanceof Uint8ClampedArray ? new Uint8ClampedArray(input) : new Uint8ClampedArray(input as readonly number[]);
+  const rgba = input instanceof Uint8ClampedArray ? input : new Uint8ClampedArray(input as readonly number[]);
   const scaled = downscale(rgba, width, height, options.maxDimension ?? MAX_DIMENSION);
   const workWidth = scaled.width, workHeight = scaled.height;
   const pixels = scaled.rgba;

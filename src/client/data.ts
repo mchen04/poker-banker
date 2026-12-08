@@ -893,13 +893,12 @@ export async function replaySubmittedDraft<T>(key: string, isCurrent = () => tru
     const value = claimed?.value;
     const request = value?.__submitted;
     if (!request || !request.path.startsWith('/api/') || !['POST', 'PATCH'].includes(request.method)) throw new Error('There is no submitted form to check');
-    const identity = await bankerClient(banker, current).api<{ banker: Banker }>('/api/auth/me');
-    ensureCurrent();
-    if (identity.banker.id !== banker) accountChanged(banker);
     let result: T;
     try { result = await ownerApi<T>(banker, request, current); }
     catch (problem) {
+      if (problem instanceof AccountChangedError) throw problem;
       ensureCurrent();
+      changed();
       const mismatch = problem instanceof ApiError && problem.status === 409 && problem.code === 'idempotency_mismatch';
       if (isProvenNotApplied(problem) || mismatch) {
         const editable = { ...value, op_id: crypto.randomUUID(), ...(mismatch ? { __operation_conflict: operationMessage } : {}) };
@@ -1259,6 +1258,9 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
   syncRuns.set(banker, run);
   let stopped = false;
   let running = false;
+  let pumping = false;
+  let rescan = false;
+  let timer: number | undefined;
   const isCurrent = () => !stopped && generation(banker) === epoch && syncRuns.get(banker) === run;
   if (!channel && 'BroadcastChannel' in window) {
     channel = new BroadcastChannel('poker-banker');
@@ -1289,16 +1291,53 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
       }
     } finally { running = false; }
   };
-  const signal = () => { if (isCurrent()) { onChange(); if (isCurrent()) void drain().catch(onStorageError); } };
+  const schedule = (delay: number) => {
+    if (!isCurrent()) return;
+    if (timer !== undefined) window.clearTimeout(timer);
+    timer = window.setTimeout(() => { timer = undefined; void pump().catch(onStorageError); }, Math.max(0, delay));
+  };
+  const pump = async () => {
+    if (pumping) { rescan = true; return; }
+    if (!isCurrent()) return;
+    pumping = true;
+    try {
+      if (navigator.onLine) {
+        await drain();
+        if (!isCurrent()) return;
+      }
+      const items = (await listOutbox(banker)).filter(item => item.status !== 'rejected');
+      if (!isCurrent() || !items.length) return;
+      if (!navigator.onLine) { schedule(500); return; }
+      const now = Date.now();
+      let delay = 30000;
+      for (const item of items) {
+        const wait = Math.max(0, item.next_attempt_at - now, (item.lease_until ?? 0) - now);
+        if (wait < delay) delay = wait;
+      }
+      schedule(Math.max(250, Math.min(delay, 30000)));
+    } finally {
+      pumping = false;
+      if (rescan && isCurrent()) { rescan = false; schedule(0); }
+    }
+  };
+  const signal = () => { if (isCurrent()) { onChange(); if (isCurrent()) void pump().catch(onStorageError); } };
+  const visibility = () => { if (!isCurrent()) return; if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return; signal(); };
   const online = () => {
     if (!isCurrent()) return;
     void listOutbox(banker).then(items => isCurrent() ? Promise.all(items.filter(item => item.status === 'pending' || item.status === 'uncertain').map(item => updateItem(item.op_id, current => isCurrent() && current.status !== 'sending' ? { ...current, next_attempt_at: 0 } : current))) : undefined).then(signal).catch(onStorageError);
   };
-  const interval = window.setInterval(signal, 500);
   window.addEventListener('online', online);
   window.addEventListener('pb-data', signal);
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', visibility);
   signal();
-  return () => { stopped = true; if (syncRuns.get(banker) === run) syncRuns.delete(banker); window.clearInterval(interval); window.removeEventListener('online', online); window.removeEventListener('pb-data', signal); };
+  return () => {
+    stopped = true;
+    if (syncRuns.get(banker) === run) syncRuns.delete(banker);
+    if (timer !== undefined) window.clearTimeout(timer);
+    window.removeEventListener('online', online);
+    window.removeEventListener('pb-data', signal);
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', visibility);
+  };
 }
 function onStorageError(error: unknown) {
   window.dispatchEvent(new CustomEvent('pb-storage-error', { detail: error instanceof Error ? error.message : 'Local storage failed' }));

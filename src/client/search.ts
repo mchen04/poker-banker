@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 
-export function useDebouncedSearch(value: string) {
+export function useDebouncedSearch(value: string, delay = 250) {
   const [settled, setSettled] = useState(value);
   useEffect(() => {
-    const timer = window.setTimeout(() => setSettled(value), 250);
+    const timer = window.setTimeout(() => setSettled(value), delay);
     return () => window.clearTimeout(timer);
-  }, [value]);
+  }, [value, delay]);
   return settled;
 }

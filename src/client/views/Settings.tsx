@@ -3,6 +3,7 @@ import { parseMoney } from '../../domain/money';
 import { draftKey, enqueue, listDeletedSessions, listOutbox, listSnapshots, type DeletedSession } from '../data';
 import type { SessionState } from '../../domain/session';
 import { localInputTime } from '../clock';
+import { useDebouncedSearch } from '../search';
 import { decimal, DraftRecovery, ErrorText, money, sessionLabel, useClient, useDraft, useFormBusy } from './common';
 import { ChevronRightIcon, PlayerAvatar, PlusIcon } from './ui';
 
@@ -231,6 +232,7 @@ export function HistorySheet({ choose }: { choose: (id: string | null, notice?: 
   const { banker, client, open, state, online } = useClient();
   const api = client!.api;
   const [search, setSearch] = useState('');
+  const settledSearch = useDebouncedSearch(search, 150);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [openSessions, setOpenSessions] = useState<SessionSummary[]>([]);
   const [cache, setCache] = useState<{ bankerId: string; sessions: SessionSummary[] } | null>(null);
@@ -253,9 +255,9 @@ export function HistorySheet({ choose }: { choose: (id: string | null, notice?: 
     const generation = ++sessionGeneration.current;
     setHistoryLoaded(false); setBefore(null); setError(''); setLoadingMore(false); loadingMoreRef.current = false;
     if (!online) return;
-    void api<{ sessions: SessionSummary[]; next: string | null }>(`/api/sessions?q=${encodeURIComponent(search)}`).then(result => { if (active && client!.isCurrent() && generation === sessionGeneration.current) { setSessions(result.sessions); setBefore(result.next); setHistoryLoaded(true); } }).catch(error => { if (active && client!.isCurrent() && generation === sessionGeneration.current) setError(error.message); });
+    void api<{ sessions: SessionSummary[]; next: string | null }>(`/api/sessions?q=${encodeURIComponent(settledSearch)}`).then(result => { if (active && client!.isCurrent() && generation === sessionGeneration.current) { setSessions(result.sessions); setBefore(result.next); setHistoryLoaded(true); } }).catch(error => { if (active && client!.isCurrent() && generation === sessionGeneration.current) setError(error.message); });
     return () => { active = false; };
-  }, [search, online, client]);
+  }, [settledSearch, online, client]);
   useEffect(() => {
     let active = true;
     setOpenLoaded(false);
@@ -290,7 +292,7 @@ export function HistorySheet({ choose }: { choose: (id: string | null, notice?: 
     const generation = sessionGeneration.current;
     setLoadingMore(true); setError('');
     try {
-      const result = await api<{ sessions: SessionSummary[]; next: string | null }>(`/api/sessions?q=${encodeURIComponent(search)}&before=${encodeURIComponent(before)}`);
+      const result = await api<{ sessions: SessionSummary[]; next: string | null }>(`/api/sessions?q=${encodeURIComponent(settledSearch)}&before=${encodeURIComponent(before)}`);
       if (!client!.isCurrent() || generation !== sessionGeneration.current) return;
       setSessions(current => { const seen = new Set(current.map(session => session.id)); return [...current, ...result.sessions.filter(session => !seen.has(session.id))]; });
       setBefore(result.next);
