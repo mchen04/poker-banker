@@ -7,7 +7,7 @@ import type { Database, Transaction } from './db.js';
 import { transaction } from './db.js';
 import { ApiError } from './errors.js';
 import type { AppContext, AppEnv, Banker } from './context.js';
-import { username, password, loginPassword } from './validation.js';
+import { username, password, loginPassword, login } from './validation.js';
 import { loadSession, readSnapshot, sessionRow } from './store.js';
 
 const lifetime = 180 * 24 * 60 * 60;
@@ -37,6 +37,28 @@ async function checkPassword(stored: string | undefined, input: string) {
   const dummy = await dummyHash;
   const valid = await verify(stored ?? dummy, input);
   return !!stored && valid;
+}
+
+async function accountBootstrap(pool: Database, banker: Banker, requested: string | null | undefined) {
+  const parsed = requested ? z.uuid().safeParse(requested) : null;
+  const session = parsed?.success ? parsed.data : null;
+  return readSnapshot(pool, async db => {
+    const rows = await db.query<{ id: string; name: string; played_on: string; currency: string; status: string; revision: string }>(
+      `SELECT id, name, to_char(played_on,'YYYY-MM-DD') AS played_on, currency, status, revision::text FROM game_sessions
+       WHERE banker_id = $1 AND deleted_at IS NULL ORDER BY played_on DESC,id DESC LIMIT 30`, [banker.id]);
+    const sessions = rows.rows;
+    const target = session ?? sessions[0]?.id;
+    let initial_session = null;
+    if (target) {
+      try {
+        const row = await sessionRow(db, banker.id, target);
+        initial_session = await loadSession(db, banker.id, target, false, row);
+      } catch (problem) {
+        if (!(problem instanceof ApiError) || problem.status !== 404) throw problem;
+      }
+    }
+    return { sessions, initial_session };
+  });
 }
 
 async function guarded<T>(pool: Database, user: string, ip: string, attempt: (db: Transaction, account: AccountRow | undefined) => Promise<T | undefined>): Promise<T> {
@@ -110,13 +132,14 @@ export function authRoutes(pool: Database, ip: (c: AppContext) => string) {
     return c.json({ banker: result.banker, recovery_codes: result.recovery_codes });
   });
   router.post('/login', async c => {
-    const input = z.strictObject({ username, password: loginPassword }).parse(await c.req.json());
+    const input = login.parse(await c.req.json());
     const result = await guarded(pool, input.username, ip(c), async (db, account) => {
       if (!await checkPassword(account?.password_hash, input.password) || !account) return;
       return { banker: { id: account.id, username: account.username }, token: await startSession(db, account.id) };
     });
     cookie(c, result.token);
-    return c.json({ banker: result.banker });
+    if (!input.bootstrap) return c.json({ banker: result.banker });
+    return c.json({ banker: result.banker, ...await accountBootstrap(pool, result.banker, input.session) });
   });
   router.post('/recover', async c => {
     const input = z.strictObject({ username, recovery_code: z.string().min(1).max(100), new_password: password }).parse(await c.req.json());
@@ -135,27 +158,7 @@ export function authRoutes(pool: Database, ip: (c: AppContext) => string) {
   router.get('/me', async c => {
     const banker = c.get('banker');
     if (c.req.query('bootstrap') !== '1') return c.json({ banker });
-    const requested = c.req.query('session');
-    const parsed = requested ? z.uuid().safeParse(requested) : null;
-    const session = parsed?.success ? parsed.data : null;
-    const result = await readSnapshot(pool, async db => {
-      const rows = await db.query<{ id: string; name: string; played_on: string; currency: string; status: string; revision: string }>(
-        `SELECT id, name, to_char(played_on,'YYYY-MM-DD') AS played_on, currency, status, revision::text FROM game_sessions
-         WHERE banker_id = $1 AND deleted_at IS NULL ORDER BY played_on DESC,id DESC LIMIT 30`, [banker.id]);
-      const sessions = rows.rows;
-      const target = session ?? sessions[0]?.id;
-      let initial_session = null;
-      if (target) {
-        try {
-          const row = await sessionRow(db, banker.id, target);
-          initial_session = await loadSession(db, banker.id, target, false, row);
-        } catch (problem) {
-          if (!(problem instanceof ApiError) || problem.status !== 404) throw problem;
-        }
-      }
-      return { sessions, initial_session };
-    });
-    return c.json({ banker, ...result });
+    return c.json({ banker, ...await accountBootstrap(pool, banker, c.req.query('session')) });
   });
   router.post('/logout', async c => {
     const body = await c.req.text();

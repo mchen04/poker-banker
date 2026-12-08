@@ -6,6 +6,7 @@ export const opId = z.uuidv4();
 export const name = z.string().trim().min(1).max(100);
 export const username = z.string().toLowerCase().regex(/^[a-z0-9_.-]{3,32}$/);
 export const loginPassword = z.string().min(1).max(256);
+export const login = z.strictObject({ username, password: loginPassword, bootstrap: z.boolean().optional(), session: z.string().max(100).nullable().optional() });
 const common = new Set(['password123', 'password1234', 'password12345', '1234567890', '12345678901', 'qwerty12345', 'letmein1234', 'iloveyou123']);
 export const password = z.string().min(10).max(256).refine(value => !common.has(value.toLowerCase()), 'Choose a less common password');
 export const date = z.iso.date().refine(value => !value.startsWith('0000-'));

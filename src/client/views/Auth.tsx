@@ -1,10 +1,10 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { api, deleteDraft, dismissDraftConflict, DraftConflictError, draftKey, flushDraftWrites, readDraft, requestPersistence, writeDraft, type Banker, type DraftCursor } from '../data';
+import { api, deleteDraft, dismissDraftConflict, DraftConflictError, draftKey, flushDraftWrites, readDraft, requestPersistence, writeDraft, type AccountSessions, type Banker, type DraftCursor } from '../data';
 import { ErrorText } from './common';
 
 export type PendingRecoveryCodes = { banker: Banker; codes: string[] };
 
-export function Auth({ signedIn, pendingCodes, pendingCursor, codesVisible, busyChanged }: { signedIn: (banker: Banker) => void; pendingCodes?: PendingRecoveryCodes; pendingCursor?: DraftCursor; codesVisible?: (visible: boolean) => void; busyChanged?: (busy: boolean) => void }) {
+export function Auth({ signedIn, pendingCodes, pendingCursor, codesVisible, busyChanged, initialSession }: { signedIn: (banker: Banker, bootstrap?: Partial<AccountSessions>) => void; pendingCodes?: PendingRecoveryCodes; pendingCursor?: DraftCursor; codesVisible?: (visible: boolean) => void; busyChanged?: (busy: boolean) => void; initialSession?: string | null }) {
   const [mode, setMode] = useState<'login' | 'signup' | 'recover'>('login');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -92,14 +92,14 @@ export function Auth({ signedIn, pendingCodes, pendingCursor, codesVisible, busy
         await api('/api/auth/recover', 'POST', { username, recovery_code: code, new_password: password });
         setMode('login'); setNotice('Password reset. Sign in with your new password.'); setPassword('');
       } else {
-        const result = await api<{ banker: Banker; recovery_codes?: string[] }>(`/api/auth/${mode}`, 'POST', { username, password });
+        const result = await api<{ banker: Banker; recovery_codes?: string[] } & Partial<AccountSessions>>(`/api/auth/${mode}`, 'POST', mode === 'login' ? { username, password, bootstrap: true, session: initialSession ?? null } : { username, password });
         if (mode === 'signup') {
           const value = { banker: result.banker, codes: result.recovery_codes! };
           codesCursor.version = null;
           setPending(value);
           void requestPersistence();
           await saveCodes(value);
-        } else { void requestPersistence(); signedIn(result.banker); }
+        } else { void requestPersistence(); signedIn(result.banker, result); }
       }
     } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not sign in'); }
     finally { setWorking(false); }
