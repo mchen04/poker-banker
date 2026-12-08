@@ -46,6 +46,29 @@ describe('HTTP boundaries', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 304, headers: { 'X-PB-Banker-ID': 'client-owner' } })));
     expect(await client.pollSession('/api/sessions/s', '3')).toBeUndefined();
   });
+  it('forwards an external abort signal to an in-flight request', async () => {
+    vi.stubGlobal('window', { setTimeout, clearTimeout });
+    vi.stubGlobal('fetch', vi.fn((_path: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init.signal!.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+    })));
+    const controller = new AbortController();
+    const pending = client.api('/api/sessions', 'GET', undefined, controller.signal);
+    const failure = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    controller.abort();
+    await failure;
+  });
+  it('releases an external abort listener after the request settles', async () => {
+    vi.stubGlobal('window', { setTimeout, clearTimeout });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ sessions: [] }), { headers: { 'Content-Type': 'application/json', 'X-PB-Banker-ID': 'client-owner' } })));
+    const listeners = new Set<() => void>();
+    const signal = {
+      aborted: false,
+      addEventListener: (_type: string, listener: () => void) => { listeners.add(listener); },
+      removeEventListener: (_type: string, listener: () => void) => { listeners.delete(listener); },
+    } as unknown as AbortSignal;
+    await client.api('/api/sessions', 'GET', undefined, signal);
+    expect(listeners.size).toBe(0);
+  });
 });
 
 describe('confirmed mutation rejection policy', () => {
