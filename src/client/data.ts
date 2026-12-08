@@ -163,11 +163,16 @@ async function all<T>(name: string): Promise<T[]> {
   const transaction = db.transaction(name, 'readonly');
   return req(transaction.objectStore(name).getAll()) as Promise<T[]>;
 }
-async function http<T>(path: string, method: string, body: unknown, consume: (response: Response) => Promise<T>, banker?: string, isCurrent = () => true, unchangedPoll = false): Promise<T> {
+async function http<T>(path: string, method: string, body: unknown, consume: (response: Response) => Promise<T>, banker?: string, isCurrent = () => true, unchangedPoll = false, signal?: AbortSignal): Promise<T> {
   const ensureCurrent = () => { if (!isCurrent()) throw new AccountChangedError(banker!); };
   ensureCurrent();
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 15000);
+  const relay = signal ? () => controller.abort() : undefined;
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', relay!, { once: true });
+  }
   if (banker) {
     let requests = ownerRequests.get(banker);
     if (!requests) { requests = new Set(); ownerRequests.set(banker, requests); }
@@ -210,6 +215,7 @@ async function http<T>(path: string, method: string, body: unknown, consume: (re
   } finally {
     inFlightRequests--;
     window.clearTimeout(timeout);
+    if (signal && relay) signal.removeEventListener('abort', relay);
     if (banker) {
       const requests = ownerRequests.get(banker);
       requests?.delete(controller);
@@ -225,9 +231,9 @@ async function parse<T>(response: Response): Promise<T> {
   }
   return body as T;
 }
-export async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+export async function api<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
   if (!publicRequest(path, method)) throw new Error('This request requires an account-bound client');
-  return http(path, method, body, parse<T>);
+  return http(path, method, body, parse<T>, undefined, undefined, false, signal);
 }
 function publicRequest(path: string, method: string): boolean {
   return (method === 'POST' && ['/api/auth/signup', '/api/auth/login', '/api/auth/recover'].includes(path))
@@ -246,7 +252,7 @@ export function discoverAccount(options: { bootstrap?: boolean; session?: string
 export type BankerClient = {
   bankerId: string;
   isCurrent: () => boolean;
-  api: <T>(path: string, method?: string, body?: unknown) => Promise<T>;
+  api: <T>(path: string, method?: string, body?: unknown, signal?: AbortSignal) => Promise<T>;
   pollSession: (path: string, revision?: string) => Promise<SessionState | undefined>;
 };
 export function bankerClient(banker: string, current = () => true): BankerClient {
@@ -255,7 +261,7 @@ export function bankerClient(banker: string, current = () => true): BankerClient
   const isCurrent = () => !blockedOwners.has(banker) && generation(banker) === epoch && current();
   return Object.freeze({
     bankerId: banker, isCurrent,
-    api: <T>(path: string, method = 'GET', body?: unknown) => publicRequest(path, method) ? api<T>(path, method, body) : http(path, method, body, parse<T>, banker, isCurrent),
+    api: <T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal) => publicRequest(path, method) ? api<T>(path, method, body, signal) : http(path, method, body, parse<T>, banker, isCurrent, false, signal),
     pollSession: (path: string, revision?: string) => publicRequest(path, 'GET') ? pollSession(path, revision) : http(pollPath(path, revision), 'GET', undefined, consumePoll, banker, isCurrent, !!revision && !/[?#]/.test(path)),
   });
 }
