@@ -853,9 +853,9 @@ test.describe('stale state and lost-reply recovery across destructive paths', ()
     await call(page, `/sessions/${sessionId}/entries/${latestBuy.id}/void`, 'POST', { op_id: randomUUID() });
     await page.evaluate(() => window.dispatchEvent(new Event('pb-session-stale')));
     await activityRow(page, latestBuy.id).getByRole('button', { name: /^Deleted Buy-in \$50\.00 · Sam · / }).click();
-    // Hold background revision polls during the two-click lost-reply check so polling cannot auto-reconcile before the manual retry.
+    // Abort background ?since= polls during two-click lost-reply checks so polling cannot auto-reconcile before retry (Playwright WebKit rejects 3xx route.fulfill).
     const holdPolls = (url: URL) => url.pathname === `/api/sessions/${sessionId}` && url.searchParams.has('since');
-    await page.route(holdPolls, route => route.fulfill({ status: 304 }));
+    await page.route(holdPolls, route => route.abort('failed'));
     const restoreEntry = await dropFirstCommittedPost(page, `/api/sessions/${sessionId}/entries/${latestBuy.id}/restore`);
     await page.getByRole('button', { name: 'Restore entry', exact: true }).click();
     await expect(page.getByRole('dialog', { name: 'Deleted entry', exact: true })).toContainText('Could not confirm restore');
@@ -870,7 +870,7 @@ test.describe('stale state and lost-reply recovery across destructive paths', ()
     await page.evaluate(() => window.dispatchEvent(new Event('pb-session-stale')));
     const removed = page.getByTestId('removed-players');
     await removed.getByText('Removed (2)', { exact: true }).click();
-    await page.route(holdPolls, route => route.fulfill({ status: 304 }));
+    await page.route(holdPolls, route => route.abort('failed'));
     const restoreSeat = await dropFirstCommittedPost(page, `/api/sessions/${sessionId}/players/${sam.id}/restore`);
     await removed.getByRole('button', { name: 'Restore Sam', exact: true }).click();
     await expect(removed).toContainText('Could not confirm restore');
