@@ -1,8 +1,4 @@
-style.css .auth .auth-secondary { font-weight: 600 }
 style.css .auth > p.brand-wordmark, .brand-wordmark { font-size: 1.625rem; line-height: 2rem; font-weight: 500; letter-spacing: .22em; text-indent: .22em }
-style.css .auth h1 { font-weight: 600; letter-spacing: -.01em }
-style.css .auth label { font-weight: 500 }
-style.css .auth { max-width: 26rem; min-height: 100dvh }
 style.css .avatar-sm .player-avatar-badge svg { width: 10px; height: 10px }
 style.css .avatar-sm .player-avatar-badge { width: 14px; height: 14px; right: -3px }
 style.css .callout label.check { font-weight: 600 }
@@ -25,14 +21,7 @@ style.css .recover-list li { min-height: 56px; padding: 6px var(--space-3) 6px v
 style.css .recover-list summary { font-weight: 600 }
 style.css .recover-list ul { border: 1px solid var(--line) }
 style.css .recover-list.deleted-card { border: 1px solid var(--line) }
-style.css .recovery-actions { z-index: 2 }
-style.css .recovery-actions.has-retry { border-top: 1px solid var(--line) }
-style.css .recovery-codes + .error { border: 1px solid color-mix(in srgb, var(--warning) 32%, transparent) }
-style.css .recovery-codes code { font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: clamp(11px, 3.4vw, var(--text-footnote)) }
-style.css .recovery-codes { border: 1px solid var(--line) }
 style.css .section-heading .count, .activity h2 .count { font-weight: 500 }
-style.css .segments button { border-radius: 8px; font-weight: 600 }
-style.css .segments { gap: 2px; padding: 3px; box-shadow: inset 0 0 0 1px var(--control-border) }
 style.css .setting-pair .setting-label, .setting-stack .setting-label { font-weight: 600 }
 style.css .setting-pair .setting-row select, .form-body .setting-stack .setting-row select { padding-right: 36px; background-position: right 10px center }
 style.css .setting-pair { grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)) }
