@@ -6,12 +6,11 @@ import { decimal, DraftRecovery, ErrorText, revealField, useClient, useDraft, us
 import { playerLabels } from './Seats';
 import { CheckIcon, FieldGroup, PlusIcon, ReadingField, ReadingSection, ReadingSurface, StatusText } from './ui';
 
-type SetupPlayer = { temp_id: string; name: string; op_id: string; selected: boolean };
+type SetupPlayer = { temp_id: string; name: string; selected: boolean };
 type RosterPlayer = { id: string; display_name: string };
-type SeatPlan = { session: SessionState | null; ids: string[]; ops: Record<string, string>; fresh: SetupPlayer[]; total: number };
 
 export type SessionFormStatus = {
-  phase: 'restoring' | 'recovery' | 'editing' | 'seating';
+  phase: 'restoring' | 'recovery' | 'editing';
   ready: boolean;
   busy: boolean;
   canSubmit: boolean;
@@ -60,7 +59,6 @@ export function SessionFormBody({
     game: creating ? '' : state!.session.game ?? '',
     blind: creating ? '' : state!.session.big_blind_minor ? decimal(state!.session.big_blind_minor, state!.session.currency) : '',
     roster_ids: [] as string[],
-    roster_ops: {} as Record<string, string>,
     new_players: [] as SetupPlayer[],
   };
   const draft = useDraft(draftKey(banker!.id, creating ? 'new' : state!.session.id, creating ? 'new-session' : 'settings'), initial);
@@ -70,8 +68,6 @@ export function SessionFormBody({
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState('');
   const [differentPerson, setDifferentPerson] = useState(false);
-  const [seatPending, setSeatPending] = useState<SeatPlan | null>(null);
-  const plan = useRef<SeatPlan | null>(null);
   const [error, setError] = useState('');
   const [blindError, setBlindError] = useState('');
   const blindInput = useRef<HTMLInputElement>(null);
@@ -115,9 +111,7 @@ export function SessionFormBody({
     ? 'restoring'
     : draft.submitted
       ? 'recovery'
-      : creating && seatPending?.session
-        ? 'seating'
-        : 'editing';
+      : 'editing';
   const canSubmit = phase === 'editing' && !busy && draft.ready && !closed;
 
   const statusCallback = useRef(onStatusChange);
@@ -132,8 +126,9 @@ export function SessionFormBody({
   }, [layout, blindError]);
 
   const rosterIds = draft.value.roster_ids ?? [];
-  const rosterOps = draft.value.roster_ops ?? {};
   const newPlayers = draft.value.new_players ?? [];
+  const rosterIdSet = new Set(roster.map(player => player.id));
+  const missingRosterIds = rosterStatus === 'loaded' ? rosterIds.filter(id => !rosterIdSet.has(id)) : [];
   const selectedCount = rosterIds.length + newPlayers.filter(player => player.selected).length;
   const allSelected = roster.length > 0 && roster.every(player => rosterIds.includes(player.id));
   const visible = showAll ? roster : roster.filter((player, index) => index < ROSTER_PREVIEW || rosterIds.includes(player.id));
@@ -153,14 +148,6 @@ export function SessionFormBody({
     if (adding && duplicate) addForm.current?.scrollIntoView({ block: 'nearest' });
   }, [adding, duplicate]);
 
-  function planFrom(value: typeof draft.value, session: SessionState | null): SeatPlan {
-    const ids = [...(value.roster_ids ?? [])];
-    const ops = { ...(value.roster_ops ?? {}) };
-    for (const id of ids) ops[id] ??= crypto.randomUUID();
-    const fresh = (value.new_players ?? []).filter(player => player.selected);
-    return { session, ids, ops, fresh, total: ids.length + fresh.length };
-  }
-
   function closeAdd() { setNewName(''); setDifferentPerson(false); setAdding(false); }
 
   function toggle(id: string) {
@@ -168,15 +155,17 @@ export function SessionFormBody({
     draft.update({
       ...draft.value,
       roster_ids: on ? rosterIds.filter(value => value !== id) : [...rosterIds, id],
-      roster_ops: on ? rosterOps : { ...rosterOps, [id]: rosterOps[id] ?? crypto.randomUUID() },
     });
   }
 
   function toggleAll() {
     if (allSelected) { draft.update({ ...draft.value, roster_ids: [] }); return; }
-    const ops = { ...rosterOps };
-    for (const player of roster) ops[player.id] ??= crypto.randomUUID();
-    draft.update({ ...draft.value, roster_ids: roster.map(player => player.id), roster_ops: ops });
+    draft.update({ ...draft.value, roster_ids: roster.map(player => player.id) });
+  }
+
+  function removeUnavailable() {
+    draft.update({ ...draft.value, roster_ids: rosterIds.filter(id => rosterIdSet.has(id)) });
+    setError('');
   }
 
   function toggleNew(tempId: string) {
@@ -202,58 +191,14 @@ export function SessionFormBody({
     if (!name || (duplicate && !differentPerson)) return;
     draft.update({
       ...draft.value,
-      new_players: [...newPlayers, { temp_id: crypto.randomUUID(), name, op_id: crypto.randomUUID(), selected: true }],
+      new_players: [...newPlayers, { temp_id: crypto.randomUUID(), name, selected: true }],
     });
     closeAdd();
-  }
-
-  async function seat(target: SeatPlan) {
-    const id = target.session!.session.id;
-    while (target.ids.length) {
-      const playerId = target.ids[0]!;
-      target.ops[playerId] ??= crypto.randomUUID();
-      const next = await api<SessionState>(`/api/sessions/${id}/players`, 'POST', { op_id: target.ops[playerId], player_id: playerId });
-      if (!client!.isCurrent()) return null;
-      target.session = next;
-      target.ids = target.ids.slice(1);
-    }
-    while (target.fresh.length) {
-      const player = target.fresh[0]!;
-      const next = await api<SessionState>(`/api/sessions/${id}/players`, 'POST', { op_id: player.op_id, new_player_name: player.name });
-      if (!client!.isCurrent()) return null;
-      target.session = next;
-      target.fresh = target.fresh.slice(1);
-    }
-    return target.session!;
-  }
-
-  async function finish(target: SeatPlan) {
-    plan.current = target;
-    try {
-      const final = target.ids.length || target.fresh.length ? await seat(target) : target.session!;
-      if (!final || !client!.isCurrent()) return;
-      plan.current = null; setSeatPending(null); setBusy(false);
-      created(final);
-    } catch (problem) {
-      if (!client!.isCurrent()) return;
-      const remaining: SeatPlan = { ...target, ids: [...target.ids], fresh: [...target.fresh] };
-      plan.current = remaining;
-      setSeatPending(remaining);
-      setError(problem instanceof Error ? problem.message : 'Seating players did not finish.');
-      setBusy(false);
-    }
-  }
-
-  function openWithoutSeats() {
-    const session = plan.current?.session ?? seatPending?.session;
-    plan.current = null; setSeatPending(null); setBusy(false);
-    if (session) created(session);
   }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (busy || !draft.ready || closed) return;
-    if (creating && plan.current?.session) { setBusy(true); setError(''); await finish(plan.current); return; }
     setBusy(true); setError(''); setBlindError('');
     let blind: string | null = null;
     try {
@@ -266,8 +211,10 @@ export function SessionFormBody({
       setBlindError(problem instanceof Error ? problem.message : 'Check the big blind.');
       setBusy(false); blindInput.current?.focus(); return;
     }
+    const value = draft.value;
+    const playerIds = creating ? [...(value.roster_ids ?? [])] : [];
+    const newPlayerNames = creating ? (value.new_players ?? []).filter(player => player.selected).map(player => player.name) : [];
     try {
-      const value = draft.value;
       const body: Record<string, unknown> = {
         op_id: value.op_id,
         name: value.name,
@@ -277,11 +224,17 @@ export function SessionFormBody({
         big_blind_minor: blind,
       };
       if (creating) {
-        const target = planFrom(value, null);
-        plan.current = target;
-        target.session = await draft.submit<SessionState>('/api/sessions', { ...body, currency: value.currency });
+        const createBody: Record<string, unknown> = {
+          ...body,
+          currency: value.currency,
+          ...(playerIds.length ? { player_ids: playerIds } : {}),
+          ...(newPlayerNames.length ? { new_player_names: newPlayerNames } : {}),
+        };
+        const result = await draft.submit<SessionState>('/api/sessions', createBody);
         if (!client!.isCurrent()) return;
-        await finish(target);
+        if (newPlayerNames.length > 0) window.dispatchEvent(new Event('pb-roster'));
+        setBusy(false);
+        created(result);
         return;
       }
       const result = await draft.submit<SessionState>(`/api/sessions/${state!.session.id}`, body, 'PATCH');
@@ -290,7 +243,8 @@ export function SessionFormBody({
       created(result);
     } catch (problem) {
       if (!client!.isCurrent()) return;
-      if (!plan.current?.session) plan.current = null;
+      const status = (problem as { status?: number })?.status;
+      if (creating && status === 404 && playerIds.length > 0) retryRoster();
       setError(problem instanceof Error ? problem.message : 'Could not save session');
       setBusy(false);
     }
@@ -301,48 +255,12 @@ export function SessionFormBody({
     return <DraftRecovery
       pending={busy}
       notice={draft.error}
-      recover={() => {
-        if (creating) plan.current = planFrom(draft.value, null);
-        return draft.reconcile<SessionState>().catch(problem => {
-          plan.current = null;
-          throw problem;
-        });
-      }}
+      recover={() => draft.reconcile<SessionState>()}
       recovered={result => {
-        // Hold busy and seating state immediately after reconciling so the cleared draft cannot flash an editable form.
-        if (creating && plan.current && (plan.current.ids.length || plan.current.fresh.length)) {
-          const next: SeatPlan = { ...plan.current, session: result };
-          plan.current = next;
-          setSeatPending(next);
-          setBusy(true);
-          setError('');
-          void finish(next);
-        } else {
-          plan.current = null;
-          created(result);
-        }
+        if (creating && result.players.length > 0) window.dispatchEvent(new Event('pb-roster'));
+        created(result);
       }}
     />;
-  }
-
-  if (creating && seatPending?.session) {
-    const remainingCount = seatPending.ids.length + seatPending.fresh.length;
-    const seatedCount = Math.max(0, seatPending.total - remainingCount);
-    const seatingMessage = busy && !error
-      ? <p className="callout" role="status"><strong>{seatPending.session.session.name} is created.</strong> Seating {remainingCount} {remainingCount === 1 ? 'player' : 'players'}… No money was recorded.</p>
-      : <p className="callout callout-warning" role="alert"><strong>{seatPending.session.session.name} is created.</strong> {seatedCount} of {seatPending.total} players seated; {remainingCount} still not seated. No money was recorded.</p>;
-    const seatingButtons = <>
-      <button type="button" className="primary wide" disabled={busy} onClick={() => { setBusy(true); setError(''); void finish(seatPending); }}>
-        {busy ? 'Seating players…' : `Seat remaining ${remainingCount === 1 ? 'player' : `${remainingCount} players`}`}
-      </button>
-      <button type="button" className="wide" disabled={busy} onClick={openWithoutSeats}>
-        {seatedCount > 0 ? `Open session (${seatedCount} seated)` : 'Open session without players'}
-      </button>
-    </>;
-    if (layout === 'inline') {
-      return <div className="session-form-inline">{seatingMessage}<ErrorText text={error} /><div className="session-seating-actions">{seatingButtons}</div></div>;
-    }
-    return <div className="sheet-form"><div className="form-body">{seatingMessage}</div><footer className="form-actions"><ErrorText text={error} />{seatingButtons}</footer></div>;
   }
 
   const level = headingLevel ?? (layout === 'inline' ? 'h2' : 'h3');
@@ -357,6 +275,10 @@ export function SessionFormBody({
     {rosterStatus === 'error' && <div className="session-roster-error">
       <ErrorText text={`Could not load saved players. ${rosterError}`.trim()} />
       <button type="button" onClick={retryRoster}>Retry loading roster</button>
+    </div>}
+    {missingRosterIds.length > 0 && <div className="session-roster-error">
+      <ErrorText text={`${missingRosterIds.length} selected ${missingRosterIds.length === 1 ? 'player is' : 'players are'} no longer on the roster.`} />
+      <button type="button" onClick={removeUnavailable}>Remove unavailable</button>
     </div>}
     {rosterStatus === 'loaded' && roster.length === 0 && newPlayers.length === 0 && !rosterHint && (
       <StatusText>No saved players yet. Add someone now or after creating the session.</StatusText>

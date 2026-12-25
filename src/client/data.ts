@@ -413,6 +413,18 @@ function recoveryRequest(value: DraftValue, request: DraftRequest, currency?: st
     if ('replacement_method' in body && 'method' in value) body.replacement_method = value.method;
     if (value.time) body.replacement_occurred_at = new Date(String(value.time)).toISOString();
   }
+  if (request.path === '/api/sessions' && request.method === 'POST') {
+    if (!('player_ids' in value) && Array.isArray(value.roster_ids)) {
+      const ids = value.roster_ids.filter((item): item is string => typeof item === 'string');
+      if (ids.length) body.player_ids = ids; else delete body.player_ids;
+    }
+    if (!('new_player_names' in value) && Array.isArray(value.new_players)) {
+      const names = value.new_players
+        .filter((item): item is { name: string; selected?: boolean } => !!item && typeof item === 'object' && typeof (item as { name?: unknown }).name === 'string' && (item as { selected?: unknown }).selected !== false)
+        .map(item => item.name);
+      if (names.length) body.new_player_names = names; else delete body.new_player_names;
+    }
+  }
   if ('big_blind_minor' in body && 'blind' in value) body.big_blind_minor = value.blind ? recoveryMinor(value.blind, request.method === 'PATCH' ? currency : String(value.currency ?? currency ?? '')) : null;
   for (const [field, label] of [['amount_minor', 'Amount'], ['replacement_amount_minor', 'Replacement amount'], ['big_blind_minor', 'Big blind']] as const) {
     if (field in body && !(field === 'big_blind_minor' && body[field] === null)) body[field] = recoveryWholeMinor(body[field], label);

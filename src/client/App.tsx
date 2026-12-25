@@ -643,8 +643,14 @@ export function App() {
       if (!isCurrent()) return;
       if (result && typeof result === 'object' && 'session' in result) {
         const saved = result as SessionState;
-        update(saved);
-        if (form.form === 'new-session') choose(saved.session.id);
+        if (form.form === 'new-session') {
+          choose(saved.session.id);
+          hydrated.current = saved.session.id;
+          update(saved);
+          if (saved.players.length > 0) window.dispatchEvent(new Event('pb-roster'));
+        } else {
+          update(saved);
+        }
       }
       setFormsRevision(value => value + 1);
       notify('Saved form confirmed');
@@ -706,6 +712,13 @@ export function App() {
   const boundMutate = useCallback((path: string, body: Record<string, unknown>, method?: string) => guarded() ? handlers.current.mutate(path, body, method) : Promise.reject(new Error('Account changed. Sign in to continue.')), [guarded]);
   const boundOfferUndo = useCallback((text: string, undo: RestoreUndo) => { if (guarded()) handlers.current.offerUndo(text, undo); }, [guarded]);
   const boundChoose = useCallback((id: string | null, carried?: string) => { if (guarded()) handlers.current.choose(id, carried); }, [guarded]);
+  const openCreated = (next: SessionState) => {
+    if (!sameAccount()) return;
+    setInlineFormActive(false);
+    choose(next.session.id);
+    hydrated.current = next.session.id;
+    update(next);
+  };
   let content: ReactNode;
   let title = '';
   if (sheet?.kind === 'money' || sheet?.kind === 'cash_out' || sheet?.kind === 'payment_in' || sheet?.kind === 'payment_out' || sheet?.kind === 'expense') {
@@ -720,7 +733,7 @@ export function App() {
   } else if (sheet?.kind === 'player') { title = state?.players.find(player => player.id === sheet.player)?.display_name ?? 'Player'; content = <PlayerSheet playerId={sheet.player!} />; }
   else if (sheet?.kind === 'choose-player') { title = 'Choose player'; content = <ChoosePlayerSheet />; }
   else if (sheet?.kind === 'add') { title = 'Add player'; content = <AddPlayerSheet suggestion={sheet.suggestion} />; }
-  else if (sheet?.kind === 'new') { title = 'New session'; content = <Suspense fallback={<RowsSkeleton rows={3} />}><SessionForm creating created={next => { if (sameAccount()) { update(next); choose(next.session.id); } }} /></Suspense>; }
+  else if (sheet?.kind === 'new') { title = 'New session'; content = <Suspense fallback={<RowsSkeleton rows={3} />}><SessionForm creating created={openCreated} /></Suspense>; }
   else if (sheet?.kind === 'settings') { title = 'Session settings'; content = <Suspense fallback={<RowsSkeleton rows={3} />}><SessionForm creating={false} created={boundUpdate} /></Suspense>; }
   else if (sheet?.kind === 'menu') { title = 'Session menu'; content = <Suspense fallback={<RowsSkeleton rows={3} />}><MenuSheet /></Suspense>; }
   else if (sheet?.kind === 'close') { title = 'Close session'; content = <Suspense fallback={<RowsSkeleton rows={3} />}><CloseSheet /></Suspense>; }
@@ -732,7 +745,7 @@ export function App() {
   else if (sheet?.kind === 'signout') { title = 'Sign out'; content = <SignoutSheet banker={banker!} busy={loggingOut} signOut={signOut} />; }
   const handleInlineFormStatus = useCallback((next: SessionFormStatus) => {
     setInlineFormStatus(next);
-    if (next.busy || next.phase === 'recovery' || next.phase === 'seating') setInlineFormActive(true);
+    if (next.busy || next.phase === 'recovery') setInlineFormActive(true);
   }, []);
   const confirmedEmptyHistory = !viewerToken && !!banker && !sessionId && !state && !sessionError && !sessionsLoadError && sessionsResolved && !hasDeletedSessions;
   const mountFirstTable = confirmedEmptyHistory && workState === 'ready' && pending.length === 0 && recoveredCount === 0 && (submittedForms.length === 0 || inlineFormActive) && sheet?.kind !== 'new';
@@ -832,7 +845,7 @@ export function App() {
       </div>}
     </main> : <>
       <Activity mode={screen === 'workspace' ? 'visible' : 'hidden'}>
-        <main className="workspace">{state ? <SessionView state={state} tableVisible={screen === 'workspace'} /> : sessionId && sessionError ? <StatusPanel tone={!online && sessionErrorKind !== 'not_found' ? 'warning' : 'danger'} heading="h1" title={!online && sessionErrorKind !== 'not_found' ? 'No saved copy on this device' : sessionErrorKind === 'not_found' ? 'Session unavailable' : 'Unable to load this session'} summary={!online && sessionErrorKind !== 'not_found' ? 'This session is not stored on this device. Reconnect to load it, or open Sessions to view games saved on this device.' : undefined} role={!online && sessionErrorKind !== 'not_found' ? 'status' : undefined} className="workspace-load-status">{(online || sessionErrorKind === 'not_found') && <ErrorText text={sessionError} />}<div className="status-actions">{sessionErrorKind !== 'not_found' && <button type="button" onClick={() => sessionRetry.current?.()}>Retry</button>}<button type="button" onClick={boundOpenSessions}>Open sessions</button></div></StatusPanel> : !sessionId && sessionsLoadError ? <StatusPanel tone={!online ? 'warning' : 'danger'} heading="h1" title={!online ? 'No saved copy on this device' : 'Unable to load sessions'} summary={!online ? 'Offline. No saved sessions are stored on this device yet. Reconnect to load your sessions.' : undefined} role={!online ? 'status' : undefined} className="workspace-load-status">{online && <ErrorText text={sessionsLoadError} />}<div className="status-actions"><button type="button" onClick={() => { setSessionsLoadError(''); setSelectionRound(value => value + 1); }}>Retry</button><button type="button" onClick={boundOpenSessions}>Open sessions</button></div></StatusPanel> : mountFirstTable ? <section className="first-table" data-testid="first-table" aria-label="Start a game"><div className="first-table-brand"><PBChip /><span>Poker Banker</span></div><header className="first-table-header"><h1>Start a game</h1><p className="hint">Name the session, then tap Create session.</p></header><SessionFormBody creating layout="inline" formRef={inlineFormRef} showSubmit={false} headingLevel="h2" rosterHint="You can seat players now or when they arrive." onStatusChange={handleInlineFormStatus} created={next => { if (sameAccount()) { setInlineFormActive(false); update(next); choose(next.session.id); } }} /></section> : !sessionId && sessionsResolved && (hasDeletedSessions || workState !== 'loading') ? <div className="welcome"><h1>No active sessions</h1><p className="hint">Start one with New session.</p><Suspense fallback={null}><DeletedSessions choose={boundChoose} attempt={selectionRound} /></Suspense></div> : <TableSkeleton />}{visiblePending.length > 0 && <StatusPanel tone="warning" title="Not saved yet" ariaLabel="Unsent entries" className="outbox" summary="These entries are awaiting confirmation. A lost reply can mean an entry is already saved and included in totals. Check its saved result before entering it again."><ul className="status-list">{visiblePending.map(item => {
+        <main className="workspace">{state ? <SessionView state={state} tableVisible={screen === 'workspace'} /> : sessionId && sessionError ? <StatusPanel tone={!online && sessionErrorKind !== 'not_found' ? 'warning' : 'danger'} heading="h1" title={!online && sessionErrorKind !== 'not_found' ? 'No saved copy on this device' : sessionErrorKind === 'not_found' ? 'Session unavailable' : 'Unable to load this session'} summary={!online && sessionErrorKind !== 'not_found' ? 'This session is not stored on this device. Reconnect to load it, or open Sessions to view games saved on this device.' : undefined} role={!online && sessionErrorKind !== 'not_found' ? 'status' : undefined} className="workspace-load-status">{(online || sessionErrorKind === 'not_found') && <ErrorText text={sessionError} />}<div className="status-actions">{sessionErrorKind !== 'not_found' && <button type="button" onClick={() => sessionRetry.current?.()}>Retry</button>}<button type="button" onClick={boundOpenSessions}>Open sessions</button></div></StatusPanel> : !sessionId && sessionsLoadError ? <StatusPanel tone={!online ? 'warning' : 'danger'} heading="h1" title={!online ? 'No saved copy on this device' : 'Unable to load sessions'} summary={!online ? 'Offline. No saved sessions are stored on this device yet. Reconnect to load your sessions.' : undefined} role={!online ? 'status' : undefined} className="workspace-load-status">{online && <ErrorText text={sessionsLoadError} />}<div className="status-actions"><button type="button" onClick={() => { setSessionsLoadError(''); setSelectionRound(value => value + 1); }}>Retry</button><button type="button" onClick={boundOpenSessions}>Open sessions</button></div></StatusPanel> : mountFirstTable ? <section className="first-table" data-testid="first-table" aria-label="Start a game"><div className="first-table-brand"><PBChip /><span>Poker Banker</span></div><header className="first-table-header"><h1>Start a game</h1><p className="hint">Name the session, then tap Create session.</p></header><SessionFormBody creating layout="inline" formRef={inlineFormRef} showSubmit={false} headingLevel="h2" rosterHint="You can seat players now or when they arrive." onStatusChange={handleInlineFormStatus} created={openCreated} /></section> : !sessionId && sessionsResolved && (hasDeletedSessions || workState !== 'loading') ? <div className="welcome"><h1>No active sessions</h1><p className="hint">Start one with New session.</p><Suspense fallback={null}><DeletedSessions choose={boundChoose} attempt={selectionRound} /></Suspense></div> : <TableSkeleton />}{visiblePending.length > 0 && <StatusPanel tone="warning" title="Not saved yet" ariaLabel="Unsent entries" className="outbox" summary="These entries are awaiting confirmation. A lost reply can mean an entry is already saved and included in totals. Check its saved result before entering it again."><ul className="status-list">{visiblePending.map(item => {
           const otherSession = item.status === 'rejected' && item.session_id !== sessionId;
           const detail = item.status === 'rejected'
             ? (otherSession ? `${item.error ? /[.!?]$/.test(item.error.trim()) ? item.error.trim() : `${item.error.trim()}.` : ''} This entry belongs to another or deleted session. Restore that session to retry it, or discard it.` : item.error)

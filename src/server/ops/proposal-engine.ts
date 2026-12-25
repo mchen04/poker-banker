@@ -40,6 +40,9 @@ const STEP_REF_FIELDS: Record<ProposableOpName, Record<string, EntityKind>> = {
   'entries.restore': { session_id: 'session', entry_id: 'entry' },
   'players.create': {}, 'players.rename': { id: 'player' }, 'players.delete': { id: 'player' }, 'players.restore': { id: 'player' },
 };
+const STEP_REF_ARRAY_FIELDS: Partial<Record<ProposableOpName, Record<string, EntityKind>>> = {
+  'sessions.create': { player_ids: 'player' },
+};
 
 const stepRefSchema = z.strictObject({
   step: z.string().regex(STEP_NAME_RE, 'Step reference name must start with a letter and use letters, digits, _ or -'),
@@ -190,6 +193,22 @@ export async function lockProposalTargets(db: Transaction, bankerId: string, ste
       if (kind === 'player') playerIds.add(id);
       if (kind === 'session') sessionIds.add(id);
     }
+    for (const [field, kind] of Object.entries(STEP_REF_ARRAY_FIELDS[step.op] ?? {})) {
+      if (!Object.hasOwn(step.input, field) || !Array.isArray(step.input[field])) continue;
+      for (const item of step.input[field] as unknown[]) {
+        let id: string | undefined;
+        if (typeof item === 'string' && UUID_SCHEMA.safeParse(item).success) id = item;
+        else if (isStepRefCandidate(item)) {
+          const parsedRef = stepRefSchema.safeParse(item);
+          const exported = parsedRef.success ? knownLiterals.get(parsedRef.data.step) : undefined;
+          const target = exported ? (parsedRef.data!.field ? exported.fields[parsedRef.data!.field] : exported.primary) : undefined;
+          if (target && target.kind === kind) id = target.id;
+        }
+        if (!id) continue;
+        if (kind === 'player') playerIds.add(id);
+        if (kind === 'session') sessionIds.add(id);
+      }
+    }
     if (step.op === 'sessions.restore' && resolved.id) restoreSessions.push(resolved.id);
     if (step.op === 'players.rename' && resolved.id) renamePlayers.push(resolved.id);
     if (step.name) {
@@ -251,23 +270,37 @@ function toStepFailure(index: number, step: ProposalStep, error: unknown): Propo
   throw error;
 }
 
+function resolveOneRef(index: number, key: string, value: Record<string, unknown>, expectedKind: EntityKind, namedOutputs: Map<string, ExportedRefs>): string {
+  const parsedRef = stepRefSchema.safeParse(value);
+  if (!parsedRef.success) throw new ApiError(400, 'invalid_step_ref', `Step ${index + 1}: invalid step reference in "${key}"`);
+  const exported = namedOutputs.get(parsedRef.data.step);
+  if (!exported) throw new ApiError(400, 'invalid_step_ref', `Step ${index + 1}: references unknown or later step "${parsedRef.data.step}"`);
+  const target = parsedRef.data.field
+    ? (Object.hasOwn(exported.fields, parsedRef.data.field) ? exported.fields[parsedRef.data.field] : undefined)
+    : exported.primary;
+  if (!target) throw new ApiError(400, 'invalid_step_ref', `Step ${index + 1}: step "${parsedRef.data.step}" does not produce "${parsedRef.data.field}"`);
+  if (target.kind !== expectedKind) throw new ApiError(400, 'invalid_step_ref', `Step ${index + 1}: step "${parsedRef.data.step}" produces a ${target.kind} ID, expected ${expectedKind} for "${key}"`);
+  return target.id;
+}
+
 function resolveStepInput(index: number, step: ProposalStep, namedOutputs: Map<string, ExportedRefs>) {
   const refFields = STEP_REF_FIELDS[step.op];
+  const arrayRefFields = STEP_REF_ARRAY_FIELDS[step.op] ?? {};
   const resolved: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(step.input)) {
+    if (Array.isArray(value)) {
+      const expectedKind = Object.hasOwn(arrayRefFields, key) ? arrayRefFields[key] : undefined;
+      resolved[key] = value.map(item => {
+        if (!isStepRefCandidate(item)) return item;
+        if (!expectedKind) throw new ApiError(400, 'invalid_step_ref', `Step ${index + 1}: field "${key}" does not accept a step reference`);
+        return resolveOneRef(index, key, item, expectedKind, namedOutputs);
+      });
+      continue;
+    }
     if (!isStepRefCandidate(value)) { resolved[key] = value; continue; }
     const expectedKind = Object.hasOwn(refFields, key) ? refFields[key] : undefined;
     if (!expectedKind) throw new ApiError(400, 'invalid_step_ref', `Step ${index + 1}: field "${key}" does not accept a step reference`);
-    const parsedRef = stepRefSchema.safeParse(value);
-    if (!parsedRef.success) throw new ApiError(400, 'invalid_step_ref', `Step ${index + 1}: invalid step reference in "${key}"`);
-    const exported = namedOutputs.get(parsedRef.data.step);
-    if (!exported) throw new ApiError(400, 'invalid_step_ref', `Step ${index + 1}: references unknown or later step "${parsedRef.data.step}"`);
-    const target = parsedRef.data.field
-      ? (Object.hasOwn(exported.fields, parsedRef.data.field) ? exported.fields[parsedRef.data.field] : undefined)
-      : exported.primary;
-    if (!target) throw new ApiError(400, 'invalid_step_ref', `Step ${index + 1}: step "${parsedRef.data.step}" does not produce "${parsedRef.data.field}"`);
-    if (target.kind !== expectedKind) throw new ApiError(400, 'invalid_step_ref', `Step ${index + 1}: step "${parsedRef.data.step}" produces a ${target.kind} ID, expected ${expectedKind} for "${key}"`);
-    resolved[key] = target.id;
+    resolved[key] = resolveOneRef(index, key, value, expectedKind, namedOutputs);
   }
   return resolved;
 }
@@ -338,7 +371,11 @@ export async function runProposalSteps(
       let autoRestoredPlayers: { id: string; before_deleted_at: string }[] = [];
       let seatBeforeRemovalId: string | null = null, seatBeforeRemovedAt: string | null = null, seatBeforePlayerDeletedAt: string | null = null;
 
-      if (step.op === 'sessions.delete' || step.op === 'sessions.restore') {
+      if (step.op === 'sessions.create') {
+        for (const pid of new Set((parsedInput.player_ids as string[] | undefined) ?? [])) {
+          capturePrePlayer(await playerRecord(db, bankerId, pid, false));
+        }
+      } else if (step.op === 'sessions.delete' || step.op === 'sessions.restore') {
         beforeSession = await loadSession(db, bankerId, parsedInput.id as string, true);
         capturePreSession(beforeSession);
         if (step.op === 'sessions.delete') {
@@ -351,7 +388,7 @@ export async function runProposalSteps(
             if (pRec.deleted_at !== null) autoRestoredPlayers.push({ id: pid, before_deleted_at: pRec.deleted_at });
           }
         }
-      } else if (step.op.startsWith('sessions.') && step.op !== 'sessions.create') {
+      } else if (step.op.startsWith('sessions.')) {
         beforeSession = await loadSession(db, bankerId, parsedInput.id as string, false);
         capturePreSession(beforeSession);
       } else if (step.op.startsWith('seats.') || step.op.startsWith('entries.')) {
@@ -442,9 +479,35 @@ export async function runProposalSteps(
         for (const e of addedEntries) createdEntries.add(e.id);
 
         if (step.op === 'sessions.create') {
-          summary = `Create game "${after.session.name}" (${after.session.played_on}, ${currency})`;
-          amounts = { name: after.session.name, played_on: after.session.played_on, currency, location: after.session.location, game: after.session.game, big_blind_minor: after.session.big_blind_minor };
-          undoSteps.push({ op: 'sessions.create', step_index: i, session_id: sid });
+          const existingIds = new Set((parsedInput.player_ids as string[] | undefined) ?? []);
+          const createdSeatPlayers = after.players.filter(p => !existingIds.has(p.id));
+          // Register all newly created player refs before duplicate checks so same-name pairs normalize deterministically.
+          for (let k = 0; k < createdSeatPlayers.length; k++) {
+            createdPlayers.set(createdSeatPlayers[k]!.id, `new:player:${i}:${k}`);
+          }
+          for (const p of createdSeatPlayers) {
+            const newP = await playerRecord(db, bankerId, p.id, false);
+            finalPlayers.set(p.id, newP);
+            captureUndoPlayer(newP);
+          }
+          for (const p of createdSeatPlayers) {
+            await checkDuplicateRosterName(p.display_name, p.id, i, stepName);
+          }
+          summary = after.players.length
+            ? `Create game "${after.session.name}" (${after.session.played_on}, ${currency}) with ${after.players.length} ${after.players.length === 1 ? 'player' : 'players'}`
+            : `Create game "${after.session.name}" (${after.session.played_on}, ${currency})`;
+          amounts = {
+            name: after.session.name, played_on: after.session.played_on, currency,
+            location: after.session.location, game: after.session.game, big_blind_minor: after.session.big_blind_minor,
+            ...(after.players.length ? {
+              seated_player_count: after.players.length,
+              seated_players: after.players.map(p => ({ player_ref: normPlayer(p.id), display_name: p.display_name, created_new_player: !existingIds.has(p.id) })),
+            } : {}),
+          };
+          undoSteps.push({
+            op: 'sessions.create', step_index: i, session_id: sid,
+            ...(createdSeatPlayers.length ? { created_player_ids: createdSeatPlayers.map(p => p.id) } : {}),
+          });
         } else if (step.op === 'sessions.update') {
           summary = `Update game "${after.session.name}"`;
           const pick = (s: SessionState) => ({ name: s.session.name, played_on: s.session.played_on, location: s.session.location, game: s.session.game, big_blind_minor: s.session.big_blind_minor });

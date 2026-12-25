@@ -37,7 +37,7 @@ All six operations sit behind standard cookie authentication, `X-PB-Expected-Ban
 Each step has `{ name?, op, input }`, where `op` must be one of the 20 proposable domain mutations (reads, `entries.undo`, and `proposals.*` are rejected). Optional unique `name` identifiers allow later steps to reference IDs created by earlier steps:
 
 - `{"step": "game"}` resolves to the primary entity ID created by step `"game"`:
-  - `sessions.create` -> created `session_id`
+  - `sessions.create` -> created `session_id` (also accepts `{"step": "..."}` player references inside `player_ids`)
   - `players.create` -> created `player_id`
   - `seats.add` -> seated `player_id` (newly created when using `new_player_name`, or existing `player_id`)
   - `entries.add` -> created primary `entry_id`
@@ -56,7 +56,7 @@ Rehearsal freezes `proposal_now` to the server timestamp, runs all steps inside 
 - **Poker warnings:**
   - `chip_discrepancy` (`danger`): closing a session with non-zero chip shortfall or surplus.
   - `unsettled_debt_close` (`warn`), `unsettled_debt_delete` (`danger`), `unsettled_debt_remove` (`danger`): closing or deleting a session or removing a player while non-zero balances remain.
-  - `duplicate_roster_name` (`warn`): creating, seating-new, or renaming a player to a normalized name already used by another active player.
+  - `duplicate_roster_name` (`warn`): creating, seating-new (including `new_player_names` on `sessions.create`), or renaming a player to a normalized name already used by another active player.
   - `timer_auto_start` (`warn`): a first buy-in with a timestamp that automatically starts the session timer.
   - `share_link_change` (`warn`): enabling, rotating, or disabling a read-only viewer link (including disabling via session deletion).
 - **Fingerprint:** `SHA-256` over canonical JSON of `{ version: 1, banker_id, proposal_now, title, steps, preview, warnings }`. Freshly created UUIDs are normalized by step index (`new:session:<index>`, `new:player:<index>`) and wall-clock metadata timestamps (`created_at`, `updated_at`, `closed_at`, `deleted_at`, `removed_at`, `server_now`) are excluded so identical state produces an identical preview at approval time.
@@ -85,6 +85,6 @@ Rehearsal freezes `proposal_now` to the server timestamp, runs all steps inside 
 4. **Reverse-order append-only compensation:** runs compensating writes in reverse step order while leaving `ledger_entries` 100% append-only (`enforce_ledger_append_only` untouched):
    - Voids entries created by the proposal; appends `restores_entry_id` copies for voided or edited pre-existing originals (walking the restore chain when needed to preserve original chip-order ancestry in `timing.ts` and `playerRosterSummaries`).
    - Restores removed players and their voided entries; re-removes restored seats with a new `session_player_removals` record and restores any auto-restored player deletion timestamp.
-   - Physically un-seats newly seated players when no ledger or removal rows reference `(session_id, player_id)`, or marks `session_players.removed_at` with an active `session_player_removals` row when append-only ledger rows reference the seat; soft-deletes newly created games and players.
+   - Physically un-seats newly seated players when no ledger or removal rows reference `(session_id, player_id)`, or marks `session_players.removed_at` with an active `session_player_removals` row when append-only ledger rows reference the seat; soft-deletes newly created games (including any new players created via `new_player_names` in `sessions.create`) and players.
    - Restores edited session details, timing (including auto-started timers), share link state (while `sessions.delete` undo keeps sharing disabled), close/reopen state, and renamed players with `session_events`, bumping every touched session's revision so live viewers update within 2 seconds.
 5. **Dry-run (`dry_run: true`):** performs all auth, expiry, and conflict checks and rehearses the compensating steps inside a rolled-back savepoint, returning the exact planned actions with zero database writes.

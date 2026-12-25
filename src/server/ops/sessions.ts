@@ -1,9 +1,9 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Transaction } from '../db.js';
-import { conflict } from '../errors.js';
+import { conflict, notFound } from '../errors.js';
 import * as v from '../validation.js';
-import { assertOpen, bump, event, isoTimeMicro, loadSession, lockPlayers, serverTime, sessionRow, type Queryable } from '../store.js';
+import { assertOpen, bump, event, isoTimeMicro, loadSession, lockPlayers, recordName, serverTime, sessionRow, type Queryable } from '../store.js';
 import { DEFAULT_PAGE_LIMIT, decodePageToken, optionalPageLimit, optionalPageToken, slicePage } from './paging.js';
 import { defineMutationOp, defineReadOp } from './types.js';
 
@@ -108,20 +108,64 @@ export const sessionOps = {
   }),
   'sessions.create': defineMutationOp({
     name: 'sessions.create', assistant: 'propose',
-    summary: 'Create a new open poker game',
-    cli: { path: ['sessions', 'create'], positional: [], examples: ['poker sessions create --name "Friday Night" --played-on 2026-11-10 --currency USD --big-blind-minor 200'] },
+    summary: 'Create a new open poker game and optionally seat existing or new players',
+    cli: {
+      path: ['sessions', 'create'], positional: [],
+      examples: [
+        'poker sessions create --name "Friday Night" --played-on 2026-11-10 --currency USD --big-blind-minor 200',
+        'poker sessions create --name "Friday Night" --played-on 2026-11-10 --currency USD --player-ids <player-id> --new-player-names "Maya"',
+      ],
+    },
     input: z.strictObject({
       name: v.name.describe('Game name (1-100 chars)'),
       played_on: v.date.describe('Game date in YYYY-MM-DD format'),
       currency: v.currency.describe('ISO 4217 3-letter currency code such as USD, EUR, or JPY'),
       ...sessionDetails,
+      player_ids: v.sessionPlayerIds.optional().describe('Optional existing active roster player UUIDs to seat in the new game'),
+      new_player_names: v.sessionNewPlayerNames.optional().describe('Optional display names for new players to create and seat in the new game'),
     }).describe('Parameters for creating a game'),
     run: async ({ db, bankerId }, input) => {
+      const playerIds = input.player_ids ?? [];
+      const newPlayerNames = input.new_player_names ?? [];
+      if (new Set(playerIds).size !== playerIds.length) {
+        conflict('already_seated', 'Each player can only be seated once');
+      }
+      if (playerIds.length) {
+        await lockPlayers(db, bankerId, playerIds);
+        const existing = await db.query<{ id: string }>(
+          'SELECT id FROM players WHERE banker_id = $1 AND deleted_at IS NULL AND id = ANY($2::uuid[])',
+          [bankerId, playerIds],
+        );
+        if (existing.rows.length !== playerIds.length) notFound();
+      }
       const id = randomUUID();
-      await db.query('INSERT INTO game_sessions(id,banker_id,name,played_on,currency,location,game,big_blind_minor) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [id, bankerId, input.name, input.played_on, input.currency, input.location ?? null, input.game ?? null, input.big_blind_minor ?? null]);
-      await sessionRow(db, bankerId, id, true);
+      await db.query(
+        'INSERT INTO game_sessions(id,banker_id,name,played_on,currency,location,game,big_blind_minor) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
+        [id, bankerId, input.name, input.played_on, input.currency, input.location ?? null, input.game ?? null, input.big_blind_minor ?? null],
+      );
+      const createdRow = await sessionRow(db, bankerId, id, true);
+      const newPlayerIds: string[] = [];
+      if (newPlayerNames.length) {
+        for (let i = 0; i < newPlayerNames.length; i++) newPlayerIds.push(randomUUID());
+        await db.query(
+          `INSERT INTO players(id,banker_id,display_name,name_key)
+           SELECT id, $1, display_name, name_key
+           FROM unnest($2::uuid[], $3::text[], $4::text[]) AS t(id, display_name, name_key)`,
+          [bankerId, newPlayerIds, newPlayerNames, newPlayerNames.map(recordName)],
+        );
+      }
+      const seatIds = [...playerIds, ...newPlayerIds];
+      if (seatIds.length) {
+        // Offset added_at by 1 microsecond per seat so loadSession preserves the submitted seat order inside one transaction.
+        await db.query(
+          `INSERT INTO session_players(session_id,player_id,banker_id,added_at)
+           SELECT $1, t.player_id, $2, now() + ((t.ord - 1) * interval '1 microsecond')
+           FROM unnest($3::uuid[]) WITH ORDINALITY AS t(player_id, ord)`,
+          [id, bankerId, seatIds],
+        );
+      }
       await event(db, bankerId, id, '1', 'created');
-      return loadSession(db, bankerId, id);
+      return loadSession(db, bankerId, id, false, createdRow);
     },
   }),
   'sessions.update': defineMutationOp({

@@ -141,6 +141,34 @@ describe('every mutating op applies and undoes to identical derived state', () =
     await opFail(await callOp(banker, 'sessions.get', { id: sCreate.step_results[0]!.session_id! }), 404, 'not_found');
     expect(await opOk(banker, 'suggestions.list', {})).toEqual({ locations: [], games: [] });
 
+    // Intent (POB-37): undoing sessions.create with initial players soft-deletes the session and newly created players while keeping existing players intact and blocking conflicts.
+    const existingForBatch = (await opOk<{ player: { id: string } }>(banker, 'players.create', { display_name: 'KeepMe' })).player;
+    const rosterBeforeBatch = (await opOk<{ players: unknown[] }>(banker, 'players.list', {})).players;
+    const batchCreate = await stageAndApprove(banker, 'Create 3-player game', [{
+      op: 'sessions.create',
+      input: { name: 'Batch Undo Game', played_on: '2026-11-10', currency: 'USD', player_ids: [existingForBatch.id], new_player_names: ['UndoNewA', 'UndoNewB'] },
+    }]);
+    const batchSession = await opOk<SessionState>(banker, 'sessions.get', { id: batchCreate.step_results[0]!.session_id! });
+    const createdBatchPlayerIds = batchSession.players.filter(p => p.id !== existingForBatch.id).map(p => p.id);
+    expect(createdBatchPlayerIds).toHaveLength(2);
+    const batchDry = await opOk<ProposalUndoResult>(banker, 'proposals.undo', { id: batchCreate.proposal.id, dry_run: true });
+    expect(batchDry.actions[0]!.details).toEqual({ soft_deleted_new_player_ids: createdBatchPlayerIds });
+    await opOk(banker, 'proposals.undo', { id: batchCreate.proposal.id });
+    await opFail(await callOp(banker, 'sessions.get', { id: batchSession.session.id }), 404, 'not_found');
+    for (const pid of createdBatchPlayerIds) await opFail(await callOp(banker, 'players.get', { id: pid }), 404, 'not_found');
+    expect((await opOk<{ players: unknown[] }>(banker, 'players.list', {})).players).toEqual(rosterBeforeBatch);
+
+    const conflictBatch = await stageAndApprove(banker, 'Create game with later-used player', [{
+      op: 'sessions.create', input: { name: 'Conflict Batch Game', played_on: '2026-11-10', currency: 'USD', new_player_names: ['BusyNew'] },
+    }]);
+    const busyNewId = (await opOk<SessionState>(banker, 'sessions.get', { id: conflictBatch.step_results[0]!.session_id! })).players[0]!.id;
+    const otherGame = await opOk<SessionState>(banker, 'sessions.create', { name: 'Later Active Game', played_on: '2026-11-11', currency: 'USD', player_ids: [busyNewId] });
+    const conflictRes = await opFail(await callOp(banker, 'proposals.undo', { id: conflictBatch.proposal.id }), 409, 'proposal_undo_conflict');
+    expect(JSON.stringify(conflictRes.error.details?.changed_since)).toContain(otherGame.session.id);
+    await opOk(banker, 'sessions.delete', { id: otherGame.session.id });
+    await opOk(banker, 'proposals.undo', { id: conflictBatch.proposal.id });
+    await opOk(banker, 'players.delete', { id: existingForBatch.id });
+
     const maya = (await opOk<{ player: { id: string } }>(banker, 'players.create', { display_name: 'Maya' })).player;
     const leo = (await opOk<{ player: { id: string } }>(banker, 'players.create', { display_name: 'Leo' })).player;
     let game = await opOk<SessionState>(banker, 'sessions.create', { name: 'Main Game', played_on: '2026-11-10', currency: 'USD', location: 'Mikes', game: 'NLH', big_blind_minor: '200' });

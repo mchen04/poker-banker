@@ -151,7 +151,7 @@ POST /api/auth/password          {current_password, new_password}
 
 GET  /api/sessions               ?before=<played_on,id cursor>&q=&status=<open|closed optional> -> {sessions[], next}
 GET  /api/sessions/deleted       ?before=<deleted_at,id cursor> -> {sessions[] with deleted_at, next}
-POST /api/sessions               {op_id, name, played_on, currency, location?, game?, big_blind_minor?} -> SessionState
+POST /api/sessions               {op_id, name, played_on, currency, location?, game?, big_blind_minor?, player_ids?, new_player_names?} -> SessionState
 GET  /api/sessions/:id           ?since=<revision> -> SessionState | 304
 PATCH /api/sessions/:id          {op_id, name?, played_on?, location?, game?, big_blind_minor?} -> SessionState
 POST /api/sessions/:id/delete    {op_id} -> SessionState with deleted_at

@@ -1,5 +1,5 @@
 const OUTSIDE_KEYS = new Set(['display_name', 'player_display_name', 'new_player_name', 'before_display_name', 'after_display_name', 'session_name', 'location', 'game', 'note', 'reason', 'title', 'summary', 'answer']);
-const OUTSIDE_ARRAY_KEYS = new Set(['locations', 'games']);
+const OUTSIDE_ARRAY_KEYS = new Set(['locations', 'games', 'new_player_names']);
 const BOOKKEEPING = new Set(['updated_at', 'has_more', 'next_page_token', 'server_now']);
 // Private-use sentinels survive JSON.stringify verbatim and are stripped from every string first.
 const OPEN = '\ue000', CLOSE = '\ue001';
