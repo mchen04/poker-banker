@@ -360,7 +360,7 @@ export function PlayerSheet({ playerId }: { playerId: string }) {
   const player = state!.players.find(player => player.id === playerId)!;
   const currency = state!.session.currency;
   const balance = BigInt(player.balance_minor);
-  const lead = player.state === 'playing' ? 'cash' : player.state === 'cashed_out' ? balance !== 0n ? 'pay' : '' : 'buy';
+  const computedLead = player.state === 'playing' ? 'cash' : player.state === 'cashed_out' ? balance !== 0n ? 'pay' : '' : 'buy';
   const cashedOut = player.state === 'cashed_out';
   const result = cashedOut ? BigInt(player.result_minor) : 0n;
   const writable = state!.session.status === 'open';
@@ -370,6 +370,11 @@ export function PlayerSheet({ playerId }: { playerId: string }) {
     { key: 'pay', label: balance > 0n ? `Collect ${money(String(balance), currency)} from ${player.display_name}` : balance < 0n ? `Pay ${money(String(-balance), currency)} to ${player.display_name}` : 'Record payment', go: () => open({ kind: balance < 0n ? 'payment_out' : 'payment_in', player: playerId, amount: balance === 0n ? undefined : String(balance < 0n ? -balance : balance) }) },
     { key: 'expense', label: 'Tips and meals', go: () => open({ kind: 'expense', player: playerId }) },
   ];
+  // Keep the opened primary action fixed while the sheet stays open so a background poll cannot swap Buy-in and Cash out under a tap.
+  const openedLead = useRef({ playerId, lead: computedLead });
+  if (openedLead.current.playerId !== playerId) openedLead.current = { playerId, lead: computedLead };
+  const pinnedLead = openedLead.current.lead;
+  const lead = pinnedLead === '' || choices.some(choice => choice.key === pinnedLead) ? pinnedLead : computedLead;
   const summaryWide = [money(player.bought_in_minor, currency), cashedOut ? money(player.cashed_out_minor, currency) : '', cashedOut ? resultMoney(player.result_minor, currency) : ''].some(text => text.length > 10);
   const primary = choices.find(choice => choice.key === lead);
   const secondary = choices.filter(choice => choice !== primary);
@@ -380,7 +385,7 @@ export function PlayerSheet({ playerId }: { playerId: string }) {
     {writable && secondary.length > 0 && <div className="action-grid">{secondary.map(choice => <button key={choice.key} type="button" className={choice.key === 'pay' && balance !== 0n ? `payment-action ${balance > 0n ? 'collect' : 'pay'}` : undefined} data-testid={choice.key === 'pay' ? 'player-payment-action' : undefined} onClick={choice.go}>{choice.label}</button>)}</div>}
     <Activity state={state!} onlyPlayer={playerId} />
     {writable && <RemovePlayer playerId={playerId} />}
-    {writable && primary && <div className="sticky-action"><button type="button" className="primary wide" data-testid={primary.key === 'pay' ? 'player-payment-action' : undefined} onClick={primary.go}>{primary.label}</button></div>}
+    {writable && primary && <div className="sticky-action"><button key={primary.key} type="button" className="primary wide" data-testid={primary.key === 'pay' ? 'player-payment-action' : undefined} onClick={primary.go}>{primary.label}</button></div>}
   </div>;
 }
 function RemovePlayer({ playerId }: { playerId: string }) {
@@ -588,8 +593,10 @@ export function MoneySheet({ title, playerId, kind: initialKind, initialAmount }
   function cancel() {
     if (saving) return;
     if (hasEdit) { setDiscardError(''); setCanceling(true); }
-    else if (editedInSession.current) void discard();
-    else open(null);
+    else {
+      if (editedInSession.current) draft.discardOnClose();
+      open(null);
+    }
   }
   async function keep() {
     if (saving || submitting.current || !draft.ready) return;

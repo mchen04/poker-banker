@@ -231,6 +231,16 @@ export function useDraft<T extends object>(key: string, initial: T, options: { r
     if (latestValue.current !== previous) { setError(message); throw new Error(message); }
     freshValue(isCurrent);
   }
+  function discardOnClose() {
+    if (retainedEdit.current || !ready || cursor.current.version === undefined || !current() || inFlight.current) return;
+    // Account-scoped guard lets cleanup finish after unmount without blocking Cancel on contended IndexedDB writes.
+    const ownerId = key.split('/')[0];
+    const stillOwned = () => !client || (client.banker?.id === ownerId && client.isCurrent?.() !== false);
+    void deleteDraft(key, stillOwned, cursor.current).catch(problem => {
+      if (!stillOwned() || problem instanceof DraftConflictError) return;
+      storageFailure(problem);
+    });
+  }
   async function queue(input: Parameters<typeof enqueue>[0]) {
     if (retainedEdit.current) throw new Error(retainedEditMessage);
     if (!ready || cursor.current.version === undefined) throw new Error('Restoring draft. Wait before changing this form.');
@@ -340,7 +350,7 @@ export function useDraft<T extends object>(key: string, initial: T, options: { r
       if (problem instanceof DraftConflictError || !canRetain() || !hasRetainedDraft(key, previous)) throw problem;
     }
   }
-  return { value, update, ready, clear, keep, error, submit, reconcile, queue, withSnapshot, reviewRequired, acknowledgeReview, submitted: !!value.__submitted };
+  return { value, update, ready, clear, discardOnClose, keep, error, submit, reconcile, queue, withSnapshot, reviewRequired, acknowledgeReview, submitted: !!value.__submitted };
 }
 export function DraftRecovery<T>({ recover, recovered, pending = false, notice = '' }: { recover: () => Promise<T>; recovered: (value: T) => void; pending?: boolean; notice?: string }) {
   const [busy, setBusy] = useState(false);

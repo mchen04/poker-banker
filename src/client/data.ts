@@ -100,9 +100,22 @@ export function blockBankerWork(banker: string): void {
 }
 function accountChanged(banker: string): never { blockBankerWork(banker); throw new AccountChangedError(banker); }
 
+function ensureChannel(): BroadcastChannel | undefined {
+  if (!channel && typeof window !== 'undefined' && 'BroadcastChannel' in window) {
+    channel = new BroadcastChannel('poker-banker');
+    channel.onmessage = event => {
+      if (event.data === 'snapshot') window.dispatchEvent(new Event('pb-snapshot'));
+      else window.dispatchEvent(new CustomEvent('pb-data', { detail: { remote: true } }));
+    };
+  }
+  return channel;
+}
 function changed() {
   window.dispatchEvent(new Event('pb-data'));
   channel?.postMessage('changed');
+}
+function snapshotChanged() {
+  ensureChannel()?.postMessage('snapshot');
 }
 function req<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -761,6 +774,7 @@ async function finishDraftSubmission(key: string, request: DraftRequest, replayI
   await done;
   if (matched) advanceDraftCursor(cursor, expected, recoveredSource ? null : draftVersion(nextRecord));
   if (matched && mismatch && nextRecord) operationNotice(nextRecord.key, nextRecord.value, draftVersion(nextRecord), recoveredSource ? cursorFor(recoveredSource) : cursor);
+  if (matched && mismatch && isCurrent()) window.dispatchEvent(new Event('pb-session-stale'));
   const intent = draftIntents.get(key);
   const retained = intent?.value as DraftValue | undefined;
   if (matched && isCurrent() && intent && retained && !retained.__submitted && retained.op_id === request.body.op_id && (replacement || acknowledge)) {
@@ -955,6 +969,11 @@ export function newerSnapshot(existing: SessionState | undefined, incoming: Sess
   const oldRevision = BigInt(existing.revision), newRevision = BigInt(incoming.revision);
   return oldRevision > newRevision || (oldRevision === newRevision && Date.parse(existing.server_now) > Date.parse(incoming.server_now)) ? existing : incoming;
 }
+function snapshotAdvanced(existing: SessionState | undefined, incoming: SessionState): boolean {
+  if (!existing) return true;
+  const oldRevision = BigInt(existing.revision), newRevision = BigInt(incoming.revision);
+  return newRevision > oldRevision || (newRevision === oldRevision && Date.parse(incoming.server_now) > Date.parse(existing.server_now));
+}
 export async function storeSnapshot(banker: string, state: SessionState): Promise<void> {
   const epoch = generation(banker);
   const db = await storage();
@@ -965,8 +984,12 @@ export async function storeSnapshot(banker: string, state: SessionState): Promis
   const key = snapshotKey(banker, state.session.id);
   const existing = await req(store.get(key)) as SnapshotRecord | undefined;
   if (blockedOwners.has(banker) || generation(banker) !== epoch) { await done; return; }
-  store.put({ key, banker_id: banker, state: newerSnapshot(snapshotState(existing), state) } satisfies SnapshotRecord);
+  const prior = snapshotState(existing);
+  const next = newerSnapshot(prior, state);
+  const advanced = snapshotAdvanced(prior, next);
+  store.put({ key, banker_id: banker, state: next } satisfies SnapshotRecord);
   await done;
+  if (advanced && !blockedOwners.has(banker) && generation(banker) === epoch) snapshotChanged();
 }
 function snapshotState(record: unknown): SessionState | undefined {
   if (!record || typeof record !== 'object') return;
@@ -1222,7 +1245,10 @@ async function settleClaim(item: OutboxItem, isCurrent: () => boolean, error?: u
     if (earlier && !sameRequest(earlier, request) && operation?.kind !== 'acknowledged_operation' && !retained) drafts.put({ key: earlierKey, banker_id: item.banker_id, value: { op_id: earlier.body.op_id, __submitted: earlier }, updated_at: Date.now() } satisfies DraftRecord);
     store.delete(item.op_id);
     await done;
-    if (isCurrent()) operationNotice(key, next.value, draftVersion(next), cursorFor(key));
+    if (isCurrent()) {
+      operationNotice(key, next.value, draftVersion(next), cursorFor(key));
+      window.dispatchEvent(new Event('pb-session-stale'));
+    }
     changed();
     return;
   }
@@ -1252,12 +1278,15 @@ async function acknowledge(banker: string, item: OutboxItem, response: unknown, 
   if (!isCurrent() || !sameClaim(queued, item)) { await done; return undefined; }
   const state = sessionResponse(response);
   let latest: SessionState | undefined;
+  let updated = false;
   if (state) {
     const store = transaction.objectStore('snapshots');
     const key = snapshotKey(banker, state.session.id);
     const existing = await req(store.get(key)) as SnapshotRecord | undefined;
     if (!isCurrent()) { await done; return undefined; }
-    latest = newerSnapshot(snapshotState(existing), state);
+    const prior = snapshotState(existing);
+    latest = newerSnapshot(prior, state);
+    updated = snapshotAdvanced(prior, latest);
     store.put({ key, banker_id: banker, state: latest } satisfies SnapshotRecord);
   }
   const request = { path: item.path, method: item.method, body: item.body };
@@ -1266,6 +1295,7 @@ async function acknowledge(banker: string, item: OutboxItem, response: unknown, 
   rememberOperation(transaction.objectStore('drafts'), banker, request, operation, true, item.draft_key ? { key: item.draft_key, value: item.draft_value } : undefined);
   transaction.objectStore('outbox').delete(item.op_id);
   await done;
+  if (updated && isCurrent()) snapshotChanged();
   changed();
   return latest;
 }
@@ -1278,11 +1308,9 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
   let pumping = false;
   let rescan = false;
   let timer: number | undefined;
+  let timerAt = Infinity;
   const isCurrent = () => !stopped && generation(banker) === epoch && syncRuns.get(banker) === run;
-  if (!channel && 'BroadcastChannel' in window) {
-    channel = new BroadcastChannel('poker-banker');
-    channel.onmessage = () => { window.dispatchEvent(new Event('pb-data')); };
-  }
+  ensureChannel();
   const drain = async () => {
     if (running || !isCurrent() || !navigator.onLine) return;
     running = true;
@@ -1302,7 +1330,13 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
           continue;
         }
         if (!isCurrent()) { await settleClaim(item, isCurrent); break; }
-        const latest = await acknowledge(banker, item, response, isCurrent);
+        let latest: SessionState | undefined;
+        try {
+          latest = await acknowledge(banker, item, response, isCurrent);
+        } catch (error) {
+          await settleClaim(item, isCurrent, error).catch(() => {});
+          throw error;
+        }
         if (!isCurrent()) { await settleClaim(item, isCurrent); break; }
         if (latest) onSaved(latest, item, response as SessionState);
       }
@@ -1310,8 +1344,12 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
   };
   const schedule = (delay: number) => {
     if (!isCurrent()) return;
+    const wait = Math.max(0, delay);
+    const due = Date.now() + wait;
+    if (timer !== undefined && timerAt <= due) return;
     if (timer !== undefined) window.clearTimeout(timer);
-    timer = window.setTimeout(() => { timer = undefined; void pump().catch(onStorageError); }, Math.max(0, delay));
+    timerAt = due;
+    timer = window.setTimeout(() => { timer = undefined; timerAt = Infinity; void pump().catch(onStorageError); }, wait);
   };
   const pump = async () => {
     if (pumping) { rescan = true; return; }
@@ -1337,11 +1375,18 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
       if (rescan && isCurrent()) { rescan = false; schedule(0); }
     }
   };
-  const signal = () => { if (isCurrent()) { void pump().catch(onStorageError); if (isCurrent()) onChange(); } };
+  const signal = (event?: Event) => {
+    if (!isCurrent()) return;
+    const remote = (event as CustomEvent<{ remote?: boolean }> | undefined)?.detail?.remote === true;
+    // Defer peer-tab outbox claims briefly so the tab that enqueued an entry claims it first and displays its own Saved/Undo feedback.
+    if (remote) schedule(250);
+    else void pump().catch(onStorageError);
+    if (isCurrent()) onChange();
+  };
   const visibility = () => { if (!isCurrent()) return; if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return; signal(); };
   const online = () => {
     if (!isCurrent()) return;
-    void listOutbox(banker).then(items => isCurrent() ? Promise.all(items.filter(item => item.status === 'pending' || item.status === 'uncertain').map(item => updateItem(item.op_id, current => isCurrent() && current.status !== 'sending' ? { ...current, next_attempt_at: 0 } : current))) : undefined).then(signal).catch(onStorageError);
+    void listOutbox(banker).then(items => isCurrent() ? Promise.all(items.filter(item => item.status === 'pending' || item.status === 'uncertain').map(item => updateItem(item.op_id, current => isCurrent() && current.status !== 'sending' ? { ...current, next_attempt_at: 0 } : current))) : undefined).then(() => signal()).catch(onStorageError);
   };
   window.addEventListener('online', online);
   window.addEventListener('pb-data', signal);

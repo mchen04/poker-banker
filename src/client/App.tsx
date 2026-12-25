@@ -284,11 +284,11 @@ export function App() {
     }).finally(() => { if (active) setChecking(false); });
     return () => { active = false; };
   }, [restoreAccount, resetAuth]);
-  const update = useCallback((next: SessionState) => {
+  const update = useCallback((next: SessionState, persist = true) => {
     if (epoch.current !== renderEpoch || (!viewerToken && (!banker || activeBanker.current?.id !== banker.id || !client?.isCurrent()))) return;
     if (current.current?.session.id === next.session.id && (BigInt(current.current.revision) > BigInt(next.revision) || (current.current.revision === next.revision && Date.parse(current.current.server_now) > Date.parse(next.server_now)))) return;
     setUndoSave(saved => saved?.sessionId === next.session.id && saved.revision !== next.revision ? null : saved);
-    if (banker && !viewerToken) void storeSnapshot(banker.id, next).catch(storageFailure);
+    if (persist && banker && !viewerToken) void storeSnapshot(banker.id, next).catch(storageFailure);
     if (chosen.current === next.session.id || viewerToken) { setState(next); current.current = next; setLastUpdated(new Date().toISOString()); setError(''); setViewerRevoked(false); }
   }, [banker, client, renderEpoch]);
   const refreshSessions = useCallback(async (account: Banker) => {
@@ -379,11 +379,16 @@ export function App() {
         else if (!current.current) setError('Unable to load this session. Reconnect to try again.');
       } finally { requestRunning = false; if (isCurrent() && pendingForce && visible()) void refresh(); }
     }
+    const syncSnapshot = () => {
+      if (viewerToken || !isCurrent()) return;
+      void readSnapshot(banker!.id, sessionId!).then(saved => { if (isCurrent() && saved) update(saved, false); }).catch(() => {});
+    };
     if (!hydratedHere) void refresh();
     const timer = window.setInterval(() => { void refresh(); }, 2000);
-    for (const event of ['visibilitychange', 'pageshow', 'focus', 'online']) window.addEventListener(event, refresh);
+    for (const event of ['visibilitychange', 'pageshow', 'focus', 'online', 'pb-session-stale']) window.addEventListener(event, refresh);
+    window.addEventListener('pb-snapshot', syncSnapshot);
     document.addEventListener('visibilitychange', refresh);
-    return () => { active = false; clearInterval(timer); for (const event of ['visibilitychange', 'pageshow', 'focus', 'online']) window.removeEventListener(event, refresh); document.removeEventListener('visibilitychange', refresh); };
+    return () => { active = false; clearInterval(timer); for (const event of ['visibilitychange', 'pageshow', 'focus', 'online', 'pb-session-stale']) window.removeEventListener(event, refresh); window.removeEventListener('pb-snapshot', syncSnapshot); document.removeEventListener('visibilitychange', refresh); };
   }, [banker, client, sessionId, loggingOut, accountChanged, update, resetAuth]);
   function choose(id: string | null, carried?: string) {
     if (carried && id !== chosen.current) carryNotice.current = true;
