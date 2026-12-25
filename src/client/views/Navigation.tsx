@@ -40,7 +40,7 @@ export function TableNavigation({ current, action, ...open }: NavigationProps) {
 }
 
 // Only the shell owns document padding. A sheet fits its own viewport and locks the page beneath it.
-export function useShellClearance(background: RefObject<HTMLElement | null>, active: boolean, notice: boolean, editing: boolean, location: string) {
+export function useShellClearance(background: RefObject<HTMLElement | null>, active: boolean, notice: boolean, editing: boolean, location: string, status = '') {
   // Reset only when leaving the shell. Dropping padding even for one layout when a sheet opens
   // clamps a scrolled page before the sheet can capture its return position.
   useLayoutEffect(() => {
@@ -84,27 +84,31 @@ export function useShellClearance(background: RefObject<HTMLElement | null>, act
     const viewport = window.visualViewport;
     const bar = shell.querySelector('.bottom-navigation');
     const strip = shell.querySelector('.notice');
-    const status = shell.querySelector('.shell-status');
+    const statusElement = shell.querySelector('.shell-status');
     function measure() {
       const keyboard = !editing && viewport && viewport.scale === 1
         ? Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) : 0;
-      const heights = [bar, strip, status].map(element => element?.getBoundingClientRect().height ?? 0);
+      const heights = [bar, strip, statusElement].map(element => element?.getBoundingClientRect().height ?? 0);
       root.style.setProperty('--bar-height', `${heights[0]}px`);
       root.style.setProperty('--notice-height', `${heights[1]}px`);
       root.style.setProperty('--status-height', `${heights[2]}px`);
       root.style.setProperty('--keyboard-height', `${keyboard}px`);
     }
     const observer = new ResizeObserver(measure);
-    for (const element of [bar, strip, status]) if (element) observer.observe(element, { box: 'border-box' });
+    for (const element of [bar, strip, statusElement]) if (element) observer.observe(element, { box: 'border-box' });
+    // WebKit can skip ResizeObserver when .shell-status toggles display: none via :empty.
+    const mutations = statusElement && typeof MutationObserver !== 'undefined' ? new MutationObserver(measure) : null;
+    if (statusElement && mutations) mutations.observe(statusElement, { childList: true, subtree: true, characterData: true });
     measure();
     viewport?.addEventListener('resize', measure);
     viewport?.addEventListener('scroll', measure);
     window.addEventListener('resize', measure);
     return () => {
       observer.disconnect();
+      mutations?.disconnect();
       viewport?.removeEventListener('resize', measure);
       viewport?.removeEventListener('scroll', measure);
       window.removeEventListener('resize', measure);
     };
-  }, [background, active, notice, editing]);
+  }, [background, active, notice, editing, status]);
 }

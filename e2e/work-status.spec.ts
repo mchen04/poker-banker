@@ -180,8 +180,20 @@ test.describe('shared status recovery and press stability', () => {
     await expect(page.locator('.offline-banner')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog')).toHaveCount(0);
+    const offlineBanner = await page.evaluate(() => ({
+      shellHeight: document.querySelector('.shell-status')?.getBoundingClientRect().height ?? -1,
+      statusVar: getComputedStyle(document.documentElement).getPropertyValue('--status-height').trim(),
+    }));
+    expect(offlineBanner.shellHeight).toBeGreaterThan(0);
+    expect(offlineBanner.statusVar).toBe(`${offlineBanner.shellHeight}px`);
     await context.setOffline(false);
     await expect(page.locator('.offline-banner')).toHaveCount(0);
+    const clearedBanner = await page.evaluate(() => ({
+      shellHeight: document.querySelector('.shell-status')?.getBoundingClientRect().height ?? -1,
+      statusVar: getComputedStyle(document.documentElement).getPropertyValue('--status-height').trim(),
+      scrollPaddingTop: getComputedStyle(document.documentElement).scrollPaddingTop,
+    }));
+    expect(clearedBanner).toEqual({ shellHeight: 0, statusVar: '0px', scrollPaddingTop: '0px' });
 
     // 2. Shell/storage error arriving while pointer is held on Add player must not shift Add player.
     const addButton = page.getByRole('button', { name: 'Add player', exact: true });
