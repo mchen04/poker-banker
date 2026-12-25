@@ -273,6 +273,13 @@ test.describe('Flat player reports and filters', () => {
       await expect(page.getByRole('button', { name: 'Filter · Off', exact: true })).toBeVisible();
     }
 
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.getByRole('button', { name: 'Filter · Off', exact: true }).click();
+    await typeInput(page.getByLabel('Filter month', { exact: true }), '2026-11');
+    await typeInput(page.getByLabel('From date', { exact: true }), '2026-11-10');
+    await typeInput(page.getByLabel('To date', { exact: true }), '2026-11-17');
+    await page.getByRole('button', { name: 'Clear filters', exact: true }).click();
+
     await page.setViewportSize({ width: 393, height: 380 });
     await page.getByRole('button', { name: 'Filter · Off', exact: true }).click();
     await typeInput(page.getByLabel('From date', { exact: true }), '2026-11-17');

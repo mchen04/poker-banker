@@ -351,6 +351,7 @@ test.describe('Reusable SessionFormBody inline mount', () => {
       }));
       expect(check, `inline layout at ${width}x${height} ${colorScheme}`).toEqual({ overflow: false, smallTargets: 0 });
     }
+    await typeInput(page.getByLabel('Session date', { exact: true }), '2026-11-10');
     await page.setViewportSize({ width: 393, height: 659 });
     await page.emulateMedia({ colorScheme: 'light' });
     await page.screenshot({ path: info.outputPath('inline-session-form-light.png') });
