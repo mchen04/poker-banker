@@ -20,6 +20,17 @@ Semantic colours have one meaning each. `--accent` is interactive only (links, p
 
 Safe-area tokens are defined once from `env(safe-area-inset-*)`: `--safe-top`, `--safe-bottom`, `--safe-left` and `--safe-right`. The app shell, bottom bar, sheets, pinned actions and notices use the tokens rather than raw `env()`, so verification can override them to 59px top and 34px bottom.
 
+## Shared reading layouts
+
+The components in `src/client/views/ui.tsx` and `reading.css` are opt-in. They do not select the active game, format money, start requests or decide whether a result is empty. Keep those decisions in the screen. In particular, show `EmptyState` only for a confirmed empty result, not during loading, offline recovery or a failed request.
+
+- `ReadingSurface` spaces sections 16px apart. Use `inset` for a standalone surface, not inside an already padded page or sheet. The shell still owns safe areas and bottom clearance.
+- `ReadingSection` keeps its heading and optional actions together, then leaves 8px before the content. Pick `level` for the document outline. `PBChip` uses the existing app icon; place it next to a name, not instead of one.
+- `FlatList` aligns one trailing action column across its `FlatRow` children. Supply a string `label` and optional non-interactive `detail` and `value`. Rows without `onOpen` are static. With `onOpen`, the name, detail and value form one native button. Pass other buttons in `actions`, with their own accessible names, disabled state and `type="button"`. The actions move below on small layouts or with full-width amounts. Use `actionsBelow` for a whole list that needs more space for names.
+- `Amount` takes a complete formatted `text`, including any sign or unit. Keep the direction in words and use the matching `tone`; signed results stay neutral. Short figures flow without measuring. The full-line fallback starts above 12 characters, or eight at the larger `balance` size. Use `full` to give a shorter amount a line too. Only full lines use `FitText`.
+- `FieldGroup` leaves 12px between fields. Put one native text input, select or textarea in each `ReadingField`. Its label owns the 4px gap; `amount` opts into the entry type size. Keep IDs, descriptions, validation and focus on the actual control.
+- `StatusText` is quiet by default. Use `role="status"` for an update or `role="alert"` for an urgent error, not on every row.
+
 ## Mobile platform
 
 The bottom bar and every sheet clear the home indicator through the safe-area tokens. The bottom bar's centre action has a fixed width so Table/Players never move as its label changes. Sheets contain their own overscroll and keep the focused field and pinned primary above the visual viewport; the auth form does the same for its focused field. Every non-root view has a visible 44px back or close control that does not depend on history: the player report has Back to players, and sheets have their 44px close button. Standalone detection accepts `display-mode: standalone`, `display-mode: fullscreen` and `navigator.standalone`. `index.html` sets `format-detection telephone=no`, `viewport-fit=cover` and light/dark theme-color values that match the `--bg` canvas in each scheme. The early inline HTML background follows the same scheme. The manifest has a single fallback: both colours match the light canvas.
