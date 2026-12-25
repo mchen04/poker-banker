@@ -106,6 +106,8 @@ describe('rehearsal, step references, warnings, and atomic approval', () => {
     await opFail(await callOp(banker, 'proposals.create', { title: 'Forward', steps: [{ op: 'seats.add', input: { session_id: { step: 'later' }, new_player_name: 'A' } }, { name: 'later', op: 'sessions.create', input: { name: 'G', played_on: '2026-11-10', currency: 'USD' } }] }), 400, 'invalid_step_ref');
     await opFail(await callOp(banker, 'proposals.create', { title: 'Kind', steps: [{ name: 'g', op: 'sessions.create', input: { name: 'G', played_on: '2026-11-10', currency: 'USD' } }, { op: 'seats.add', input: { session_id: { step: 'g' }, player_id: { step: 'g' } } }] }), 400, 'invalid_step_ref');
     await opFail(await callOp(banker, 'proposals.create', { title: 'No pay', steps: [{ name: 'g', op: 'sessions.create', input: { name: 'G', played_on: '2026-11-10', currency: 'USD' } }, { name: 's', op: 'seats.add', input: { session_id: { step: 'g' }, new_player_name: 'A' } }, { name: 'b', op: 'entries.add', input: { session_id: { step: 'g' }, player_id: { step: 's' }, kind: 'buy_in', amount_minor: '1000', paid_now: false } }, { op: 'entries.delete', input: { session_id: { step: 'g' }, entry_id: { step: 'b', field: 'payment_entry_id' } } }] }), 400, 'invalid_step_ref');
+    const protoErr = await opFail(await callOp(banker, 'proposals.create', { title: 'Proto key', steps: [{ name: 'g', op: 'sessions.create', input: { name: 'G', played_on: '2026-11-10', currency: 'USD' } }, { op: 'players.create', input: { display_name: 'A', toString: { step: 'g' } } }] }), 400, 'invalid_step_ref');
+    expect(protoErr.error.message).toContain('does not accept a step reference');
     expect(await domainCounts(database.pool, banker.id)).toEqual({ sessions: 0, players: 0, seats: 0, entries: 0, events: 0 });
     expect((await opOk<{ total: number }>(banker, 'proposals.list', {})).total).toBe(0);
   });
@@ -137,6 +139,37 @@ describe('rehearsal, step references, warnings, and atomic approval', () => {
     expect(new Set(p.warnings.map(w => w.code))).toEqual(new Set(['duplicate_roster_name', 'share_link_change', 'unsettled_debt_remove', 'chip_discrepancy', 'unsettled_debt_close', 'unsettled_debt_delete']));
     expect(p.warnings.find(w => w.code === 'chip_discrepancy')).toMatchObject({ severity: 'danger', amount_minor: '-2000' });
     expect(JSON.stringify(p)).not.toContain(secretToken);
+  });
+
+  it('pre-locks players then sessions in sorted order before proposal_rehearsal including step refs to earlier literal IDs', async () => {
+    const banker = await signup();
+    const g1 = (await opOk<SessionState>(banker, 'sessions.create', { name: 'G1', played_on: '2026-11-10', currency: 'USD' })).session.id;
+    const g2 = (await opOk<SessionState>(banker, 'sessions.create', { name: 'G2', played_on: '2026-11-10', currency: 'USD' })).session.id;
+    const pid = (await opOk<{ player: { id: string } }>(banker, 'players.create', { display_name: 'LockMe' })).player.id;
+    await opOk(banker, 'seats.add', { session_id: g2, player_id: pid });
+    const queries: { sql: string; params: unknown }[] = [];
+    const origQuery = pg.Client.prototype.query;
+    const spy = vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...args: Parameters<typeof origQuery>) {
+      if (typeof args[0] === 'string') queries.push({ sql: args[0], params: args[1] });
+      return origQuery.apply(this, args);
+    } as typeof origQuery);
+    try {
+      await opOk(banker, 'proposals.create', {
+        title: 'Pre-lock via ref',
+        steps: [
+          { name: 'seat1', op: 'seats.add', input: { session_id: g1, player_id: pid } },
+          { op: 'players.rename', input: { id: { step: 'seat1' }, display_name: 'LockMeRenamed' } },
+        ],
+      });
+    } finally { spy.mockRestore(); }
+    const savepointIdx = queries.findIndex(q => q.sql === 'SAVEPOINT proposal_rehearsal');
+    const playerLockIdx = queries.findIndex(q => q.sql.includes('pg_advisory_xact_lock') && Array.isArray(q.params) && q.params[0] === `player:${banker.id}/${pid}`);
+    const sessionLockIdx = queries.findIndex(q => q.sql.includes('FROM game_sessions') && q.sql.includes('ORDER BY id FOR UPDATE'));
+    expect(savepointIdx).toBeGreaterThan(0);
+    expect(playerLockIdx).toBeGreaterThanOrEqual(0);
+    expect(sessionLockIdx).toBeGreaterThan(playerLockIdx);
+    expect(sessionLockIdx).toBeLessThan(savepointIdx);
+    expect(queries[sessionLockIdx]!.params).toEqual([banker.id, [g1, g2].sort()]);
   });
 });
 

@@ -106,6 +106,7 @@ export const proposalOps = {
       if (source === 'proposal') throw new ApiError(403, 'nested_proposal_forbidden', 'Cannot create a proposal inside another proposal');
       validateStepStructure(input.steps);
       await lockBankerProposals(db, bankerId);
+      await lockProposalTargets(db, bankerId, input.steps);
       const proposalNow = now ?? await serverTime(db);
       const created = await rehearseAndInsertProposal(db, bankerId, toCreatedSource(source), proposalNow, input.title, input.answer ?? null, input.steps);
       if (!created.ok) {

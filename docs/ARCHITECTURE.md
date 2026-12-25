@@ -125,7 +125,7 @@ Cumulative, per player and per currency: sum of `result` over closed sessions on
 
 ## API
 
-All JSON. Errors are `{ "error": { "code": "...", "message": "..." } }`.
+All JSON. Errors are `{ "error": { "code": "...", "message": "..." } }`, with an optional `details` object when an endpoint returns structured conflict metadata (such as proposal step failures or refreshed proposals).
 
 ```
 POST /api/auth/signup            {username, password} -> {banker, recovery_codes}

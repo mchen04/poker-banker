@@ -165,20 +165,48 @@ const makeBalanceDelta = (beforeP: PlayerState, afterP: PlayerState, playerRef: 
   after_result_minor: afterP.state === 'cashed_out' ? afterP.result_minor : null,
 });
 
-// Pre-lock players before sessions in sorted UUID order to match existing ops and prevent deadlocks.
+// Pre-lock players before sessions in sorted UUID order (resolving refs to earlier literal IDs) to match existing ops and prevent deadlocks.
 export async function lockProposalTargets(db: Transaction, bankerId: string, steps: ProposalStep[]) {
   const playerIds = new Set<string>(), sessionIds = new Set<string>();
   const restoreSessions: string[] = [], renamePlayers: string[] = [];
+  const knownLiterals = new Map<string, ExportedRefs>();
+
   for (const step of steps) {
+    const resolved: Partial<Record<'id' | 'session_id' | 'player_id', string>> = {};
     for (const [field, kind] of Object.entries(STEP_REF_FIELDS[step.op])) {
+      if (!Object.hasOwn(step.input, field)) continue;
       const value = step.input[field];
-      if (typeof value === 'string' && UUID_SCHEMA.safeParse(value).success) {
-        if (kind === 'player') playerIds.add(value);
-        if (kind === 'session') sessionIds.add(value);
+      let id: string | undefined;
+      if (typeof value === 'string' && UUID_SCHEMA.safeParse(value).success) id = value;
+      else if (isStepRefCandidate(value)) {
+        const parsedRef = stepRefSchema.safeParse(value);
+        const exported = parsedRef.success ? knownLiterals.get(parsedRef.data.step) : undefined;
+        const target = exported ? (parsedRef.data!.field ? exported.fields[parsedRef.data!.field] : exported.primary) : undefined;
+        if (target && target.kind === kind) id = target.id;
+      }
+      if (!id) continue;
+      if (field === 'id' || field === 'session_id' || field === 'player_id') resolved[field] = id;
+      if (kind === 'player') playerIds.add(id);
+      if (kind === 'session') sessionIds.add(id);
+    }
+    if (step.op === 'sessions.restore' && resolved.id) restoreSessions.push(resolved.id);
+    if (step.op === 'players.rename' && resolved.id) renamePlayers.push(resolved.id);
+    if (step.name) {
+      if (step.op.startsWith('sessions.') && resolved.id) {
+        knownLiterals.set(step.name, { primary: { kind: 'session', id: resolved.id }, fields: { session_id: { kind: 'session', id: resolved.id } } });
+      } else if (step.op.startsWith('players.') && resolved.id) {
+        knownLiterals.set(step.name, { primary: { kind: 'player', id: resolved.id }, fields: { player_id: { kind: 'player', id: resolved.id } } });
+      } else if ((step.op.startsWith('seats.') || step.op.startsWith('entries.')) && (resolved.session_id || resolved.player_id)) {
+        const fields: ExportedRefs['fields'] = {
+          ...(resolved.session_id ? { session_id: { kind: 'session', id: resolved.session_id } } : {}),
+          ...(resolved.player_id ? { player_id: { kind: 'player', id: resolved.player_id } } : {}),
+        };
+        const primary = step.op.startsWith('seats.') && resolved.player_id
+          ? { kind: 'player' as const, id: resolved.player_id }
+          : resolved.session_id ? { kind: 'session' as const, id: resolved.session_id } : undefined;
+        if (primary) knownLiterals.set(step.name, { primary, fields });
       }
     }
-    if (step.op === 'sessions.restore' && typeof step.input.id === 'string' && UUID_SCHEMA.safeParse(step.input.id).success) restoreSessions.push(step.input.id);
-    if (step.op === 'players.rename' && typeof step.input.id === 'string' && UUID_SCHEMA.safeParse(step.input.id).success) renamePlayers.push(step.input.id);
   }
   if (restoreSessions.length) {
     const seated = await db.query<{ player_id: string }>('SELECT DISTINCT player_id FROM session_players WHERE banker_id = $1 AND session_id = ANY($2::uuid[]) AND removed_at IS NULL', [bankerId, restoreSessions]);
@@ -227,13 +255,15 @@ function resolveStepInput(index: number, step: ProposalStep, namedOutputs: Map<s
   const resolved: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(step.input)) {
     if (!isStepRefCandidate(value)) { resolved[key] = value; continue; }
-    const expectedKind = refFields[key];
+    const expectedKind = Object.hasOwn(refFields, key) ? refFields[key] : undefined;
     if (!expectedKind) throw new ApiError(400, 'invalid_step_ref', `Step ${index + 1}: field "${key}" does not accept a step reference`);
     const parsedRef = stepRefSchema.safeParse(value);
     if (!parsedRef.success) throw new ApiError(400, 'invalid_step_ref', `Step ${index + 1}: invalid step reference in "${key}"`);
     const exported = namedOutputs.get(parsedRef.data.step);
     if (!exported) throw new ApiError(400, 'invalid_step_ref', `Step ${index + 1}: references unknown or later step "${parsedRef.data.step}"`);
-    const target = parsedRef.data.field ? exported.fields[parsedRef.data.field] : exported.primary;
+    const target = parsedRef.data.field
+      ? (Object.hasOwn(exported.fields, parsedRef.data.field) ? exported.fields[parsedRef.data.field] : undefined)
+      : exported.primary;
     if (!target) throw new ApiError(400, 'invalid_step_ref', `Step ${index + 1}: step "${parsedRef.data.step}" does not produce "${parsedRef.data.field}"`);
     if (target.kind !== expectedKind) throw new ApiError(400, 'invalid_step_ref', `Step ${index + 1}: step "${parsedRef.data.step}" produces a ${target.kind} ID, expected ${expectedKind} for "${key}"`);
     resolved[key] = target.id;

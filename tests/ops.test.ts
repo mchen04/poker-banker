@@ -249,7 +249,7 @@ describe('POST /api/ops/:op security boundaries and cross-banker isolation', () 
   });
 });
 
-// Intent (POB-28 / POB-25): source='assistant' refuses every mutating op, runs reads in REPEATABLE READ READ ONLY, and strips share_token.
+// Intent (POB-28 / POB-25): source='assistant' refuses every mutating op except proposals.create, runs reads in REPEATABLE READ READ ONLY, and strips share_token.
 describe('assistant enforcement in runOp', () => {
   it('refuses source=assistant on every mutating operation except proposals.create with zero DB side effects', async () => {
     const owner = await signup();
