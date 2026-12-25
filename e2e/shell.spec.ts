@@ -87,7 +87,7 @@ test('the last entry and roster controls clear the live bar, Undo, safe area and
         Math.abs(padding - (innerHeight - edge + 12)));
     }, last);
   }
-  await expect.poll(() => gapError('.activity')).toBeLessThan(1);
+  await expect.poll(() => gapError('.session-table')).toBeLessThan(1);
   await bar.getByRole('button', { name: 'Buy-in' }).click();
   await page.getByTestId(`choose-buy-in-${maya.id}`).click();
   await typeInput(page.getByTestId('money-amount'), '50');

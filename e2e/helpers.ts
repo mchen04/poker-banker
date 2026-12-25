@@ -218,6 +218,7 @@ export async function addPlayer(page: Page, name: string, testInfo?: TestInfo) {
 export async function openMoney(page: Page, player: string, kind: 'Buy-in' | 'Cash out' | 'Record payment' | 'Tips and meals' = 'Buy-in') {
   await page.getByTestId(`player-${player}`).click();
   if (kind === 'Record payment') await page.getByRole('dialog').getByTestId('player-payment-action').click();
+  else if (kind === 'Buy-in') await page.getByRole('dialog').getByRole('button', { name: /^(?:Buy-in|Re-enter)$/ }).click();
   else await page.getByRole('dialog').getByRole('button', { name: kind, exact: true }).click();
   await expect(page.getByTestId('money-amount')).toBeEnabled();
 }
