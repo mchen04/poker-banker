@@ -145,13 +145,13 @@ export async function* runAssistantStream(input: AssistantInput): AsyncGenerator
   let reply = '', model: string | null = null, proposal: ProposalRef | undefined, stopped: TurnResult['stopped'], error: TurnError | undefined, fixes = 0, unread = READ_CHARS;
   const checkAbort = async () => { await input.checkStop?.(); if (input.signal?.aborted) throw new ApiError(409, 'aborted', 'Stopped.'); };
 
-  async function* ask(deadline: number): AsyncGenerator<TurnEvent, CompletionResponse> {
+  async function* ask(deadline: number, toolChoice: 'auto' | 'none' = 'auto'): AsyncGenerator<TurnEvent, CompletionResponse> {
     await checkAbort();
     const step = modelSteps.length + 1, stepStarted = clock(), plain = withoutBold();
     let text = '', shown = '', answering: string | null = null, result: CompletionResponse | undefined;
     const say = (piece: string): TurnEvent[] => { if (!piece) return []; const joined = !shown && reply ? `\n${piece}` : piece; shown += piece; reply += joined; model = answering; return [{ type: 'delta', step, text: joined, model }]; };
     try {
-      for await (const event of input.provider.stream({ messages, tools: TOOLS, deadline, signal: input.signal })) {
+      for await (const event of input.provider.stream({ messages, tools: TOOLS, toolChoice, deadline, signal: input.signal })) {
         if (event.type === 'complete') result = event.result; else { answering = event.model; text += event.text; yield* say(plain(event.text)); }
       }
       yield* say(plain('', true));
@@ -201,9 +201,9 @@ export async function* runAssistantStream(input: AssistantInput): AsyncGenerator
           throw new ApiError(err.status, err.code, `Step ${i + 1}: ${err.message}`, { ...(err.details ?? {}), step_index: i });
         }
       }
-      const { proposal: p } = await input.run('proposals.create', { title, ...(cleanAnswer ? { answer: cleanAnswer } : {}), steps }) as { proposal: ProposalRecord };
-      const answered = cleanAnswer || p.answer || proposal?.answer;
-      proposal = { id: p.id, title: p.title, fingerprint: p.fingerprint, ...(answered ? { answer: answered } : {}) };
+      const resolvedAnswer = cleanAnswer || proposal?.answer || '';
+      const { proposal: p } = await input.run('proposals.create', { title, ...(resolvedAnswer ? { answer: resolvedAnswer } : {}), steps }) as { proposal: ProposalRecord };
+      proposal = { id: p.id, title: p.title, fingerprint: p.fingerprint, ...(p.answer ? { answer: p.answer } : {}) };
       return { text: forModel({ ok: true, saved: false, waits_for_approval: true, proposal: p.id, fingerprint: p.fingerprint, warnings: p.warnings, changes: p.preview.steps.map(s => ({ step: s.index + 1, op: s.op, destructive: s.destructive, summary: s.summary, amounts: s.amounts, balance_delta: s.balance_delta })) }), wrong: false };
     } catch (caught) {
       const d = caught instanceof ApiError ? (caught.details as { failed_step?: { index?: number }; step_index?: number } | undefined) : undefined;
@@ -233,7 +233,9 @@ export async function* runAssistantStream(input: AssistantInput): AsyncGenerator
       const lookUpsEnd = end - WRAP_UP_MS;
       let result: CompletionResponse;
       try { result = yield* ask(lookUpsEnd); } catch (caught) {
-        if (input.signal?.aborted || (caught instanceof ApiError && caught.code === 'aborted') || clock() < lookUpsEnd) throw caught;
+        const reason = caught instanceof ApiError ? (caught.details as { reason?: unknown } | undefined)?.reason : undefined;
+        const timeUp = reason === 'out_of_time' || (reason === 'timeout' && clock() >= lookUpsEnd - LEAST_CALL_MS);
+        if (input.signal?.aborted || (caught instanceof ApiError && caught.code === 'aborted') || !timeUp) throw caught;
         stopped = 'time'; break;
       }
       if (!result.calls.length) break;
@@ -257,7 +259,8 @@ export async function* runAssistantStream(input: AssistantInput): AsyncGenerator
     if (stopped) {
       messages.push({ role: 'user', content: `${WRAP_UP[stopped].ask} ${proposal ? 'The proposal still waits for approval.' : 'Nothing was saved or proposed.'}` });
       let said = false;
-      try { const { text, calls } = yield* ask(end); said = Boolean(text.trim()) && !calls.length; }
+      // Keep tools defined with tool_choice 'none' so Anthropic accepts prior tool_use/tool_result history and preserves cache while blocking tool calls.
+      try { const { text, calls } = yield* ask(end, 'none'); said = Boolean(text.trim()) && !calls.length; }
       catch (caught) { if (input.signal?.aborted || (caught instanceof ApiError && caught.code === 'aborted')) throw caught; }
       if (!said) { const text = `${reply ? '\n' : ''}${WRAP_UP[stopped].say}`; reply += text; yield { type: 'delta', step: modelSteps.length, text, model }; }
     }

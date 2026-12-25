@@ -10,7 +10,7 @@ import { runAssistantStream, tally, toTurnError, type AssistantHistoryItem, type
 import { CHAT_MODEL, chatNote, RouterProvider, type ChatProvider, type RouterState } from './router.js';
 
 const HISTORY_MESSAGES = 40, DEFAULT_HISTORY_LIMIT = 50, MAX_HISTORY_LIMIT = 200;
-const DEFAULT_DAILY_CAP = 50, MAX_DAILY_CAP = 10_000, DEFAULT_STOP_POLL_MS = 350, MAX_CONTENT_CHARS = 32_000;
+const DEFAULT_DAILY_CAP = 50, MAX_DAILY_CAP = 10_000, DEFAULT_STOP_POLL_MS = 350, MAX_CONTENT_CHARS = 32_000, STALE_TURN_MS = 330_000;
 
 export type ChatRuntimeOptions = { env?: Readonly<Record<string, string | undefined>>; provider?: ChatProvider; now?: () => number; stopPollMs?: number; routerState?: RouterState; log?: (line: string) => void };
 export type ChatMessageRecord = { id: string; role: 'user' | 'assistant'; content: string; meta: Record<string, unknown>; created_at: string };
@@ -46,6 +46,22 @@ const historyQuerySchema = z.strictObject({
 });
 type MessageRow = { id: string; role: 'user' | 'assistant'; content: string; meta: Record<string, unknown>; created_at: string; created_at_us?: string };
 const formatMessage = (r: MessageRow): ChatMessageRecord => ({ id: r.id, role: r.role, content: r.content, meta: r.meta ?? {}, created_at: r.created_at });
+
+async function reapStaleRunningTurns(db: Transaction, bankerId: string, nowIso: string) {
+  const cutoffIso = new Date(Date.parse(nowIso) - STALE_TURN_MS).toISOString();
+  const stale = await db.query<{ id: string; stop_key: string | null }>(`SELECT id, stop_key FROM chat_turns WHERE banker_id = $1 AND status = 'running' AND created_at <= $2::timestamptz FOR UPDATE`, [bankerId, cutoffIso]);
+  for (const row of stale.rows) {
+    const msgs = (await db.query<MessageRow>(`SELECT id, role, content, meta, ${isoTime('created_at')} AS created_at FROM chat_messages WHERE banker_id = $1 AND turn_id = $2 ORDER BY created_at ASC, id ASC`, [bankerId, row.id])).rows;
+    const err = row.stop_key ? { code: 'aborted', message: 'Stopped.', retry_after: null } : { code: 'timeout', message: 'The previous Ask turn timed out.', retry_after: null };
+    const assistant = msgs.find(m => m.role === 'assistant'), user = msgs.find(m => m.role === 'user');
+    const meta: Record<string, unknown> = { ...(assistant?.meta ?? {}), turn_id: row.id, requested_model: CHAT_MODEL, running: false, interrupted: true, error: err };
+    const updated = assistant ? (await db.query<MessageRow>(`UPDATE chat_messages SET meta = $3::jsonb WHERE id = $1 AND banker_id = $2 RETURNING id, role, content, meta, ${isoTime('created_at')} AS created_at`, [assistant.id, bankerId, JSON.stringify(meta)])).rows[0] : undefined;
+    const finalAssistant = updated ? formatMessage(updated) : assistant ? formatMessage({ ...assistant, meta }) : { id: randomUUID(), role: 'assistant' as const, content: '', meta, created_at: nowIso };
+    const finalUser = user ? formatMessage(user) : { id: randomUUID(), role: 'user' as const, content: '', meta: { turn_id: row.id }, created_at: nowIso };
+    const payload: ChatPayload = { reply: finalAssistant.content, model: (meta.model as string | null) ?? null, requested_model: CHAT_MODEL, meta, user_message: finalUser, message: finalAssistant };
+    await db.query(`UPDATE chat_turns SET status = $3, response = $4::jsonb, finished_at = $5::timestamptz, updated_at = $5::timestamptz WHERE banker_id = $1 AND id = $2`, [bankerId, row.id, row.stop_key ? 'stopped' : 'error', JSON.stringify({ data: payload }), nowIso]);
+  }
+}
 
 async function buildAssistantContext(db: Transaction, bankerId: string, nowIso: string) {
   const today = nowIso.slice(0, 10), weekday = new Date(`${today}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' });
@@ -104,6 +120,7 @@ export async function chatClear(pool: Database, banker: Banker, opts: ChatRuntim
   assertAskAccess(opts.env ?? process.env, banker);
   return transaction(pool, async db => {
     await lockBankerChat(db, banker.id);
+    await reapStaleRunningTurns(db, banker.id, opts.now ? new Date(opts.now()).toISOString() : await serverTime(db));
     if ((await db.query('SELECT id FROM chat_turns WHERE banker_id = $1 AND status = $2 LIMIT 1', [banker.id, 'running'])).rowCount) conflict('chat_turn_running', 'Another chat turn is still running. Wait or stop it before clearing chat.');
     return { deleted_messages: (await db.query('DELETE FROM chat_messages WHERE banker_id = $1', [banker.id])).rowCount ?? 0 };
   });
@@ -113,6 +130,8 @@ export async function chatStop(pool: Database, banker: Banker, rawBody: unknown,
   assertAskAccess(opts.env ?? process.env, banker);
   const turnId = stopInputSchema.parse(rawBody).turn_id.toLowerCase();
   return transaction(pool, async db => {
+    await lockBankerChat(db, banker.id);
+    await reapStaleRunningTurns(db, banker.id, opts.now ? new Date(opts.now()).toISOString() : await serverTime(db));
     const row = (await db.query<{ status: string }>('SELECT status FROM chat_turns WHERE banker_id = $1 AND id = $2 FOR UPDATE', [banker.id, turnId])).rows[0];
     if (!row) return { turn_id: turnId, status: 'unknown' as const, stop_requested: false };
     if (row.status !== 'running') return { turn_id: turnId, status: 'finished' as const, stop_requested: false };
@@ -130,6 +149,8 @@ export async function* streamChat(pool: Database, banker: Banker, rawBody: unkno
 
   const reserved = await transaction(pool, async db => {
     await lockBankerChat(db, banker.id);
+    const effectiveNow = opts.now ? new Date(opts.now()).toISOString() : await serverTime(db);
+    await reapStaleRunningTurns(db, banker.id, effectiveNow);
     const existing = (await db.query<{ request_hash: Buffer; status: string; response: { data?: ChatPayload } | null }>('SELECT request_hash, status, response FROM chat_turns WHERE banker_id = $1 AND id = $2 FOR UPDATE', [banker.id, turnId])).rows[0];
     if (existing) {
       if (!existing.request_hash.equals(requestHash)) conflict('turn_id_conflict', 'That turn ID was already used for a different message');
@@ -137,7 +158,7 @@ export async function* streamChat(pool: Database, banker: Banker, rawBody: unkno
       return { replay: existing.response.data };
     }
     if ((await db.query('SELECT id FROM chat_turns WHERE banker_id = $1 AND status = $2 LIMIT 1', [banker.id, 'running'])).rowCount) conflict('chat_turn_running', 'Another chat turn is still running. Wait or stop it first.');
-    const effectiveNow = opts.now ? new Date(opts.now()).toISOString() : await serverTime(db), usageDate = effectiveNow.slice(0, 10);
+    const usageDate = effectiveNow.slice(0, 10);
     await db.query('INSERT INTO chat_daily_usage(banker_id, usage_date, turn_count) VALUES ($1, $2::date, 0) ON CONFLICT (banker_id, usage_date) DO NOTHING', [banker.id, usageDate]);
     const used = (await db.query<{ turn_count: number }>('SELECT turn_count FROM chat_daily_usage WHERE banker_id = $1 AND usage_date = $2::date FOR UPDATE', [banker.id, usageDate])).rows[0]!.turn_count;
     if (used >= access.dailyCap) throw new ApiError(429, 'daily_limit_reached', 'You have reached today’s Ask limit. Try again tomorrow.', { date: usageDate, used, limit: access.dailyCap, remaining: 0 });
@@ -165,13 +186,17 @@ export async function* streamChat(pool: Database, banker: Banker, rawBody: unkno
   let reply = '', model: string | null = null, lastStep = 0, proposal: ProposalRef | undefined;
   const modelSteps: ModelStepRecord[] = [];
   let errEvent: Extract<ChatEvent, { type: 'error' }> | undefined, turn: TurnResult | undefined, finalData!: ChatPayload;
+  const pollStop = async () => {
+    if (signal.aborted) return;
+    if ((await pool.query('SELECT 1 FROM chat_turns WHERE banker_id = $1 AND stop_key = $2', [banker.id, stopKey])).rowCount) abort.abort();
+  };
   const checkStop = async () => {
     if (signal.aborted) throw new ApiError(409, 'aborted', 'Stopped.');
-    if ((await pool.query('SELECT 1 FROM chat_turns WHERE banker_id = $1 AND stop_key = $2', [banker.id, stopKey])).rowCount) abort.abort();
+    await pollStop();
     if (signal.aborted) throw new ApiError(409, 'aborted', 'Stopped.');
   };
   let polling: Promise<void> | undefined;
-  const timer = setInterval(() => { if (!polling) polling = checkStop().catch(() => { abort.abort(); }).finally(() => { polling = undefined; }); }, opts.stopPollMs ?? DEFAULT_STOP_POLL_MS);
+  const timer = setInterval(() => { if (!polling) polling = pollStop().catch(() => {}).finally(() => { polling = undefined; }); }, opts.stopPollMs ?? DEFAULT_STOP_POLL_MS);
   timer.unref();
   const saveProgress = () => pool.query('UPDATE chat_messages SET content = $3, meta = $4::jsonb WHERE id = $1 AND banker_id = $2', [reserved.assistantMsg.id, banker.id, reply.slice(0, MAX_CONTENT_CHARS), JSON.stringify({ turn_id: turnId, requested_model: CHAT_MODEL, model, model_steps: modelSteps, running: true, ...(proposal ? { proposal } : {}) })]);
 
@@ -198,7 +223,8 @@ export async function* streamChat(pool: Database, banker: Banker, rawBody: unkno
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         finalData = await transaction(pool, async db => {
-          const turnRow = (await db.query<{ stop_key: string | null }>('SELECT stop_key FROM chat_turns WHERE banker_id = $1 AND id = $2 FOR UPDATE', [banker.id, turnId])).rows[0];
+          const turnRow = (await db.query<{ status: string; stop_key: string | null; response: { data?: ChatPayload } | null }>('SELECT status, stop_key, response FROM chat_turns WHERE banker_id = $1 AND id = $2 FOR UPDATE', [banker.id, turnId])).rows[0];
+          if (turnRow && turnRow.status !== 'running' && turnRow.response?.data) return turnRow.response.data;
           const wasStopped = Boolean(turnRow?.stop_key) || errEvent?.code === 'aborted';
           const effErr = errEvent ?? (wasStopped ? { type: 'error' as const, code: 'aborted', message: 'Stopped.', retry_after: null, partial: storedReply } : undefined);
           const meta: Record<string, unknown> = {

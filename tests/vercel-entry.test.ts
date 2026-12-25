@@ -76,7 +76,6 @@ it('signs up through the real entry and authenticates the returned cookie agains
   expect(stored.rows).toEqual([result.body.banker]);
 }, 10000);
 
-// Intent (POB-31 / POB-25): dedicated api/chat/stream.ts entry (300 s) streams SSE and closes its DB pool cleanly.
 it('routes /api/chat/stream with maxDuration 300 in vercel.json and serves SSE through api/chat/stream.ts', async () => {
   const { readFile } = await import('node:fs/promises');
   const vercel = JSON.parse(await readFile('vercel.json', 'utf8')) as { functions: Record<string, { maxDuration: number }>; routes: { src: string; dest?: string }[] };

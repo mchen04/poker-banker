@@ -12,7 +12,7 @@ export const chatNote = () => `Ask uses ${CHAT_MODEL} (Claude Opus 5.6 with Kimi
 export type FunctionCall = { id: string; type: 'function'; function: { name: string; arguments: string } };
 export type ModelMessage = { role: 'system' | 'user' | 'assistant' | 'tool'; content: string | null; tool_calls?: FunctionCall[]; tool_call_id?: string };
 export type FunctionTool = { type: 'function'; function: { name: string; description: string; parameters: Record<string, unknown> } };
-export type CompletionRequest = { messages: ModelMessage[]; tools: FunctionTool[]; deadline?: number; signal?: AbortSignal };
+export type CompletionRequest = { messages: ModelMessage[]; tools: FunctionTool[]; toolChoice?: 'auto' | 'none'; deadline?: number; signal?: AbortSignal };
 export type CompletionResponse = { text: string; calls: FunctionCall[]; latency_ms: number; model: string | null; requested_model: string; usage?: { input_tokens?: number; output_tokens?: number; cached_tokens?: number } | null; cost_usd?: number | null; request_id?: string | null; router_model?: string | null; chunk_model?: string | null };
 export type ProviderEvent = { type: 'delta'; text: string; model: string | null } | { type: 'complete'; result: CompletionResponse };
 export type ProviderStatus = { online: boolean; provider: string; model: string; config_sources?: { url: string; password: string }; detail: string; reason?: string | null; request_id?: string | null; checked_at: string };
@@ -155,7 +155,7 @@ export class RouterProvider implements ChatProvider {
     const cfg = loadRouterConfig(this.env);
     const response = await this.send(cfg, '/v1/chat/completions', {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ model: CHAT_MODEL, messages: req.messages, ...(req.tools.length ? { tools: req.tools } : {}), tool_choice: 'auto', max_tokens: MAX_OUTPUT_TOKENS, stream: true, stream_options: { include_usage: true } }),
+      body: JSON.stringify({ model: CHAT_MODEL, messages: req.messages, ...(req.tools.length ? { tools: req.tools, tool_choice: req.toolChoice ?? 'auto' } : {}), max_tokens: MAX_OUTPUT_TOKENS, stream: true, stream_options: { include_usage: true } }),
     }, Math.min(left, CALL_TIMEOUT_MS), req.signal);
     if (!response.ok) { const error = await this.refusal(cfg, response); this.report('chat', error); throw error; }
     if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) throw failure('unusable', CHAT_MODEL);

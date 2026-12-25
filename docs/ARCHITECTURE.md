@@ -5,7 +5,7 @@ Binding implementation contract for [the approved product](APPROVED-SPEC.md). Ch
 ## Stack
 
 - Client: Vite, React 19, TypeScript, plain CSS with custom properties. Built as a static SPA in `dist/`.
-- API: one Hono app (`src/server/app.ts`) mounted as a single Vercel Node function at `/api/*`. The same app also runs in a local Node server that serves `dist/` for development, tests and benchmarks.
+- API: one Hono app (`src/server/app.ts`) mounted as a Vercel Node function (`api/[...route].ts`, `maxDuration: 30`) at `/api/*`, plus a dedicated Vercel streaming function (`api/chat/stream.ts`, `maxDuration: 300`) at `/api/chat/stream`. The same routes also run in a local Node server that serves `dist/` for development, tests and benchmarks.
 - Database: Postgres. Production is a dedicated Neon project reached through `pg` and Neon's pooled connection string (`DATABASE_URL`). Migrations use the direct, unpooled string (`DATABASE_URL_UNPOOLED`). Tests and benchmarks use a throwaway local Postgres from the `embedded-postgres` dev dependency, so they need no secrets and run on the Mac mini.
 - Validation: `zod` at every HTTP boundary. Internal code trusts parsed types.
 - Passwords: Argon2id through `@node-rs/argon2`.
