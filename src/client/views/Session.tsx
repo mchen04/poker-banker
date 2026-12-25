@@ -7,7 +7,7 @@ import { moneyOptions } from '../money-options';
 import { SessionOverview } from './SessionOverview';
 import { draftKey, enqueue } from '../data';
 import { amountPlaceholder, decimal, duration, entryLabels, entryNouns, DraftRecovery, ErrorText, methodLabel, money, resultCurrencyDecimal, resultMoney, resultNumber, revealField, Sheet, useClient, useDraft, useEntryTime, useFormBusy, useRevealError } from './common';
-import { ChevronRightIcon, FitText, PlayerAvatar, EmptyState, StatusText } from './ui';
+import { Amount, ChevronRightIcon, EmptyState, FieldGroup, FitText, FlatList, FlatRow, PlayerAvatar, StatusText } from './ui';
 
 export type DisplayMode = 'total' | 'hourly' | 'blinds';
 function resultText(player: Extract<PlayerState, { state: 'cashed_out' }>, currency: string, mode: DisplayMode) {
@@ -294,9 +294,9 @@ export const Activity = memo(function Activity({ state, onlyPlayer }: { state: S
   const names = new Map([...state.players, ...(state.removed_players ?? [])].map(player => [player.id, player.display_name]));
   const seatedIds = new Set(state.players.map(player => player.id));
   const rows = state.entries.filter(entry => (!onlyPlayer || entry.player_id === onlyPlayer) && mark(entry) !== 'hidden');
+  if (!rows.length) return null;
   const writable = !!banker && state.session.status === 'open';
-  const unsent = pending.some(item => item.session_id === state.session.id && /\/entries$/.test(item.path) && (!onlyPlayer || item.body.player_id === onlyPlayer));
-  return <section className="activity" data-testid="activity"><h2>{onlyPlayer ? 'Timeline' : 'Activity'}</h2>{rows.length > 0 && <p className="hint" data-testid="activity-order">In the order recorded, newest first</p>}{!rows.length && <p className="muted empty-line">{unsent ? 'No confirmed entries yet' : 'No entries yet'}</p>}<ul className="entry-list">{rows.map(entry => {
+  return <section className="activity" data-testid="activity"><header className="activity-heading"><h2>{onlyPlayer ? 'Timeline' : 'Activity'}</h2><p className="activity-order" data-testid="activity-order">Newest recorded first</p></header><ul className="entry-list">{rows.map(entry => {
     const status = mark(entry);
     const cancelled = !!markLabels[status];
     const name = names.get(entry.player_id);
@@ -306,11 +306,14 @@ export const Activity = memo(function Activity({ state, onlyPlayer }: { state: S
     const statusText = markLabels[status] ?? (deleting.has(entry.id) ? 'Delete pending' : null);
     const time = entry.occurred_at === null ? 'Time unavailable' : entryTimeFormat.format(new Date(entry.occurred_at));
     const spoken = (verb: string) => [`${verb} ${entryLabels[entry.kind]} ${amount}`, name, entry.method ? methodLabel(entry.method) : null, time, entry.note].filter(Boolean).join(' · ');
-    const body = <><span className="entry-main"><span className={`entry-title${cancelled ? ' voided' : ''}`}>{!onlyPlayer && name && <><strong className="entry-player">{name}</strong><span className="entry-separator"> · </span></>}<span className="entry-label">{label}</span></span><small>{time}{entry.note ? ` · ${entry.note}` : ''}</small></span><span className="entry-side"><FitText as="strong" className={`money-value entry-amount${cancelled ? ' voided' : entry.kind === 'payment_in' ? ' entry-in entry-cash' : entry.kind === 'payment_out' ? ' entry-out entry-cash' : ''}`} text={shownAmount} />{statusText && <span className={`entry-status${cancelled ? ` entry-tag tag-${status}` : ''}`}>{statusText}</span>}</span></>;
     const editable = writable && status === 'live' && !deleting.has(entry.id);
     const awaiting = writable && status === 'live' && deleting.has(entry.id);
     const restorable = writable && status === 'deleted' && seatedIds.has(entry.player_id);
-    return <li key={entry.id} data-testid={`entry-${entry.id}`} className={cancelled ? 'is-voided' : undefined}>{editable ? <button className="entry-row" aria-label={spoken('Correct')} onClick={() => open({ kind: 'correction', entry: entry.id, player: entry.player_id })}>{body}</button> : restorable ? <button className="entry-row" aria-label={spoken('Deleted')} onClick={() => open({ kind: 'restore-entry', entry: entry.id, player: entry.player_id })}>{body}</button> : awaiting ? <button className="entry-row" aria-disabled="true" aria-label={spoken('Delete pending')} onClick={event => event.preventDefault()}>{body}</button> : <div className="entry-row">{body}</div>}</li>;
+    const cashTone = cancelled || status === 'void' ? '' : entry.kind === 'payment_in' ? ' entry-in entry-cash' : entry.kind === 'payment_out' ? ' entry-out entry-cash' : '';
+    const wideAmount = shownAmount.length > 12;
+    const body = <><span className="entry-main"><span className={`entry-title${cancelled ? ' voided' : ''}`}>{!onlyPlayer && name && <><strong className="entry-player">{name}</strong><span className="entry-separator"> · </span></>}<span className="entry-label">{label}</span></span><small>{time}{entry.note ? ` · ${entry.note}` : ''}</small></span><span className="entry-side" data-full={wideAmount || undefined}><FitText as="strong" className={`money-value entry-amount${cancelled ? ' voided' : cashTone}`} text={shownAmount} />{statusText && <span className={`entry-status${cancelled ? ` entry-tag tag-${status}` : ''}`}>{statusText}{restorable && <span className="entry-restore"> · Restore</span>}</span>}</span></>;
+    // Keep interactive delete/restore states on the same <button> node so closing the sheet returns focus to this row.
+    return <li key={entry.id} data-testid={`entry-${entry.id}`} className={cancelled ? 'is-voided' : undefined}>{editable ? <button type="button" className="entry-row" aria-label={spoken('Correct')} onClick={() => open({ kind: 'correction', entry: entry.id, player: entry.player_id })}>{body}</button> : restorable ? <button type="button" className="entry-row" aria-label={spoken('Deleted')} onClick={() => open({ kind: 'restore-entry', entry: entry.id, player: entry.player_id })}>{body}</button> : awaiting ? <button type="button" className="entry-row" aria-disabled="true" aria-label={spoken('Delete pending')} onClick={event => event.preventDefault()}>{body}</button> : <div className="entry-row">{body}</div>}</li>;
   })}</ul></section>;
 });
 export function PlayerSheet({ playerId }: { playerId: string }) {
@@ -320,12 +323,18 @@ export function PlayerSheet({ playerId }: { playerId: string }) {
   const balance = BigInt(player.balance_minor);
   const computedLead = player.state === 'playing' ? 'cash' : player.state === 'cashed_out' ? balance !== 0n ? 'pay' : '' : 'buy';
   const cashedOut = player.state === 'cashed_out';
-  const result = cashedOut ? BigInt(player.result_minor) : 0n;
+  const hasCashOut = useMemo(() => {
+    const mark = entryMarks(state!.entries);
+    return state!.entries.some(entry => entry.player_id === playerId && entry.kind === 'cash_out' && mark(entry) === 'live');
+  }, [state!.entries, playerId]);
   const writable = state!.session.status === 'open';
+  const absBalance = balance === 0n ? '' : money(String(balance > 0n ? balance : -balance), currency);
+  const paymentWord = balance > 0n ? 'Collect' : balance < 0n ? 'Pay' : 'Record payment';
+  const paymentAccessible = balance > 0n ? `Collect ${absBalance} from ${player.display_name}` : balance < 0n ? `Pay ${absBalance} to ${player.display_name}` : 'Record payment';
   const choices = [
-    { key: 'buy', label: 'Buy-in', go: () => open({ kind: 'money', player: playerId }) },
+    { key: 'buy', label: cashedOut ? 'Re-enter' : 'Buy-in', go: () => open({ kind: 'money', player: playerId }) },
     ...(cashedOut ? [] : [{ key: 'cash', label: 'Cash out', go: () => open({ kind: 'cash_out', player: playerId }) }]),
-    { key: 'pay', label: balance > 0n ? `Collect ${money(String(balance), currency)} from ${player.display_name}` : balance < 0n ? `Pay ${money(String(-balance), currency)} to ${player.display_name}` : 'Record payment', go: () => open({ kind: balance < 0n ? 'payment_out' : 'payment_in', player: playerId, amount: balance === 0n ? undefined : String(balance < 0n ? -balance : balance) }) },
+    { key: 'pay', label: paymentWord, amount: absBalance, accessibleName: paymentAccessible, go: () => open({ kind: balance < 0n ? 'payment_out' : 'payment_in', player: playerId, amount: balance === 0n ? undefined : String(balance < 0n ? -balance : balance) }) },
     { key: 'expense', label: 'Tips and meals', go: () => open({ kind: 'expense', player: playerId }) },
   ];
   // Keep the opened primary action fixed while the sheet stays open so a background poll cannot swap Buy-in and Cash out under a tap.
@@ -333,17 +342,38 @@ export function PlayerSheet({ playerId }: { playerId: string }) {
   if (openedLead.current.playerId !== playerId) openedLead.current = { playerId, lead: computedLead };
   const pinnedLead = openedLead.current.lead;
   const lead = pinnedLead === '' || choices.some(choice => choice.key === pinnedLead) ? pinnedLead : computedLead;
-  const summaryWide = [money(player.bought_in_minor, currency), cashedOut ? money(player.cashed_out_minor, currency) : '', cashedOut ? resultMoney(player.result_minor, currency) : ''].some(text => text.length > 10);
   const primary = choices.find(choice => choice.key === lead);
   const secondary = choices.filter(choice => choice !== primary);
+  const stateWord = player.state === 'seated' ? 'Not bought in' : player.state === 'playing' ? 'Playing' : 'Cashed out';
+  const played = player.duration_ms !== null && BigInt(player.duration_ms) > 0n && BigInt(player.duration_ms) < 60000n ? '< 1 min' : duration(player.duration_ms);
   return <div className="player-sheet">
-    <div className={`player-hero${balance === 0n ? ' settled' : ''}`}><PlayerAvatar name={player.display_name} size="lg" />{balance !== 0n ? <><p className="player-hero-label">{balance > 0n ? 'Owes the bank' : 'Bank owes'}</p><FitText as="strong" className={`money-value player-hero-amount ${balance > 0n ? 'owe' : 'owed'}`} text={money(String(balance > 0n ? balance : -balance), currency)} /></> : <p className="status-pill">{player.state === 'seated' ? 'Not bought in' : 'Paid up'}</p>}<p className="player-hero-state">{player.state === 'seated' ? 'Seated' : player.state === 'playing' ? 'Playing' : 'Cashed out'}</p></div>
-    <dl className={`player-summary${summaryWide ? ' summary-wide' : ''}`}><div><dt>Bought in</dt><dd><FitText className="money-value" text={money(player.bought_in_minor, currency)} /></dd></div><div><dt>Cashed out</dt><dd>{cashedOut ? <FitText className="money-value" text={money(player.cashed_out_minor, currency)} /> : <span className="ledger-dash"><span className="sr-only">Not cashed out </span>—</span>}</dd></div><div><dt>Net</dt><dd>{cashedOut ? <FitText className={`money-value tone-${result > 0n ? 'up' : result < 0n ? 'down' : 'even'}`} text={resultMoney(player.result_minor, currency)} /> : <span className="ledger-dash"><span className="sr-only">Not final </span>—</span>}</dd></div></dl>
-    <dl className="player-time"><div><dt>Time played</dt><dd className="tabular">{player.duration_ms !== null && BigInt(player.duration_ms) > 0n && BigInt(player.duration_ms) < 60000n ? '< 1 min' : duration(player.duration_ms)}</dd></div></dl>
-    {writable && secondary.length > 0 && <div className="action-grid">{secondary.map(choice => <button key={choice.key} type="button" className={choice.key === 'pay' && balance !== 0n ? `payment-action ${balance > 0n ? 'collect' : 'pay'}` : undefined} data-testid={choice.key === 'pay' ? 'player-payment-action' : undefined} onClick={choice.go}>{choice.label}</button>)}</div>}
+    <div className="player-detail-head">
+      <PlayerAvatar name={player.display_name} />
+      <div className="player-detail-status">
+        {balance !== 0n ? <div className="player-detail-balance">
+          <p className={`player-balance-verb ${balance > 0n ? 'owe' : 'owed'}`}>{balance > 0n ? 'Owes bank' : 'Bank owes'}</p>
+          <Amount text={absBalance} balance tone={balance > 0n ? 'collect' : 'pay'} />
+        </div> : <p className="player-detail-settled">{player.state === 'seated' ? 'Not bought in' : 'Paid up'}</p>}
+        {player.state !== 'seated' && <StatusText>{stateWord}</StatusText>}
+      </div>
+    </div>
+    <div className="player-facts"><FlatList>
+      <FlatRow label="Bought in" value={<Amount text={money(player.bought_in_minor, currency)} />} />
+      <FlatRow label="Cashed out" value={cashedOut || hasCashOut ? <Amount text={money(player.cashed_out_minor, currency)} /> : <StatusText><span className="sr-only">Not cashed out </span>—</StatusText>} />
+      <FlatRow label="Net" value={cashedOut ? <Amount text={resultMoney(player.result_minor, currency)} /> : <StatusText>Not final</StatusText>} />
+      <FlatRow label="Time played" value={<span className={`player-fact-value tabular${player.duration_ms === null ? ' muted' : ''}`}>{played}</span>} />
+    </FlatList></div>
+    {writable && secondary.length > 0 && <div className="player-detail-actions"><FlatList>{secondary.map(choice => <FlatRow
+      key={choice.key}
+      label={choice.label}
+      accessibleName={choice.accessibleName}
+      testId={choice.key === 'pay' ? 'player-payment-action' : undefined}
+      value={<>{choice.amount && <Amount text={choice.amount} tone={balance > 0n ? 'collect' : 'pay'} />}<ChevronRightIcon /></>}
+      onOpen={choice.go}
+    />)}</FlatList></div>}
     <Activity state={state!} onlyPlayer={playerId} />
     {writable && <RemovePlayer playerId={playerId} />}
-    {writable && primary && <div className="sticky-action"><button key={primary.key} type="button" className="primary wide" data-testid={primary.key === 'pay' ? 'player-payment-action' : undefined} onClick={primary.go}>{primary.label}</button></div>}
+    {writable && primary && <div className="sticky-action"><button key={primary.key} type="button" className="primary wide" data-testid={primary.key === 'pay' ? 'player-payment-action' : undefined} aria-label={primary.accessibleName} onClick={primary.go}>{primary.amount ? (primary.amount.length > 12 ? <><span>{primary.label} </span><FitText as="span" className="money-value" text={primary.amount} /></> : <>{primary.label} <span className="money-value">{primary.amount}</span></>) : primary.label}</button></div>}
   </div>;
 }
 function RemovePlayer({ playerId }: { playerId: string }) {
@@ -656,7 +686,7 @@ export function CorrectionSheet({ entryId }: { entryId: string }) {
   }
   if (!draft.ready) return draft.error ? <ErrorText text={draft.error} /> : <p>Restoring draft…</p>;
   if (draft.submitted) return <DraftRecovery pending={busy} notice={draft.error} recover={() => draft.reconcile()} recovered={() => open(null)} />;
-  return <form className="sheet-form" noValidate onSubmit={event => { event.preventDefault(); if (!confirmingDelete) void save(); }}><div className="form-body"><EntrySummary kind={entryLabels[entry.kind]} name={name} shown={shown} method={entry.method ? methodLabel(entry.method) : null} />{confirmingDelete ? <section className="confirmation-panel" role="alertdialog" aria-label="Delete entry" tabIndex={-1} ref={deletePanel}><h3>Delete {name}'s <span className="money-value">{shown}</span> {entryNouns[entry.kind]}?</h3><p>Totals update right away.</p></section> : <><p className="hint">The original stays in the ledger, marked Voided, with a replacement alongside it.</p><div className="amount-field"><label htmlFor={amountId}>Replacement amount</label><div className="amount-input-wrap"><input id={amountId} ref={amountInput} className="amount-input" inputMode="decimal" aria-invalid={!!amountError} aria-describedby={amountError ? 'replacement-amount-error' : undefined} value={amount} onClick={prefilled.tap} onChange={event => { prefilled.touch(); setAmount(event.target.value); setAmountError(''); }} required />{amount !== '' && <ClearAmount clear={() => { prefilled.touch(); setAmount(''); setAmountError(''); setError(''); amountInput.current?.focus(); }} disabled={busy} />}</div></div>{amountError && <p id="replacement-amount-error" className="error field-error" role="alert">{amountError}</p>}{payment && <PaymentMethods label="Replacement method" value={method} change={setMethod} />}<label>Entry time<input ref={timeInput} type="datetime-local" step="1" data-testid="correction-time" {...timeBounds} aria-invalid={!!timeError} aria-describedby={timeError ? 'correction-time-error' : undefined} value={time} onChange={event => { setTime(event.target.value); setTimeError(checkTime(event.target.value)); }} /></label>{timeError && <p id="correction-time-error" className="error field-error" data-testid="correction-time-error" role="alert">{timeError}</p>}</>}</div><footer className="form-actions"><ErrorText text={draft.error || error} />{confirmingDelete ? <div className="confirm-actions"><button key="keep-entry" type="button" disabled={busy} onClick={event => { event.preventDefault(); setConfirmingDelete(false); }}>Keep entry</button><button key="confirm-delete" className="danger" type="button" disabled={busy} onClick={event => { event.preventDefault(); void remove(); }}>Confirm delete</button></div> : <><button key="save-correction" type="submit" className={`primary wide${timeError ? ' is-blocked' : ''}`} aria-describedby={timeError ? 'correction-time-error' : undefined} disabled={busy}>Save correction</button><button key="request-delete" className="quiet-danger" type="button" disabled={busy} onClick={event => { event.preventDefault(); setConfirmingDelete(true); }}>Delete entry</button></>}</footer></form>;
+  return <form className="sheet-form" noValidate onSubmit={event => { event.preventDefault(); if (!confirmingDelete) void save(); }}><div className="form-body"><EntrySummary kind={entryLabels[entry.kind]} name={name} shown={shown} method={entry.method ? methodLabel(entry.method) : null} tone={entry.kind === 'payment_in' ? 'positive' : entry.kind === 'payment_out' ? 'pay' : 'result'} />{confirmingDelete ? <section className="confirmation-panel" role="alertdialog" aria-label="Delete entry" tabIndex={-1} ref={deletePanel}><h3>Delete {name}'s <span className="money-value">{shown}</span> {entryNouns[entry.kind]}?</h3><p>Totals update right away.</p></section> : <FieldGroup><div className="amount-field"><label htmlFor={amountId}>Replacement amount</label><div className="amount-input-wrap"><input id={amountId} ref={amountInput} className="amount-input" inputMode="decimal" aria-invalid={!!amountError} aria-describedby={amountError ? 'replacement-amount-error' : undefined} value={amount} onClick={prefilled.tap} onChange={event => { prefilled.touch(); setAmount(event.target.value); setAmountError(''); }} required />{amount !== '' && <ClearAmount clear={() => { prefilled.touch(); setAmount(''); setAmountError(''); setError(''); amountInput.current?.focus(); }} disabled={busy} />}</div></div>{amountError && <p id="replacement-amount-error" className="error field-error" role="alert">{amountError}</p>}{payment && <PaymentMethods label="Replacement method" value={method} change={setMethod} />}<label>Entry time<input ref={timeInput} type="datetime-local" step="1" data-testid="correction-time" {...timeBounds} aria-invalid={!!timeError} aria-describedby={timeError ? 'correction-time-error' : undefined} value={time} onChange={event => { setTime(event.target.value); setTimeError(checkTime(event.target.value)); }} /></label>{timeError && <p id="correction-time-error" className="error field-error" data-testid="correction-time-error" role="alert">{timeError}</p>}<p className="hint">The original stays in the ledger, marked Voided, with a replacement alongside it.</p><button key="request-delete" className="quiet-danger" type="button" disabled={busy} onClick={event => { event.preventDefault(); setConfirmingDelete(true); }}>Delete entry</button></FieldGroup>}</div><footer className="form-actions"><ErrorText text={draft.error || error} />{confirmingDelete ? <div className="confirm-actions"><button key="keep-entry" type="button" disabled={busy} onClick={event => { event.preventDefault(); setConfirmingDelete(false); }}>Keep entry</button><button key="confirm-delete" className="danger" type="button" disabled={busy} onClick={event => { event.preventDefault(); void remove(); }}>Confirm delete</button></div> : <button key="save-correction" type="submit" className={`primary wide${timeError ? ' is-blocked' : ''}`} aria-describedby={timeError ? 'correction-time-error' : undefined} disabled={busy}>Save correction</button>}</footer></form>;
 }
 export function RestoreEntrySheet({ entryId }: { entryId: string }) {
   const { state, mutate, open, notify, online } = useClient();
@@ -675,8 +705,8 @@ export function RestoreEntrySheet({ entryId }: { entryId: string }) {
     try { await mutate(`/api/sessions/${state!.session.id}/entries/${entryId}/restore`, { op_id: crypto.randomUUID() }); notify(`Restored ${entryNouns[entry!.kind]} · ${name} · ${shown}`, { playerId: entry!.player_id, entryId }, y); open(null); }
     catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not restore entry'); setBusy(false); }
   }
-  return <><EntrySummary kind={entryLabels[entry.kind]} name={name} shown={shown} method={entry.method ? methodLabel(entry.method) : null} tag="Deleted" /><p className="hint">Deleted{deletion ? ` at ${new Date(deletion.created_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}. It doesn’t count toward totals.</p><ErrorText text={error} /><div className="sticky-action">{!online && <p>Reconnect to restore.</p>}<button className="primary wide" disabled={busy || !online} onClick={() => { void restore(); }}>{busy ? 'Restoring…' : 'Restore entry'}</button></div></>;
+  return <div className="restore-entry-sheet"><EntrySummary kind={entryLabels[entry.kind]} name={name} shown={shown} method={entry.method ? methodLabel(entry.method) : null} tag="Deleted" tone="muted" /><p className="hint">Deleted{deletion ? ` at ${new Date(deletion.created_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}. It doesn’t count toward totals.</p><ErrorText text={error} /><div className="sticky-action">{!online && <p>Reconnect to restore.</p>}<button type="button" className="primary wide" disabled={busy || !online} onClick={() => { void restore(); }}>{busy ? 'Restoring…' : 'Restore entry'}</button></div></div>;
 }
-function EntrySummary({ kind, name, shown, method, tag }: { kind: string; name: string; shown: string; method: string | null; tag?: string }) {
-  return <div className="correction-summary"><PlayerAvatar name={name} size="sm" /><p className="correction-summary-text"><span className="correction-title">{kind} · {name}</span>{(method || tag) && <span className="correction-meta">{method}{tag && <span className="entry-tag tag-deleted">{tag}</span>}</span>}</p><strong className="money-value correction-amount">{shown}</strong></div>;
+function EntrySummary({ kind, name, shown, method, tag, tone = 'result' }: { kind: string; name: string; shown: string; method: string | null; tag?: string; tone?: 'result' | 'positive' | 'pay' | 'muted' }) {
+  return <div className="correction-summary"><PlayerAvatar name={name} size="sm" /><div className="correction-summary-text"><span className="correction-title">{kind} · {name}</span>{(method || tag) && <span className="correction-meta">{method}{method && tag ? ' · ' : ''}{tag && <span className="entry-tag tag-deleted">{tag}</span>}</span>}</div><Amount text={shown} tone={tone} /></div>;
 }

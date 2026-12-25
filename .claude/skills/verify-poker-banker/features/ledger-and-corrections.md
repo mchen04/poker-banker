@@ -47,4 +47,4 @@ Preconditions:
 - Entries marked Not saved yet do not change confirmed totals. Do not confuse an offline draft with a confirmed ledger row.
 - The built-in drive's successful execution proves only the entry points present in its evidence; it does not automatically verify the other feature files.
 
-Activity retains the complete newest-first ledger. `e2e/activity-history.spec.ts` covers 106 entries, oldest-entry correction, player-filtered voids and anonymous viewing.
+Activity retains the complete newest-first ledger once entries exist and stays hidden when empty so recovery panels remain clear. `e2e/activity-history.spec.ts` covers 106 entries, oldest-entry correction, player-filtered Timeline voids, hidden empty Activity, latest Undo restore, payment direction colors, preserved correction timing, flattened player detail and keyboard edit clearance, focus on delete, narrow 200% zoom fit and closed/anonymous viewing.

@@ -1,7 +1,3 @@
-style.css .action-grid .payment-action.collect { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--outstanding) 55%, transparent) }
-style.css .action-grid .payment-action.pay { box-shadow: inset 0 0 0 1px var(--owe-border) }
-style.css .action-grid button { min-height: 48px }
-style.css .activity > .empty-line { min-height: 64px; border: 1px solid var(--line) }
 style.css .amount-clear .icon { width: 20px; height: 20px }
 style.css .amount-clear { right: 2px; width: 44px }
 style.css .amount-clear:disabled { opacity: .5 }
@@ -40,10 +36,6 @@ style.css .confirm-lines li { gap: 2px var(--space-2); padding: 6px var(--space-
 style.css .confirm-lines { gap: 1px; border: 1px solid var(--line) }
 style.css .confirmation-panel h3, .sheet .confirmation-panel > h3 { font-weight: 600 }
 style.css .confirmation-panel { border: 1px solid var(--line) }
-style.css .correction-amount { font-weight: 700 }
-style.css .correction-meta { gap: 2px var(--space-2) }
-style.css .correction-summary { border: 1px solid var(--line) }
-style.css .correction-title { font-weight: 600 }
 style.css .count-caption { margin-top: 2px }
 style.css .count-caption.has-error .count-state { margin-right: 4px }
 style.css .count-state { font-weight: 600 }
@@ -53,14 +45,6 @@ style.css .count-stepper { border: 1px solid var(--line-strong) }
 style.css .denomination-field input { padding: 8px var(--space-2); border: 1px solid var(--line-strong); font-size: 1rem }
 style.css .draft-recovery .draft-recovery-title { font-weight: 650 }
 style.css .draft-recovery { border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent) }
-style.css .entry-amount { font-weight: 500 }
-style.css .entry-amount.entry-cash { font-weight: 700 }
-style.css .entry-list li + li { border-top: 1px solid var(--line) }
-style.css .entry-list { border: 1px solid var(--line) }
-style.css .entry-player { font-weight: 600 }
-style.css .entry-row { font-weight: 400 }
-style.css .entry-side .entry-tag { margin: 2px 0 0 }
-style.css .entry-tag { font-weight: 650; letter-spacing: .01em }
 style.css .eyebrow { font-weight: 600 }
 style.css .field-currency { font-weight: 400 }
 style.css .filter-trigger { font-weight: 600 }
@@ -135,16 +119,6 @@ style.css .player-avatar-badge svg { width: 12px; height: 12px; stroke-width: 3 
 style.css .player-avatar-badge { top: -2px; right: -4px; width: 18px; height: 18px; box-shadow: 0 0 0 2px var(--surface) }
 style.css .player-avatar.avatar-lg { width: 56px; height: 56px }
 style.css .player-avatar.avatar-sm { width: 32px; height: 32px }
-style.css .player-hero { gap: 2px }
-style.css .player-hero-amount { font-size: 2.5rem; line-height: 3rem; font-weight: 700; letter-spacing: -.02em }
-style.css .player-hero-label { font-weight: 600 }
-style.css .player-summary > div + div { border-left: 1px solid var(--line) }
-style.css .player-summary dd { margin: 2px 0 0; font-weight: 650 }
-style.css .player-summary dt { font-weight: 600 }
-style.css .player-summary { border-block: 1px solid var(--line) }
-style.css .player-summary.summary-wide > div + div { border-top: 1px solid var(--line) }
-style.css .player-time > div { border-bottom: 1px solid var(--line) }
-style.css .player-time dd { font-weight: 600 }
 style.css .quick-amounts button .money-value { margin-left: 2px }
 style.css .quick-amounts button { box-shadow: inset 0 0 0 1px var(--control-border); font-weight: 600 }
 style.css .quick-amounts button.is-active { box-shadow: inset 0 0 0 1px var(--accent-border) }
@@ -244,7 +218,6 @@ style.css .stack-tag-rail { height: 26px; margin: 0 0 2px }
 style.css .stack-tag-rail.is-flow { gap: 3px; min-height: 26px }
 style.css .stack-tag.is-removed { opacity: .45 }
 style.css .stack-tag.is-selected, .stack-badge.is-selected { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--selected-ring) }
-style.css .status-pill { min-height: 32px; font-weight: 650 }
 style.css .summary-card { border: 1px solid var(--line) }
 style.css .summary-label { margin-bottom: 2px; font-weight: 600 }
 style.css .summary-value { font-weight: 700; letter-spacing: -.02em }
