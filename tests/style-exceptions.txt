@@ -43,8 +43,6 @@ style.css .count-stepper button { font-size: 1.25rem }
 style.css .count-stepper input { padding: 0 2px; border-inline: 1px solid var(--line); font-size: 1rem }
 style.css .count-stepper { border: 1px solid var(--line-strong) }
 style.css .denomination-field input { padding: 8px var(--space-2); border: 1px solid var(--line-strong); font-size: 1rem }
-style.css .draft-recovery .draft-recovery-title { font-weight: 650 }
-style.css .draft-recovery { border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent) }
 style.css .eyebrow { font-weight: 600 }
 style.css .field-currency { font-weight: 400 }
 style.css .filter-trigger { font-weight: 600 }
@@ -71,9 +69,6 @@ style.css .money-actions { z-index: 2 }
 style.css .money-amount-error { padding: 6px var(--space-2) }
 style.css .money-fields, .form-body, .close-blockers { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent) }
 style.css .money-player { font-weight: 650 }
-style.css .outbox h2::before { width: 8px; height: 8px }
-style.css .outbox li { border-top: 1px solid var(--line) }
-style.css .outbox { border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent) }
 style.css .payment-default { font-weight: 600 }
 style.css .payment-methods .paid-toggle { gap: 2px; padding: 2px; box-shadow: inset 0 0 0 1px var(--control-border) }
 style.css .payment-methods button { font-weight: 500 }
@@ -127,10 +122,6 @@ style.css .recover-list li { min-height: 56px; padding: 6px var(--space-3) 6px v
 style.css .recover-list summary { font-weight: 600 }
 style.css .recover-list ul { border: 1px solid var(--line) }
 style.css .recover-list.deleted-card { border: 1px solid var(--line) }
-style.css .recovered-editor > label:not(.check) { font-weight: 600 }
-style.css .recovered-fields > div { border-bottom: 1px solid var(--line) }
-style.css .recovered-fields dd { font-weight: 600 }
-style.css .recovered-fields dt { font-weight: 500 }
 style.css .recovery-actions { z-index: 2 }
 style.css .recovery-actions.has-retry { border-top: 1px solid var(--line) }
 style.css .recovery-codes + .error { border: 1px solid color-mix(in srgb, var(--warning) 32%, transparent) }
@@ -222,12 +213,10 @@ style.css .summary-card { border: 1px solid var(--line) }
 style.css .summary-label { margin-bottom: 2px; font-weight: 600 }
 style.css .summary-value { font-weight: 700; letter-spacing: -.02em }
 style.css .uncertain-note { gap: 2px }
-style.css .update-banner { font-weight: 600 }
 style.css .viewer-label { padding: 2px var(--space-3); box-shadow: inset 0 0 0 1px var(--line); font-weight: 600 }
 style.css .viewer-label::before { width: 6px; height: 6px }
 style.css .viewer-unavailable { min-height: min(70dvh, 36rem) }
 style.css .viewer-unavailable-card { max-width: 26rem }
-style.css .warning { border: 1px solid color-mix(in srgb, currentColor 32%, transparent) }
 style.css .welcome button { min-height: 48px }
 style.css .welcome h1 { font-weight: 600 }
 style.css .welcome { border: 1px solid var(--line) }
