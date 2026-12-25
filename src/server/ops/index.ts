@@ -4,11 +4,12 @@ import { ApiError } from '../errors.js';
 import { command, readSnapshot, type Queryable } from '../store.js';
 import { entryOps } from './entries.js';
 import { playerOps } from './players.js';
+import { proposalOps } from './proposals.js';
 import { seatOps } from './seats.js';
 import { sessionOps } from './sessions.js';
 import type { AnyOpSpec, AssistantPolicy, OpGroup, OpKind, RunOpContext } from './types.js';
 
-export const OPS = { ...sessionOps, ...seatOps, ...entryOps, ...playerOps } as const;
+export const OPS = { ...sessionOps, ...seatOps, ...entryOps, ...playerOps, ...proposalOps } as const;
 
 export type OpMap = typeof OPS;
 export type OpName = keyof OpMap;
@@ -51,10 +52,17 @@ export async function runOp<K extends OpName>(ctx: RunOpContext, name: K, rawInp
     if (ctx.db) return await exec(ctx.db) as OpOutput<K>;
     return (op.snapshot ? await readSnapshot(ctx.pool, exec) : await exec(ctx.pool)) as OpOutput<K>;
   }
+  if (op.managesTransaction) {
+    if (ctx.db) throw new ApiError(400, 'invalid_request', 'This operation manages its own transaction');
+    return await op.run({ pool: ctx.pool, bankerId: ctx.bankerId, source: ctx.source, now: ctx.now }, input) as OpOutput<K>;
+  }
   const exec = (db: Transaction) => op.run({ db, bankerId: ctx.bankerId, source: ctx.source, now: ctx.now }, input);
-  if (ctx.db) return await exec(ctx.db) as OpOutput<K>;
-  if (ctx.idempotency) return (await command(ctx.pool, ctx.bankerId, ctx.idempotency.opId, ctx.idempotency.request, exec)).body as OpOutput<K>;
-  return await transaction(ctx.pool, exec) as OpOutput<K>;
+  const output = ctx.db
+    ? await exec(ctx.db)
+    : ctx.idempotency
+      ? (await command(ctx.pool, ctx.bankerId, ctx.idempotency.opId, ctx.idempotency.request, exec)).body
+      : await transaction(ctx.pool, exec);
+  return (ctx.source === 'assistant' ? sanitizeForAssistant(output) : output) as OpOutput<K>;
 }
 
 export * from './types.js';
@@ -62,3 +70,5 @@ export * from './paging.js';
 export { runSessionGet, runSessionsDeleted, runSessionsList, type DeletedSessionSummary, type SessionSummary } from './sessions.js';
 export { runPlayersDeleted, runPlayersList, type DeletedPlayerSummary } from './players.js';
 export type { EntryListItem } from './entries.js';
+export type { ProposalApprovalResult, ProposalRecord, ProposalStatus, ProposalSummary } from './proposals.js';
+export type { ProposalPreview, ProposalStep, ProposalStepFailure, ProposalWarning, ProposalWarningCode } from './proposal-engine.js';
