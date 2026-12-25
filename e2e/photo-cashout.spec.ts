@@ -1292,7 +1292,7 @@ test.describe('Photo cash out', () => {
     await expect(page.getByTestId('photo-confirm')).toBeVisible();
     await page.getByTestId('photo-confirm').click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    if (!(await second.getByTestId('photo-confirm').count()) && !(await second.getByTestId('photo-draft-conflict').count())) await second.getByTestId('photo-review').click();
+    if (!(await second.getByTestId('photo-confirm').count()) && !(await second.getByTestId('photo-draft-conflict').count()) && await second.getByTestId('photo-review').isEnabled()) await second.getByTestId('photo-review').click({ force: true });
     if (await second.getByTestId('photo-confirm').count() && !(await second.getByTestId('photo-draft-conflict').count()) && await second.getByTestId('photo-confirm').isEnabled()) await second.getByTestId('photo-confirm').click({ force: true });
     await expect(second.getByTestId('photo-draft-conflict')).toBeVisible();
     await expect(second.getByTestId('photo-draft-conflict')).toBeInViewport();
@@ -1304,6 +1304,8 @@ test.describe('Photo cash out', () => {
       await expect(second.getByTestId('photo-total')).not.toContainText('Unconfirmed total');
       await expect(second.getByTestId('photo-total')).toContainText('Cash-out total');
       await expect(second.getByTestId('photo-review')).toBeDisabled();
+    } else {
+      await expect(second.getByTestId('photo-confirm')).toBeDisabled();
     }
     await expect(second.getByRole('dialog')).toHaveCount(1);
     const cashOuts = (await current(page)).entries.filter(entry => entry.kind === 'cash_out');
@@ -1340,15 +1342,16 @@ test.describe('Photo cash out', () => {
     await second.getByTestId('photo-line-count-2').fill('4');
     await second.getByTestId('photo-line-denomination-2').fill('5');
     await second.getByTestId('photo-completeness').check();
-    await second.getByTestId('photo-review').click();
-    await expect(second.getByTestId('photo-confirm')).toBeVisible();
     await expect(second.getByTestId('photo-draft-conflict')).toBeVisible();
     await expect(second.getByTestId('photo-draft-conflict')).toBeInViewport();
     expect(await second.getByTestId('photo-draft-conflict').evaluate(element => Boolean(element.closest('footer')))).toBe(true);
     await expect(second.getByRole('button', { name: 'Continue with this draft' })).toBeInViewport();
-    await expect(second.getByTestId('photo-confirm')).toBeDisabled();
+    await expect(second.getByTestId('photo-review')).toBeDisabled();
     await second.getByRole('button', { name: 'Continue with this draft' }).click();
     await expect(second.getByTestId('photo-draft-conflict')).toHaveCount(0);
+    await expect(second.getByTestId('photo-review')).toBeEnabled();
+    await second.getByTestId('photo-review').click();
+    await expect(second.getByTestId('photo-confirm')).toBeVisible();
     await expect(second.getByTestId('photo-confirm')).toBeEnabled();
     await second.getByTestId('photo-back').click();
     await expect(second.locator('.photo-stage')).toBeVisible();

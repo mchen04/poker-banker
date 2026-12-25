@@ -668,7 +668,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   const invalidCount = invalidValueCount(photo.lines);
   const verifiedReady = photo.lines.length > 0 && !overflow && draft.ready && unverifiedCount === 0 && countIssues === 0 && invalidCount === 0 && photo.completenessConfirmed;
   const countPending = unconfirmedCountCount(photo.lines);
-  const readyToReview = verifiedReady && !draft.reviewRequired;
+  const readyToReview = verifiedReady && !draft.reviewRequired && !draftConflict;
   const valuePending = unconfirmedValueCount(photo.lines);
   const error = photo.error || localError;
   const conflict = draft.reviewRequired || draftConflict;
@@ -760,7 +760,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
 
   if (photo.phase === 'review') {
     return <Sheet title={title} close={close} leadingClose className="photo-cashout">
-      <form className="photo-form money-form" noValidate onSubmit={event => { event.preventDefault(); setReviewAttempted(true); dispatch({ type: 'review' }); }} onKeyDown={event => { if (event.key === 'Enter' && event.target instanceof HTMLInputElement) setReviewAttempted(true); }}>
+      <form className="photo-form money-form" noValidate onSubmit={event => { event.preventDefault(); setReviewAttempted(true); if (conflict) return; dispatch({ type: 'review' }); }} onKeyDown={event => { if (event.key === 'Enter' && event.target instanceof HTMLInputElement) setReviewAttempted(true); }}>
         <div className="photo-fields money-fields photo-review" ref={fieldsRef}>
           <div className="photo-review-bar">
             <div className="money-who"><PlayerAvatar name={player.display_name} size="sm" /><p className="money-player" data-testid="photo-player" title={player.display_name}>{player.display_name}</p></div>
