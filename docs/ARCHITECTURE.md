@@ -187,7 +187,7 @@ Polling, not sockets. Neon's pooled connections cannot `LISTEN`, and Vercel func
 - Submitting moves the draft into the outbox with its `op_id`. The outbox sends in order per session and retries with backoff when online. Entries the server has not acknowledged show as "Not saved yet" and are excluded from totals. A server rejection keeps the item, shows the reason, and offers retry or discard.
 - `snapshots` holds the last `SessionState` per session so the app opens offline read-only.
 - `navigator.storage.persist()` is requested after sign-in.
-- Signing out clears that banker's drafts, outbox and snapshots after confirming nothing unsent remains, or after explicit discard of the current work. The sheet tracks changes, and the clearing transaction compares the accepted work again before deleting anything. New work invalidates earlier discard consent. If work arrives while logout is in flight, it remains local and the banker can sign in again to review it.
+- Signing out clears that banker's drafts, outbox and snapshots after confirming nothing unsent remains, or after explicit discard of the current work. The sheet tracks changes, and the clearing transaction compares the accepted work again before deleting anything. New work invalidates earlier discard consent. If work arrives while logout is in flight, it remains local and the banker can sign in again to review it. When the server rejects authentication with `401` (at cold start or during a session), the client clears that banker's saved identity, remembered session, display setting and offline snapshots so the table cannot reopen offline, while preserving unsent drafts and outbox entries under that banker's ID for when they sign back in.
 
 ## Service worker and updates
 
@@ -266,7 +266,7 @@ Location and game are optional free text with suggestions from the banker's past
 
 ### Result display
 
-- A per-device toggle with Total, Per hour and BB, stored in `localStorage`. It changes display only.
+- A per-device toggle with Total, Per hour and BB, stored per banker in `localStorage` and cleared on sign-out and `401` revocation (viewers do not share it). It changes display only.
 - Per hour is `result_minor * 3_600_000 / duration_ms`, computed with integers and rounded half-even at display. Without a positive duration it shows "No time recorded".
 - Big blinds is `result_minor / big_blind_minor` to two decimals. Without a blind it shows "No big blind set".
 - Labels keep net result, gross cash-out and outstanding payments distinct.

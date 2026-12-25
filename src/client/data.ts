@@ -88,7 +88,8 @@ export function invalidateBankerWork(banker: string): void {
   for (const controller of ownerRequests.get(banker) ?? []) controller.abort();
 }
 export function resumeBankerWork(banker: string): void {
-  if (blockedOwners.has(banker)) invalidateBankerWork(banker);
+  // Always advance generation so any in-flight snapshot clear from a prior reset aborts before deleting new sign-in data.
+  invalidateBankerWork(banker);
   blockedOwners.delete(banker);
 }
 export function blockBankerWork(banker: string): void {
@@ -218,6 +219,9 @@ async function http<T>(path: string, method: string, body: unknown, consume: (re
       const unchanged = response.status === 304 && unchangedPoll && method === 'GET' && body === undefined;
       if (!owner && response.status === 401) {
         controller.abort();
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+          window.dispatchEvent(Object.assign(new Event('pb-unauthorized'), { detail: { bankerId: banker } }));
+        }
         throw new ApiError('Sign in to continue', 401, 'unauthorized');
       }
       if ((!owner && !unchanged) || (response.status === 304 && !unchanged) || [204, 205].includes(response.status) || method === 'HEAD') {
@@ -1020,6 +1024,48 @@ export async function listSnapshots(banker: string): Promise<SessionState[]> {
   }
   return states;
 }
+export async function clearBankerSnapshots(banker: string): Promise<void> {
+  if (!banker) return;
+  const epoch = generation(banker);
+  const db = await storage();
+  if (generation(banker) !== epoch) return;
+  const transaction = db.transaction('snapshots', 'readwrite');
+  const done = complete(transaction);
+  const store = transaction.objectStore('snapshots');
+  const records = await req(store.getAll()) as SnapshotRecord[];
+  if (generation(banker) !== epoch) { await done; return; }
+  for (const record of records) {
+    if (record?.banker_id === banker || (typeof record?.key === 'string' && record.key.startsWith(`${banker}/`))) store.delete(record.key);
+  }
+  await done;
+}
+export function storedBankerId(): string | undefined {
+  try {
+    const stored = JSON.parse(localStorage.getItem('pb-banker') ?? 'null') as { id?: unknown } | null;
+    return typeof stored?.id === 'string' && stored.id ? stored.id : undefined;
+  } catch { return undefined; }
+}
+export function clearStoredBanker(bankerId?: string): void {
+  let storedId: string | undefined;
+  let corrupt = false;
+  try {
+    const raw = localStorage.getItem('pb-banker');
+    if (raw !== null) {
+      const parsed = JSON.parse(raw) as { id?: unknown } | null;
+      storedId = typeof parsed?.id === 'string' && parsed.id ? parsed.id : undefined;
+      if (!storedId) corrupt = true;
+    }
+  } catch { corrupt = true; }
+  try {
+    if (corrupt || (bankerId && storedId === bankerId)) localStorage.removeItem('pb-banker');
+    if (bankerId) {
+      if (localStorage.getItem('pb-pending-codes')?.startsWith(`${bankerId}/`)) localStorage.removeItem('pb-pending-codes');
+      localStorage.removeItem(`pb-session-${bankerId}`);
+      localStorage.removeItem(`pb-display-${bankerId}`);
+    }
+    if (corrupt || (bankerId && (!storedId || storedId === bankerId))) localStorage.removeItem('pb-display');
+  } catch {}
+}
 export type DeletedSession = { id: string; name: string; played_on: string; currency: string; status: 'open' | 'closed'; revision: string; deleted_at: string };
 export type DeletedPlayer = { id: string; display_name: string; deleted_at: string };
 export function listDeletedSessions(client: BankerClient, before?: string | null, signal?: AbortSignal): Promise<{ sessions: DeletedSession[]; next: string | null }> {
@@ -1255,10 +1301,11 @@ async function settleClaim(item: OutboxItem, isCurrent: () => boolean, error?: u
   }
   if (sameClaim(current, item)) {
     const valid = isCurrent();
-    const rejected = valid && error instanceof ApiError && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status);
+    const unauthorized = error instanceof ApiError && error.status === 401;
+    const rejected = valid && error instanceof ApiError && error.status >= 400 && error.status < 500 && ![401, 408, 429].includes(error.status);
     store.put({
       ...current, status: rejected ? 'rejected' : 'uncertain', delivery: valid && isProvenNotApplied(error) ? 'not_applied' : 'uncertain',
-      next_attempt_at: valid ? Date.now() + Math.min(30000, 1000 * 2 ** Math.min(current.attempts, 5)) : 0,
+      next_attempt_at: valid && !unauthorized ? Date.now() + Math.min(30000, 1000 * 2 ** Math.min(current.attempts, 5)) : 0,
       lease_until: 0, error: valid && error instanceof Error ? error.message : 'Save not confirmed. Check your saved entry.',
     } satisfies OutboxItem);
   }
@@ -1312,8 +1359,8 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
   let timerAt = Infinity;
   const isCurrent = () => !stopped && generation(banker) === epoch && syncRuns.get(banker) === run;
   ensureChannel();
-  const drain = async () => {
-    if (running || !isCurrent() || !navigator.onLine) return;
+  const drain = async (): Promise<boolean> => {
+    if (running || !isCurrent() || !navigator.onLine) return false;
     running = true;
     try {
       while (isCurrent() && navigator.onLine) {
@@ -1327,6 +1374,7 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
           response = await ownerApi<unknown>(banker, item, isCurrent);
         } catch (error) {
           await settleClaim(item, isCurrent, error);
+          if (error instanceof ApiError && error.status === 401) return true;
           if (!isCurrent()) break;
           continue;
         }
@@ -1341,6 +1389,7 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
         if (!isCurrent()) { await settleClaim(item, isCurrent); break; }
         if (latest) onSaved(latest, item, response as SessionState);
       }
+      return false;
     } finally { running = false; }
   };
   const schedule = (delay: number) => {
@@ -1356,10 +1405,11 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
     if (pumping) { rescan = true; return; }
     if (!isCurrent()) return;
     pumping = true;
+    let pausedOnAuth = false;
     try {
       if (navigator.onLine) {
-        await drain();
-        if (!isCurrent()) return;
+        pausedOnAuth = await drain();
+        if (!isCurrent() || pausedOnAuth) return;
       }
       const items = (await listOutbox(banker)).filter(item => item.status !== 'rejected');
       if (!isCurrent() || !items.length) return;
@@ -1373,7 +1423,8 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
       schedule(Math.max(250, Math.min(delay, 30000)));
     } finally {
       pumping = false;
-      if (rescan && isCurrent()) { rescan = false; schedule(0); }
+      if (pausedOnAuth) rescan = false;
+      else if (rescan && isCurrent()) { rescan = false; schedule(0); }
     }
   };
   const signal = (event?: Event) => {

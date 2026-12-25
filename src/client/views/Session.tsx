@@ -37,9 +37,20 @@ function textMeasureContext() {
   return measureCanvas;
 }
 
+const displayModes: readonly DisplayMode[] = ['total', 'hourly', 'blinds'];
+function readDisplayMode(bankerId?: string): DisplayMode {
+  if (!bankerId) return 'total';
+  try {
+    const saved = localStorage.getItem(`pb-display-${bankerId}`);
+    return displayModes.includes(saved as DisplayMode) ? saved as DisplayMode : 'total';
+  } catch { return 'total'; }
+}
+
 export const SessionView = memo(function SessionView({ state, viewer = false, tableVisible = true }: { state: SessionState; viewer?: boolean; tableVisible?: boolean }) {
-  const { open } = useClient();
-  const [mode, setMode] = useState<DisplayMode>(() => (localStorage.getItem('pb-display') as DisplayMode) || 'total');
+  const { banker, open } = useClient();
+  const displayBanker = viewer ? undefined : banker?.id;
+  const [mode, setMode] = useState<DisplayMode>(() => readDisplayMode(displayBanker));
+  useEffect(() => { setMode(readDisplayMode(displayBanker)); }, [displayBanker]);
   const settings = state.session;
   const currency = settings.currency;
   const label = useMemo(() => playerLabels(state.players), [state.players]);
@@ -175,7 +186,10 @@ export const SessionView = memo(function SessionView({ state, viewer = false, ta
     return () => observer?.disconnect();
   }, [layoutSignature, mode, actions, viewer, currency]);
   useEffect(() => { if (hasResults) return; const active = document.activeElement; if (!(active instanceof HTMLElement) || !modesRef.current?.contains(active)) return; const target = document.querySelector<HTMLElement>('.section-heading .text-button'); if (target) target.focus(); else active.blur(); }, [hasResults]);
-  function display(next: DisplayMode) { setMode(next); localStorage.setItem('pb-display', next); }
+  function display(next: DisplayMode) {
+    setMode(next);
+    if (displayBanker) { try { localStorage.setItem(`pb-display-${displayBanker}`, next); } catch {} }
+  }
   return <div className="session-board">
     <SessionOverview state={state} viewer={viewer} />
     <div className="session-table">{readyToClose && <button className="ready-to-close" data-testid="ready-to-close" onClick={() => open({ kind: 'close' })}><span>Everyone has cashed out · Close session{unsettled > 0 ? ` · ${unsettled} unsettled` : ''}</span><ChevronRightIcon /></button>}

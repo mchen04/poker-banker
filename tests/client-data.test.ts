@@ -223,3 +223,277 @@ describe('outbox sync scheduling', () => {
     expect(onChange).toHaveBeenCalledTimes(2);
   });
 });
+
+function memoryLocalStorage(initial: Record<string, string> = {}) {
+  const map = new Map(Object.entries(initial));
+  return {
+    map,
+    storage: {
+      getItem: (key: string) => map.get(key) ?? null,
+      setItem: (key: string, value: string) => { map.set(key, value); },
+      removeItem: (key: string) => { map.delete(key); },
+    },
+  };
+}
+
+function multiStoreIndexedDb(seed: {
+  drafts?: Record<string, unknown>[];
+  outbox?: Record<string, unknown>[];
+  snapshots?: Record<string, unknown>[];
+}) {
+  const stores = {
+    drafts: new Map((seed.drafts ?? []).map(row => [String(row.key), row])),
+    outbox: new Map((seed.outbox ?? []).map(row => [String(row.op_id), row])),
+    snapshots: new Map((seed.snapshots ?? []).map(row => [String(row.key), row])),
+  };
+  let releaseGetAll: (() => void) | undefined;
+  let holdGetAll = false;
+  const openedStores: string[] = [];
+  const makeRequest = <T>(result: T) => {
+    const reqObj: { result?: T; error?: DOMException; onsuccess?: (() => void) | null; onerror?: (() => void) | null } = { result };
+    queueMicrotask(() => reqObj.onsuccess?.());
+    return reqObj;
+  };
+  const db: Record<string, any> = {
+    transaction(names: string | string[]) {
+      const list = Array.isArray(names) ? names : [names];
+      openedStores.push(...list);
+      let aborted = false;
+      let held = false;
+      let pending: ReturnType<typeof setTimeout> | undefined;
+      const scheduleComplete = () => {
+        if (pending) clearTimeout(pending);
+        if (held || aborted) return;
+        pending = setTimeout(() => {
+          pending = undefined;
+          if (!held && !aborted) tx.oncomplete?.();
+        }, 0);
+      };
+      const tx: Record<string, any> = {
+        error: undefined as DOMException | undefined,
+        oncomplete: undefined as (() => void) | undefined,
+        onabort: undefined as (() => void) | undefined,
+        onerror: undefined as (() => void) | undefined,
+        abort() {
+          aborted = true;
+          if (pending) clearTimeout(pending);
+          tx.onabort?.();
+        },
+        objectStore(name: keyof typeof stores) {
+          const map = stores[name];
+          return {
+            getAll: () => {
+              const shouldHold = holdGetAll && name === 'snapshots';
+              holdGetAll = false;
+              const reqObj: { result?: unknown[]; error?: DOMException; onsuccess?: (() => void) | null; onerror?: (() => void) | null } = { result: [...map.values()].map(value => structuredClone(value)) };
+              if (shouldHold) {
+                held = true;
+                if (pending) clearTimeout(pending);
+                releaseGetAll = () => {
+                  held = false;
+                  reqObj.onsuccess?.();
+                  scheduleComplete();
+                };
+              } else {
+                queueMicrotask(() => reqObj.onsuccess?.());
+                scheduleComplete();
+              }
+              return reqObj;
+            },
+            get: (key: string) => {
+              const value = map.get(key);
+              const reqObj = makeRequest(value === undefined ? undefined : structuredClone(value));
+              scheduleComplete();
+              return reqObj;
+            },
+            put: (value: Record<string, unknown>) => {
+              const id = name === 'outbox' ? String(value.op_id) : String(value.key);
+              map.set(id, structuredClone(value));
+              const reqObj = makeRequest(undefined);
+              scheduleComplete();
+              return reqObj;
+            },
+            delete: (key: string) => {
+              map.delete(key);
+              const reqObj = makeRequest(undefined);
+              scheduleComplete();
+              return reqObj;
+            },
+          };
+        },
+      };
+      return tx;
+    },
+  };
+  const factory = {
+    open() {
+      const opening: Record<string, any> = { result: db };
+      queueMicrotask(() => opening.onsuccess?.());
+      return opening;
+    },
+  };
+  return {
+    stores,
+    openedStores,
+    factory,
+    holdNextSnapshotGetAll() { holdGetAll = true; },
+    releaseSnapshotGetAll() {
+      const cb = releaseGetAll;
+      releaseGetAll = undefined;
+      cb?.();
+    },
+  };
+}
+
+describe('revocation storage cleanup', () => {
+  it('reads stored banker id and clears only the revoked banker keys without clobbering another banker', async () => {
+    vi.resetModules();
+    const { map, storage } = memoryLocalStorage({
+      'pb-banker': JSON.stringify({ id: 'banker-a', username: 'alice' }),
+      'pb-session-banker-a': 'sess-a',
+      'pb-display-banker-a': 'hourly',
+      'pb-display': 'hourly',
+      'pb-pending-codes': 'banker-a/account/recovery-codes/',
+      'pb-session-banker-b': 'sess-b',
+      'pb-display-banker-b': 'blinds',
+    });
+    vi.stubGlobal('localStorage', storage);
+    const data = await import('../src/client/data');
+    expect(data.storedBankerId()).toBe('banker-a');
+
+    data.clearStoredBanker('banker-a');
+    expect([...map.keys()].sort()).toEqual(['pb-display-banker-b', 'pb-session-banker-b']);
+    expect(data.storedBankerId()).toBeUndefined();
+  });
+
+  it('preserves a newer banker identity when a stale tab clears an older revoked banker, and removes corrupt pb-banker JSON', async () => {
+    vi.resetModules();
+    const { map, storage } = memoryLocalStorage({
+      'pb-banker': JSON.stringify({ id: 'banker-b', username: 'bob' }),
+      'pb-session-banker-a': 'sess-a',
+      'pb-display-banker-a': 'hourly',
+      'pb-display': 'hourly',
+      'pb-pending-codes': 'banker-b/account/recovery-codes/',
+    });
+    vi.stubGlobal('localStorage', storage);
+    const data = await import('../src/client/data');
+
+    data.clearStoredBanker('banker-a');
+    expect(JSON.parse(map.get('pb-banker')!).id).toBe('banker-b');
+    expect(map.get('pb-pending-codes')).toBe('banker-b/account/recovery-codes/');
+    expect(map.get('pb-display')).toBe('hourly');
+    expect(map.has('pb-session-banker-a')).toBe(false);
+    expect(map.has('pb-display-banker-a')).toBe(false);
+
+    map.set('pb-banker', '{not-json');
+    expect(data.storedBankerId()).toBeUndefined();
+    data.clearStoredBanker(undefined);
+    expect(map.has('pb-banker')).toBe(false);
+    expect(map.has('pb-display')).toBe(false);
+  });
+
+  it('clears only the revoked banker snapshots while preserving drafts, outbox, and other bankers snapshots', async () => {
+    vi.resetModules();
+    const idb = multiStoreIndexedDb({
+      drafts: [{ key: 'banker-a/s1/buy_in/p1', banker_id: 'banker-a', value: { amount: '42.' } }],
+      outbox: [{ op_id: 'op-1', banker_id: 'banker-a', session_id: 's1' }],
+      snapshots: [
+        { key: 'banker-a/s1', banker_id: 'banker-a', state: snapshot('1', '2026-11-10T01:00:00.000Z') },
+        { key: 'banker-a/s2', state: snapshot('2', '2026-11-10T02:00:00.000Z') },
+        { key: 'banker-b/s3', banker_id: 'banker-b', state: snapshot('1', '2026-11-10T01:00:00.000Z') },
+      ],
+    });
+    vi.stubGlobal('indexedDB', idb.factory);
+    const data = await import('../src/client/data');
+
+    await data.clearBankerSnapshots('banker-a');
+    expect(idb.openedStores).toEqual(['snapshots']);
+    expect([...idb.stores.snapshots.keys()]).toEqual(['banker-b/s3']);
+    expect([...idb.stores.drafts.keys()]).toEqual(['banker-a/s1/buy_in/p1']);
+    expect([...idb.stores.outbox.keys()]).toEqual(['op-1']);
+  });
+
+  it('aborts an in-flight snapshot clear when resumeBankerWork starts a newer sign-in for that banker', async () => {
+    vi.resetModules();
+    const idb = multiStoreIndexedDb({
+      snapshots: [{ key: 'banker-a/s1', banker_id: 'banker-a', state: snapshot('1', '2026-11-10T01:00:00.000Z') }],
+    });
+    vi.stubGlobal('indexedDB', idb.factory);
+    const data = await import('../src/client/data');
+
+    idb.holdNextSnapshotGetAll();
+    const clearing = data.clearBankerSnapshots('banker-a');
+    await new Promise(resolve => setTimeout(resolve, 10));
+    data.resumeBankerWork('banker-a');
+    idb.releaseSnapshotGetAll();
+    await clearing;
+    expect([...idb.stores.snapshots.keys()]).toEqual(['banker-a/s1']);
+  });
+
+  it('dispatches pb-unauthorized only on headerless 401 responses, never on owned 401 credential checks', async () => {
+    vi.resetModules();
+    const events: string[] = [];
+    const win = {
+      setTimeout,
+      clearTimeout,
+      dispatchEvent(event: Event) {
+        if (event.type === 'pb-unauthorized') events.push((event as CustomEvent<{ bankerId: string }>).detail.bankerId);
+        return true;
+      },
+    };
+    vi.stubGlobal('window', win);
+    const data = await import('../src/client/data');
+    const ownedClient = data.bankerClient('banker-a');
+
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(
+      { error: { code: 'invalid_credentials', message: 'Credentials are invalid' } },
+      { status: 401, headers: { 'X-PB-Banker-ID': 'banker-a' } },
+    )));
+    await expect(ownedClient.api('/api/auth/password', 'POST', {})).rejects.toMatchObject({ status: 401, code: 'invalid_credentials' });
+    expect(events).toEqual([]);
+
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(
+      { error: { code: 'unauthorized', message: 'Sign in to continue' } },
+      { status: 401 },
+    )));
+    await expect(ownedClient.api('/api/players')).rejects.toMatchObject({ status: 401, code: 'unauthorized' });
+    expect(events).toEqual(['banker-a']);
+  });
+
+  it('keeps a 401 outbox entry retryable as uncertain instead of permanent rejected', async () => {
+    vi.resetModules();
+    const item = {
+      op_id: 'op-401',
+      banker_id: 'banker-a',
+      session_id: 's1',
+      path: '/api/sessions/s1/entries',
+      method: 'POST',
+      body: { op_id: 'op-401', amount_minor: '2500' },
+      label: 'Buy-in',
+      order: 1,
+      status: 'pending',
+      delivery: 'not_sent',
+      attempts: 0,
+      next_attempt_at: 0,
+    };
+    const idb = multiStoreIndexedDb({ outbox: [item] });
+    vi.stubGlobal('indexedDB', idb.factory);
+    vi.stubGlobal('navigator', { onLine: true });
+    vi.stubGlobal('window', dataWindow());
+    const fetchMock = vi.fn(async () => Response.json(
+      { error: { code: 'unauthorized', message: 'Sign in to continue' } },
+      { status: 401 },
+    ));
+    vi.stubGlobal('fetch', fetchMock);
+    const data = await import('../src/client/data');
+    const stop = data.syncOutbox('banker-a', () => {}, () => {});
+    await new Promise(resolve => setTimeout(resolve, 60));
+    stop();
+    const settled = idb.stores.outbox.get('op-401') as { status: string; delivery: string; lease_until: number; next_attempt_at: number };
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(settled.status).toBe('uncertain');
+    expect(settled.delivery).toBe('uncertain');
+    expect(settled.lease_until).toBe(0);
+    expect(settled.next_attempt_at).toBe(0);
+  });
+});
