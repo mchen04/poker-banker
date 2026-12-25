@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { type SessionState } from '../src/domain/session';
 import { openNewSession, addPlayer, call, closeSession, createAccount, current, menu, money, newSession, signOut, openMoney } from './helpers';
 import { test, expect } from './fixtures';
-import { type Request, type Page } from '@playwright/test';
+import { type Request, type Page, type Route } from '@playwright/test';
 import { typeInput } from './input';
 import { type OutboxItem } from '../src/client/data';
 
@@ -91,8 +91,18 @@ test.describe("Frozen form reconciliation", () => {
     state = await call<SessionState>(page, `/sessions/${state.session.id}/entries`, 'POST', { op_id: crypto.randomUUID(), player_id: player.id, kind: 'buy_in', amount_minor: '10000', paid_now: false, occurred_at: '2026-11-10T02:00:00Z' });
     const original = state.entries[0]!;
     await page.reload();
-    const stale = `**/api/sessions/${state.session.id}?since=*`;
-    await page.route(stale, route => route.fulfill({ status: 304 }));
+    let keepStale = false;
+    let stalePolls = 0;
+    const stale = (url: URL) => url.pathname === `/api/sessions/${state.session.id}`;
+    // Playwright WebKit rejects route.fulfill with 3xx statuses; aborting session GET polls keeps the open sheet stale until unrouted.
+    const dropStalePoll = async (route: Route) => {
+      const request = route.request();
+      if (request.method() !== 'GET') { await route.continue(); return; }
+      if (!keepStale && !new URL(request.url()).searchParams.has('since')) { await route.continue(); return; }
+      await route.abort('failed');
+      if (keepStale) stalePolls++;
+    };
+    await page.route(stale, dropStalePoll);
     const bodies: { op_id: string; replacement_occurred_at: string }[] = [];
     let drop = true;
     await page.route(`**/api/sessions/${state.session.id}/entries/${original.id}/void`, async route => {
@@ -107,6 +117,7 @@ test.describe("Frozen form reconciliation", () => {
     await page.getByTestId(`entry-${original.id}`).getByRole('button', { name: 'Correct', exact: false }).click();
     const time = page.getByTestId('correction-time');
     await expect(time).toHaveAttribute('min', '2026-11-09T22:00:00');
+    keepStale = true;
     await typeInput(page.getByLabel('Entry time', { exact: true }), '2026-11-09T21:00:00');
     await page.getByRole('button', { name: 'Save correction', exact: true }).click();
     await expect(page.getByTestId('correction-time-error')).toHaveText('Entry time must be after the session started');
@@ -117,12 +128,16 @@ test.describe("Frozen form reconciliation", () => {
     await typeInput(page.getByLabel('Entry time', { exact: true }), '2026-11-09T23:00:00');
     await expect(page.getByTestId('correction-time-error')).toHaveCount(0);
     await call<SessionState>(page, `/sessions/${state.session.id}/timing`, 'PATCH', { op_id: crypto.randomUUID(), started_at: '2026-11-10T00:00:00Z', ended_at: '2026-11-10T06:00:00Z' });
+    stalePolls = 0;
+    await expect.poll(() => stalePolls).toBeGreaterThan(0);
     await page.getByRole('button', { name: 'Save correction', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Check saved result', exact: true })).toBeEnabled();
-    await page.unroute(stale);
+    await page.unroute(stale, dropStalePoll);
     await page.getByRole('button', { name: 'Check saved result', exact: true }).click();
     await expect(page.getByLabel('Entry time', { exact: true })).toHaveValue(/^2026-11-09T23:00(?::00)?$/);
     expect((await current(page)).entries).toHaveLength(1);
+    await expect(time).toHaveAttribute('min', '2026-11-10T00:00:00');
+    await expect(page.getByLabel('Entry time', { exact: true })).toHaveValue(/^2026-11-09T23:00(?::00)?$/);
     await typeInput(page.getByLabel('Entry time', { exact: true }), '2026-11-10T03:00:00');
     await page.getByRole('button', { name: 'Save correction', exact: true }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
