@@ -2423,13 +2423,18 @@ test.describe('Photo cash out', () => {
     await attachMixedStackPhoto(page);
     const jump = page.getByTestId('photo-flag-jump');
     await expect(jump).toBeInViewport({ ratio: 1 });
-    const opening = await page.evaluate(() => ({
-      scrollTop: document.querySelector('.photo-fields')!.scrollTop,
-      fieldsTop: document.querySelector('.photo-fields')!.getBoundingClientRect().top,
-      playerTop: document.querySelector('[data-testid="photo-player"]')!.getBoundingClientRect().top,
-    }));
+    const opening = await page.evaluate(() => {
+      const sheet = document.querySelector('.sheet')!.getBoundingClientRect();
+      const fields = document.querySelector('.photo-fields')!;
+      const fieldsRect = fields.getBoundingClientRect();
+      const player = document.querySelector('[data-testid="photo-player"]')!.getBoundingClientRect();
+      const stage = document.querySelector('.photo-stage')!.getBoundingClientRect();
+      return { scrollTop: fields.scrollTop, sheetTop: sheet.top, fieldsTop: fieldsRect.top, playerTop: player.top, playerBottom: player.bottom, stageTop: stage.top };
+    });
     expect(opening.scrollTop).toBe(0);
-    expect(opening.playerTop).toBeGreaterThanOrEqual(opening.fieldsTop - 0.5);
+    expect(opening.playerTop).toBeGreaterThanOrEqual(opening.sheetTop - 0.5);
+    expect(opening.playerBottom).toBeLessThanOrEqual(opening.fieldsTop + 0.5);
+    expect(opening.stageTop).toBeGreaterThanOrEqual(opening.fieldsTop - 0.5);
     await expect(jump).toHaveAttribute('aria-label', 'Jump to Stack 2, enter count');
     const footerTop = await page.locator('.photo-actions-footer').evaluate(element => element.getBoundingClientRect().top);
     const jumpBox = await jump.boundingBox();
@@ -2604,15 +2609,17 @@ test.describe('Photo cash out', () => {
     await expect(page.locator('.chip-line')).toHaveCount(2);
     await page.waitForTimeout(150);
     const layout = await page.evaluate(() => {
+      const sheet = document.querySelector('.sheet')!.getBoundingClientRect();
       const fields = document.querySelector('.photo-fields')!;
       const footer = document.querySelector('.photo-actions-footer')!.getBoundingClientRect();
       const main = document.querySelector('[data-testid="photo-line-1"] .chip-line-main')!.getBoundingClientRect();
       const player = document.querySelector('[data-testid="photo-player"]')!.getBoundingClientRect();
       const stage = document.querySelector('.photo-stage')!.getBoundingClientRect();
-      return { scrollTop: fields.scrollTop, fieldsTop: fields.getBoundingClientRect().top, footerTop: footer.top, mainTop: main.top, mainBottom: main.bottom, playerTop: player.top, stageTop: stage.top, stageBottom: stage.bottom, stageHeight: stage.height };
+      return { scrollTop: fields.scrollTop, sheetTop: sheet.top, fieldsTop: fields.getBoundingClientRect().top, footerTop: footer.top, mainTop: main.top, mainBottom: main.bottom, playerTop: player.top, playerBottom: player.bottom, stageTop: stage.top, stageBottom: stage.bottom, stageHeight: stage.height };
     });
     expect(layout.scrollTop).toBe(0);
-    expect(layout.playerTop).toBeGreaterThanOrEqual(layout.fieldsTop - 0.5);
+    expect(layout.playerTop).toBeGreaterThanOrEqual(layout.sheetTop - 0.5);
+    expect(layout.playerBottom).toBeLessThanOrEqual(layout.fieldsTop + 0.5);
     expect(layout.stageTop).toBeGreaterThanOrEqual(layout.fieldsTop - 0.5);
     expect(layout.stageHeight).toBeGreaterThanOrEqual(96);
     expect(layout.mainTop).toBeGreaterThanOrEqual(layout.stageBottom);
@@ -2826,6 +2833,7 @@ test.describe('Photo cash out', () => {
         await page.getByTestId('photo-cashout-open').click();
         await expect(page.getByRole('dialog')).toBeVisible();
         await expect(page.getByRole('dialog')).toHaveAttribute('aria-modal', 'true');
+        await expect(page.getByRole('dialog').getByRole('heading', { level: 2 })).toHaveText(`Cash out · ${player.display_name}`);
         await expect(page.getByText('Loading photo cash-out…')).toBeVisible();
         await expect(page.getByRole('button', { name: 'Close sheet' })).toBeVisible();
         expect(await page.evaluate(() => document.body.style.overflow)).toBe('hidden');
@@ -3827,6 +3835,92 @@ test.describe('Photo cash out', () => {
     await expect(page.getByTestId('photo-note')).toBeFocused();
     const typed = await geometry();
     expect(typed.noteBottom).toBeLessThanOrEqual(typed.footerTop - 16);
+  });
+
+  // Sheet redesign intent: player identity in titles, shared PaymentChoice, and local-only photo privacy.
+  test('puts the disambiguated player in photo sheet titles, uses shared PaymentChoice and never uploads photo data', async ({ page }) => {
+    await createAccount(page);
+    await newSession(page, 'Photo sheet presentation');
+    const firstMaya = await addPlayer(page, 'Maya');
+    await page.getByRole('button', { name: 'Add player', exact: true }).click();
+    await typeInput(page.getByLabel('Search players', { exact: true }), 'Maya');
+    await page.getByRole('checkbox', { name: 'This is a different person', exact: true }).check();
+    await page.getByRole('button', { name: "Add 'Maya' as new", exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    const secondMaya = (await current(page)).players.find(candidate => candidate.id !== firstMaya.id)!;
+    const expectedLabel = `Maya · ${secondMaya.id.slice(0, 8)}`;
+
+    const requests: { method: string; url: string; contentType: string; body: string }[] = [];
+    page.on('request', request => {
+      requests.push({
+        method: request.method(),
+        url: request.url(),
+        contentType: request.headers()['content-type'] ?? '',
+        body: request.postData() ?? '',
+      });
+    });
+
+    await openMoney(page, secondMaya.id, 'Cash out');
+    await page.getByTestId('photo-cashout-open').click();
+    const captureDialog = page.getByRole('dialog', { name: `Cash out · ${expectedLabel}`, exact: true });
+    await expect(captureDialog).toBeVisible();
+    await expect(captureDialog.getByRole('heading', { level: 2, name: `Cash out · ${expectedLabel}`, exact: true })).toBeVisible();
+    await expect(captureDialog.getByTestId('photo-player')).toHaveText(expectedLabel);
+    await expect(captureDialog.locator('.money-who')).toHaveCount(0);
+
+    await attachStackPhoto(page);
+    await expect(captureDialog.getByRole('heading', { level: 2, name: `Cash out · ${expectedLabel}`, exact: true })).toBeVisible();
+    await expect(captureDialog.locator('.money-who')).toHaveCount(0);
+    await page.getByTestId('photo-inspect-open').click();
+    await expect(page.getByTestId('photo-inspect')).toBeVisible();
+    await page.getByTestId('photo-inspect-close').click();
+    await attachStackPhoto(page, 'photo-input-camera');
+    await expect(page.locator('.chip-line')).toHaveCount(2);
+
+    await page.getByTestId('photo-line-count-1').fill('7');
+    await page.getByTestId('photo-line-denomination-1').fill('5');
+    await page.getByTestId('photo-line-count-2').fill('4');
+    await page.getByTestId('photo-line-denomination-2').fill('5');
+    await page.getByTestId('photo-completeness').check();
+    await page.getByTestId('photo-review').click();
+
+    const confirmDialog = page.getByRole('dialog', { name: `Confirm · ${expectedLabel}`, exact: true });
+    await expect(confirmDialog).toBeVisible();
+    await expect(confirmDialog.getByRole('heading', { level: 2, name: `Confirm · ${expectedLabel}`, exact: true })).toBeVisible();
+    await expect(confirmDialog.getByTestId('photo-player')).toHaveText(expectedLabel);
+    await expect(confirmDialog.locator('.money-who')).toHaveCount(0);
+    await expect(confirmDialog.getByRole('button', { name: 'Paid', exact: true })).toHaveCount(0);
+    const methods = confirmDialog.getByRole('group', { name: 'Payment method', exact: true });
+    await expect(methods.getByRole('button')).toHaveText(['Unpaid', 'Cash', 'Venmo', 'Zelle']);
+    await expect(methods.getByRole('button', { name: 'Unpaid', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await methods.getByRole('button', { name: 'Venmo', exact: true }).click();
+    await expect(methods.getByRole('button', { name: 'Venmo', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(methods.getByRole('button', { name: 'Unpaid', exact: true })).toHaveAttribute('aria-pressed', 'false');
+    await methods.getByRole('button', { name: 'Unpaid', exact: true }).click();
+    await expect(methods.getByRole('button', { name: 'Unpaid', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await methods.getByRole('button', { name: 'Zelle', exact: true }).click();
+    await page.getByTestId('photo-confirm').click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByTestId('saved-confirmation')).toContainText('$55.00');
+    await expect(page.getByText('Not saved yet', { exact: true })).toHaveCount(0);
+
+    const state = await current(page);
+    const cashOuts = state.entries.filter(entry => entry.kind === 'cash_out' && !entry.voids_entry_id);
+    const payments = state.entries.filter(entry => entry.kind === 'payment_out' && !entry.voids_entry_id);
+    expect(cashOuts).toHaveLength(1);
+    expect(cashOuts[0]!.player_id).toBe(secondMaya.id);
+    expect(cashOuts[0]!.amount_minor).toBe('5500');
+    expect(payments).toHaveLength(1);
+    expect(payments[0]!.player_id).toBe(secondMaya.id);
+    expect(payments[0]!.amount_minor).toBe('5500');
+    expect(payments[0]!.method).toBe('zelle');
+    expect(state.entries.filter(entry => entry.player_id === firstMaya.id)).toEqual([]);
+
+    const uploads = requests.filter(request => /image\/|multipart\/form-data/i.test(request.contentType) || /chips\.png|data:image/i.test(request.body));
+    expect(uploads).toEqual([]);
+    const mutations = requests.filter(request => request.method === 'POST' && request.url.includes('/entries'));
+    expect(mutations).toHaveLength(1);
+    expect(JSON.parse(mutations[0]!.body)).toMatchObject({ player_id: secondMaya.id, kind: 'cash_out', amount_minor: '5500', paid_now: true, method: 'zelle' });
   });
 
 });
