@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "bin": {
+    "poker": "./bin/poker.mjs"
+  },
   "packageManager": "pnpm@9.15.9",
   "engines": {
     "node": "22.x"
@@ -12,6 +15,9 @@
     "build": "tsx scripts/build.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "poker": "node bin/poker.mjs",
+    "check:coverage": "tsx scripts/check-coverage.ts",
+    "docs:generate": "tsx scripts/generate-docs.ts",
     "db:migrate": "tsx scripts/migrate.ts",
     "db:local": "tsx scripts/db-local.ts",
     "start:local": "tsx src/server/local.ts",
