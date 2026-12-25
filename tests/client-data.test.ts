@@ -258,39 +258,66 @@ function multiStoreIndexedDb(seed: {
     transaction(names: string | string[]) {
       const list = Array.isArray(names) ? names : [names];
       openedStores.push(...list);
+      let aborted = false;
+      let held = false;
+      let pending: ReturnType<typeof setTimeout> | undefined;
+      const scheduleComplete = () => {
+        if (pending) clearTimeout(pending);
+        if (held || aborted) return;
+        pending = setTimeout(() => {
+          pending = undefined;
+          if (!held && !aborted) tx.oncomplete?.();
+        }, 0);
+      };
       const tx: Record<string, any> = {
         error: undefined as DOMException | undefined,
         oncomplete: undefined as (() => void) | undefined,
         onabort: undefined as (() => void) | undefined,
         onerror: undefined as (() => void) | undefined,
-        abort() { tx.onabort?.(); },
+        abort() {
+          aborted = true;
+          if (pending) clearTimeout(pending);
+          tx.onabort?.();
+        },
         objectStore(name: keyof typeof stores) {
           const map = stores[name];
           return {
             getAll: () => {
               const shouldHold = holdGetAll && name === 'snapshots';
               holdGetAll = false;
-              const reqObj: { result?: unknown[]; error?: DOMException; onsuccess?: (() => void) | null; onerror?: (() => void) | null } = { result: [...map.values()] };
+              const reqObj: { result?: unknown[]; error?: DOMException; onsuccess?: (() => void) | null; onerror?: (() => void) | null } = { result: [...map.values()].map(value => structuredClone(value)) };
               if (shouldHold) {
+                held = true;
+                if (pending) clearTimeout(pending);
                 releaseGetAll = () => {
+                  held = false;
                   reqObj.onsuccess?.();
-                  setTimeout(() => tx.oncomplete?.(), 0);
+                  scheduleComplete();
                 };
               } else {
                 queueMicrotask(() => reqObj.onsuccess?.());
-                setTimeout(() => tx.oncomplete?.(), 0);
+                scheduleComplete();
               }
               return reqObj;
             },
-            get: (key: string) => makeRequest(map.get(key)),
+            get: (key: string) => {
+              const value = map.get(key);
+              const reqObj = makeRequest(value === undefined ? undefined : structuredClone(value));
+              scheduleComplete();
+              return reqObj;
+            },
             put: (value: Record<string, unknown>) => {
               const id = name === 'outbox' ? String(value.op_id) : String(value.key);
               map.set(id, structuredClone(value));
-              return makeRequest(undefined);
+              const reqObj = makeRequest(undefined);
+              scheduleComplete();
+              return reqObj;
             },
             delete: (key: string) => {
               map.delete(key);
-              return makeRequest(undefined);
+              const reqObj = makeRequest(undefined);
+              scheduleComplete();
+              return reqObj;
             },
           };
         },
