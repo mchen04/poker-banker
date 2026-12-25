@@ -93,13 +93,15 @@ export function FlatList({ children, actionsBelow = false }: { children: ReactNo
   return <ul className="flat-list" role="list" data-actions-below={actionsBelow}>{children}</ul>;
 }
 
-export function FlatRow({ label, detail, value, onOpen, disabled, actions }: {
+export function FlatRow({ label, detail, value, onOpen, disabled, actions, accessibleName, testId }: {
   label: string;
   detail?: ReactNode;
   value?: ReactNode;
   onOpen?: () => void;
   disabled?: boolean;
   actions?: ReactNode;
+  accessibleName?: string;
+  testId?: string;
 }) {
   const content = <>
     <span className="flat-row-line"><span className="flat-row-label">{label}</span>{value}</span>
@@ -107,7 +109,7 @@ export function FlatRow({ label, detail, value, onOpen, disabled, actions }: {
   </>;
   return <li className="flat-row">
     {onOpen
-      ? <button type="button" className="flat-row-main" onClick={onOpen} disabled={disabled}>{content}</button>
+      ? <button type="button" className="flat-row-main" aria-label={accessibleName} data-testid={testId} onClick={onOpen} disabled={disabled}>{content}</button>
       : <div className="flat-row-main">{content}</div>}
     {actions && <div className="flat-row-actions">{actions}</div>}
   </li>;

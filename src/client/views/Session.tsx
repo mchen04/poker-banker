@@ -1,5 +1,5 @@
 import { defaultEntryInput, entryTimeBounds, localInputTime, submittedAt, validateEntryTime } from '../clock';
-import { useDebouncedSearch } from '../search';
+import { SavedSeats, playerLabels } from './Seats';
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import type { EntryKind, LedgerEntry, PaymentMethod, PlayerState, SessionState } from '../../domain/session';
 import { MAX_MINOR, currencyExponent, parseMoney } from '../../domain/money';
@@ -7,9 +7,8 @@ import { moneyOptions } from '../money-options';
 import { retainedTimerStart } from '../undo-timing';
 import { draftKey, enqueue } from '../data';
 import { amountPlaceholder, decimal, duration, entryLabels, entryNouns, DraftRecovery, ErrorText, methodLabel, money, resultCurrencyDecimal, resultMoney, resultNumber, revealField, Sheet, useClient, useDraft, useEntryTime, useFormBusy, useRevealError } from './common';
-import { ChevronDownIcon, ChevronRightIcon, FitText, MoreIcon, PlayerAvatar, PlusIcon } from './ui';
+import { ChevronDownIcon, ChevronRightIcon, FitText, MoreIcon, PlayerAvatar, PlusIcon, EmptyState, StatusText } from './ui';
 
-type RosterPlayer = { id: string; display_name: string };
 export type DisplayMode = 'total' | 'hourly' | 'blinds';
 function resultText(player: Extract<PlayerState, { state: 'cashed_out' }>, currency: string, mode: DisplayMode) {
   if (mode === 'hourly') {
@@ -27,13 +26,6 @@ function resultText(player: Extract<PlayerState, { state: 'cashed_out' }>, curre
 }
 function underMinute(player: Extract<PlayerState, { state: 'cashed_out' }>) {
   return player.duration_ms !== null && BigInt(player.duration_ms) < 60000n;
-}
-function resultTone(player: Extract<PlayerState, { state: 'cashed_out' }>, mode: DisplayMode) {
-  if (mode === 'hourly' && underMinute(player)) return 'unavailable';
-  const value = mode === 'hourly' ? player.performance.per_hour?.numerator : mode === 'blinds' ? player.performance.big_blinds?.numerator : player.result_minor;
-  if (value === undefined) return 'unavailable';
-  const amount = BigInt(value);
-  return amount > 0n ? 'up' : amount < 0n ? 'down' : 'even';
 }
 function balanceText(player: PlayerState, currency: string) {
   const balance = BigInt(player.balance_minor);
@@ -63,7 +55,7 @@ function textMeasureContext() {
   return measureCanvas;
 }
 
-export const SessionView = memo(function SessionView({ state, viewer = false }: { state: SessionState; viewer?: boolean }) {
+export const SessionView = memo(function SessionView({ state, viewer = false, tableVisible = true }: { state: SessionState; viewer?: boolean; tableVisible?: boolean }) {
   const { open } = useClient();
   const [mode, setMode] = useState<DisplayMode>(() => (localStorage.getItem('pb-display') as DisplayMode) || 'total');
   const settings = state.session;
@@ -71,6 +63,12 @@ export const SessionView = memo(function SessionView({ state, viewer = false }: 
   const unknownStart = settings.started_at === null && state.players.some(player => player.buy_in_count > 0);
   const status = settings.status === 'open' ? 'In progress' : settings.closed_balanced ? 'Closed · chips balanced' : 'Closed · chip discrepancy';
   const info = [new Date(`${settings.played_on}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }), settings.location, settings.game, currency, settings.big_blind_minor ? `${money(settings.big_blind_minor, currency)} BB` : null].filter(Boolean).join(' · ');
+  const label = useMemo(() => playerLabels(state.players), [state.players]);
+  // Re-entry hides the final result, not an earlier cash-out. Its amount can be zero.
+  const returned = useMemo(() => {
+    const mark = entryMarks(state.entries);
+    return new Set(state.entries.filter(entry => entry.kind === 'cash_out' && mark(entry) === 'live').map(entry => entry.player_id));
+  }, [state.entries]);
   const hasResults = state.players.some(player => player.state === 'cashed_out');
   const readyToClose = !viewer && settings.status === 'open' && hasResults && !state.players.some(player => player.state === 'playing');
   const unsettled = state.players.filter(player => BigInt(player.balance_minor) !== 0n).length;
@@ -87,7 +85,8 @@ export const SessionView = memo(function SessionView({ state, viewer = false }: 
   const [crowded, setCrowded] = useState('');
   const [stacked, setStacked] = useState('');
   const [ledgerFull, setLedgerFull] = useState(false);
-  const layoutSignature = state.players.map(player => `${player.id}:${player.display_name}:${player.state}:${player.bought_in_minor}:${player.cashed_out_minor}:${player.balance_minor}:${player.state === 'cashed_out' ? player.result_minor : ''}`).join('|');
+  const [textHeight, setTextHeight] = useState(0);
+  const layoutSignature = state.players.map(player => `${player.id}:${player.display_name}:${player.state}:${player.bought_in_minor}:${player.cashed_out_minor}:${returned.has(player.id)}:${player.balance_minor}:${player.state === 'cashed_out' ? resultText(player, currency, mode) : ''}`).join('|');
   useLayoutEffect(() => {
     const section = playersRef.current;
     if (!section) { setCrowded(''); setStacked(''); setLedgerFull(false); return; }
@@ -186,11 +185,23 @@ export const SessionView = memo(function SessionView({ state, viewer = false }: 
       setStacked(previous => previous === wide.join(' ') ? previous : wide.join(' '));
     };
     measure();
-    let last = -1;
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(entries => { const width = Math.round(entries[0]!.contentRect.width); if (width !== last) { last = width; measure(); } });
+    // Text zoom can change the shared action width without resizing the viewport.
+    let lastWidth = -1, lastHeight = -1;
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(entries => {
+      let changed = false;
+      for (const { target, contentRect } of entries) {
+        if (target === section && contentRect.width !== lastWidth) { lastWidth = contentRect.width; changed = true; }
+        if (target !== section && contentRect.height !== lastHeight) {
+          lastHeight = contentRect.height; setTextHeight(lastHeight); changed = true;
+        }
+      }
+      if (changed && section.clientWidth) measure();
+    });
     observer?.observe(section);
+    const status = section.querySelector('.player-status');
+    if (status) observer?.observe(status);
     return () => observer?.disconnect();
-  }, [layoutSignature, mode, actions, viewer]);
+  }, [layoutSignature, mode, actions, viewer, currency]);
   useEffect(() => { if (hasResults) return; const active = document.activeElement; if (!(active instanceof HTMLElement) || !modesRef.current?.contains(active)) return; const target = document.querySelector<HTMLElement>('.section-heading .text-button'); if (target) target.focus(); else active.blur(); }, [hasResults]);
   const titleWords = settings.name.trim().split(/\s+/);
   const titleTail = titleWords.length > 1 ? titleWords.pop()! : '';
@@ -220,25 +231,54 @@ export const SessionView = memo(function SessionView({ state, viewer = false }: 
       </section>
     </div>
     <div className="session-table">{readyToClose && <button className="ready-to-close" data-testid="ready-to-close" onClick={() => open({ kind: 'close' })}><span>Everyone has cashed out · Close session{unsettled > 0 ? ` · ${unsettled} unsettled` : ''}</span><ChevronRightIcon /></button>}
-      <div className="section-heading"><h2>Players <span className="count">{state.players.length}</span></h2>{actions && state.players.length > 0 && <button className="text-button" onClick={() => open({ kind: 'add' })}>Add player</button>}<div ref={modesRef} className={`segmented display-modes${hasResults ? '' : ' is-inactive'}`} role="group" aria-label="Result display" aria-hidden={!hasResults}><button tabIndex={hasResults ? 0 : -1} aria-pressed={mode === 'total'} onClick={() => display('total')}>Total</button><button tabIndex={hasResults ? 0 : -1} aria-pressed={mode === 'hourly'} onClick={() => display('hourly')}>Per hour</button><button tabIndex={hasResults ? 0 : -1} aria-pressed={mode === 'blinds'} onClick={() => display('blinds')}>BB</button></div></div>
-      <section ref={playersRef} className={`players${actions ? ' with-actions' : ''}${ledgerFull ? ' ledger-full' : ''}`} aria-label="Session players">{state.players.length === 0 ? <div className="empty-row"><span>No players yet</span></div> : <div className="ledger-head" aria-hidden="true"><span>Player</span><span>Bought in</span><span>Cashed out</span><span>Net</span>{actions && <span />}</div>}{state.players.map(player => {
+      {!state.players.length ? viewer ? <EmptyState title="Waiting for players">Players appear when the banker seats them.</EmptyState>
+        : !actions ? <EmptyState title="No players in this game">Reopen to make changes.</EmptyState>
+        : tableVisible && <SavedSeats key={settings.id} /> : <>
+      <div className="section-heading reading-heading"><h2>Players <span className="count">{state.players.length}</span></h2>{actions && <button className="text-button" onClick={() => open({ kind: 'add' })}>Add player</button>}<div ref={modesRef} className={`display-modes${hasResults ? '' : ' is-inactive'}`} role="group" aria-label="Result display" aria-hidden={!hasResults}><button tabIndex={hasResults ? 0 : -1} aria-pressed={mode === 'total'} onClick={() => display('total')}>Total</button><button tabIndex={hasResults ? 0 : -1} aria-pressed={mode === 'hourly'} onClick={() => display('hourly')}>Per hour</button><button tabIndex={hasResults ? 0 : -1} aria-pressed={mode === 'blinds'} onClick={() => display('blinds')}>BB</button></div></div>
+      <section ref={playersRef} className={`players${actions ? ' with-actions' : ''}${ledgerFull ? ' ledger-full' : ''}`} aria-label="Session players"><div className="ledger-head" aria-hidden="true"><span>Player</span><span>Bought in</span><span>Cashed out</span><span>{mode === 'hourly' ? 'Per hour' : mode === 'blinds' ? 'BB' : 'Net'}</span>{actions && <span />}</div>{state.players.map(player => {
         const { lastBuy } = moneyOptions(state.entries, player.id);
         const balance = BigInt(player.balance_minor);
         const fallback = `${crowded.split(' ').includes(player.id) ? ' amount-below' : ''}${stacked ? ' actions-below' : ''}`;
         const cashedOut = player.state === 'cashed_out';
-        const refit = `${fallback}${ledgerFull ? ' full' : ''}`;
+        const refit = `${textHeight}${fallback}${ledgerFull ? ' full' : ''}`;
+        const name = label(player);
         const content = <>
-          <span className="player-name"><strong title={player.display_name}>{player.display_name}</strong><span className="player-state"><span className={`player-status${cashedOut && balance !== 0n ? ' status-quiet' : ''}`} data-testid={!cashedOut ? `result-${player.id}` : undefined}>{player.state === 'seated' ? 'Not bought in' : player.state === 'playing' ? 'Playing' : 'Cashed out'}</span>{(player.state !== 'seated' || balance !== 0n) && (balance === 0n ? <span className="player-paid">Paid up</span> : <FitText className={`player-balance ${balance > 0n ? 'owe' : 'owed'}`} text={balanceText(player, currency)} refit={refit} />)}</span></span>
-          <span className="ledger-cell ledger-in"><span className="sr-only">Bought in </span>{player.state === 'seated' ? <span className="ledger-dash">—</span> : <span className="money-value">{money(player.bought_in_minor, currency)}</span>}</span>
-          <span className="ledger-cell ledger-out"><span className="sr-only">Cashed out </span>{cashedOut ? <span className="money-value">{money(player.cashed_out_minor, currency)}</span> : <span className="ledger-dash">—</span>}</span>
+          <span className="player-name">
+            <strong title={name}>{name}</strong>
+            <span className="player-state">
+              <span className="player-status" data-testid={!cashedOut ? `result-${player.id}` : undefined}>
+                {player.state === 'seated' ? 'Not bought in' : player.state === 'playing' ? 'Playing' : 'Cashed out'}
+              </span>
+              {balance !== 0n ? <FitText className={`player-balance ${balance > 0n ? 'owe' : 'owed'}`} text={balanceText(player, currency)} refit={refit} />
+                : player.state !== 'seated' && <StatusText>Paid up</StatusText>}
+            </span>
+          </span>
+          <span className="ledger-cell ledger-in">{player.state !== 'seated' && <><span className="sr-only">Bought in </span><span className="money-value">{money(player.bought_in_minor, currency)}</span></>}</span>
+          <span className="ledger-cell ledger-out">{returned.has(player.id) && <><span className="sr-only">Cashed out </span><span className="money-value">{money(player.cashed_out_minor, currency)}</span></>}</span>
           <span className="player-detail">
-            {cashedOut ? <span className="player-position-wrap">{!resultText(player, currency, mode).startsWith('No ') && <span className="position-label">Result </span>}<FitText className={`money-value player-position tone-${resultTone(player, mode)}`} testId={`result-${player.id}`} text={resultText(player, currency, mode)} refit={refit} /></span> : <>{player.state === 'playing' && <span className="player-position-wrap bought"><span className="position-label" aria-hidden="true">In </span><span className="sr-only">Bought </span><FitText className="money-value player-position" text={money(player.bought_in_minor, currency)} refit={refit} /></span>}<span className="ledger-dash ledger-net-dash"><span className="sr-only">Net not final </span>—</span></>}
+            {cashedOut ? <span className="player-position-wrap">
+              {mode === 'total' && <span className="position-label">Net </span>}
+              <FitText className="money-value player-position" testId={`result-${player.id}`} text={resultText(player, currency, mode)} refit={refit} />
+            </span> : player.state === 'playing' && <span className="player-position-wrap bought">
+              <span className="position-label" aria-hidden="true">In </span><span className="sr-only">Bought </span>
+              <FitText className="money-value player-position" text={money(player.bought_in_minor, currency)} refit={refit} />
+            </span>}
           </span>
         </>;
-        const hasControls = player.state === 'seated' || player.state === 'playing' || balance !== 0n;
-        const controls = actions && hasControls && <div className="player-actions">{player.state === 'seated' ? <button data-testid={`buy-in-${player.id}`} aria-label={`Buy-in for ${player.display_name}`} onClick={() => open({ kind: 'money', player: player.id })}>Buy-in</button> : player.state === 'playing' ? <><button data-testid={`cash-out-${player.id}`} aria-label={`Cash out ${player.display_name}`} onClick={() => open({ kind: 'cash_out', player: player.id })}>Cash out</button>{lastBuy && <button data-testid={`repeat-buy-in-${player.id}`} aria-label={`Repeat last buy-in for ${player.display_name}`} title={`Rebuy ${money(lastBuy, currency)}`} onClick={() => open({ kind: 'money', player: player.id, amount: lastBuy })}>Rebuy</button>}</> : <button data-testid={`settle-${player.id}`} aria-label={`Settle ${player.display_name}`} onClick={() => open({ kind: balance < 0n ? 'payment_out' : 'payment_in', player: player.id, amount: String(balance < 0n ? -balance : balance) })}>Settle</button>}</div>;
+        const controls = actions && <div className="player-actions flat-row-actions">
+          {player.state === 'seated' ? <button data-testid={`buy-in-${player.id}`} aria-label={`Buy-in for ${name}`} onClick={() => open({ kind: 'money', player: player.id })}>Buy-in</button>
+            : player.state === 'playing' ? <>
+              <button data-testid={`cash-out-${player.id}`} aria-label={`Cash out ${name}`} onClick={() => open({ kind: 'cash_out', player: player.id })}>Cash out</button>
+              {lastBuy && <button data-testid={`repeat-buy-in-${player.id}`} aria-label={`Repeat last buy-in for ${name}`} title={`Rebuy ${money(lastBuy, currency)}`} onClick={() => open({ kind: 'money', player: player.id, amount: lastBuy })}>Rebuy</button>}
+            </> : balance !== 0n ? <button data-testid={`settle-${player.id}`} aria-label={`Settle ${name}`} onClick={() => open({ kind: balance < 0n ? 'payment_out' : 'payment_in', player: player.id, amount: String(balance < 0n ? -balance : balance) })}>Settle</button>
+            : <button aria-label={`Re-enter ${name}`} onClick={() => open({ kind: 'money', player: player.id })}>Re-enter</button>}
+        </div>;
         return viewer ? <div className={`player-card${fallback}`} data-player={player.id} key={player.id}><div data-testid={`player-${player.id}`} className="player-row">{content}</div></div> : <div className={`player-card${fallback}`} data-player={player.id} key={player.id}><button data-testid={`player-${player.id}`} className="player-row" onClick={() => open({ kind: 'player', player: player.id })}>{content}</button>{controls}</div>;
       })}</section>
+      {!state.entries.length && settings.status === 'open' && <p className="first-buy-hint">
+        {viewer ? 'Waiting for the first buy-in.' : settings.started_at ? 'Choose a player for the first buy-in.' : 'Tap Buy-in beside a player to start the timer automatically.'}
+      </p>}
+      </>}
       {!viewer && <RemovedPlayers state={state} />}
     </div>
     <Activity state={state} />
@@ -447,6 +487,7 @@ export function MoneySheet({ title, playerId, kind: initialKind, initialAmount }
   const { banker, state, notify, open } = useClient();
   const currency = state!.session.currency;
   const player = state!.players.find(player => player.id === playerId)!;
+  const who = useMemo(() => playerLabels(state!.players)(player), [state!.players, player]);
   const { lastBuy, typicalBuy, lastBuyMethod, method: lastMethod } = moneyOptions(state!.entries, playerId);
   const key = draftKey(banker!.id, state!.session.id, initialKind, playerId);
   const balance = BigInt(state!.players.find(player => player.id === playerId)!.balance_minor);
@@ -530,7 +571,6 @@ export function MoneySheet({ title, playerId, kind: initialKind, initialAmount }
       if (parsed > 0n || (parsed === 0n && draft.value.kind === 'cash_out')) committed = parsed;
     }
   } catch {}
-  const who = player.display_name;
   const shown = committed === null ? '' : `${money(String(committed), currency)} `;
   const paidText = draft.value.paid_now ? methodLabel(draft.value.method) : 'Unpaid';
   const buyWord = player.state === 'playing' ? 'rebuy' : 'buy-in';
@@ -584,38 +624,13 @@ export function MoneySheet({ title, playerId, kind: initialKind, initialAmount }
       notify('Not saved yet'); open(null);
     } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not save entry'); submitting.current = false; setSaving(false); }
   }
-  return <Sheet title={title} leadingClose closeLabel="Cancel" className="money-sheet" hideClose={canceling} close={canceling ? () => setCanceling(false) : cancel}>{canceling ? <section className="cancel-draft" role="alertdialog" aria-label="Keep or discard this draft" tabIndex={-1} ref={cancelPanel}><div className="cancel-draft-card"><div className="cancel-draft-who"><PlayerAvatar name={player.display_name} size="sm" /><p className="cancel-draft-player" data-testid="cancel-draft-player">{player.display_name}</p></div><h3>Discard unsaved changes?</h3><p>Nothing from this form has been saved to the ledger yet.</p></div><div className="cancel-draft-actions"><button type="button" className="primary wide" onClick={() => { setDiscardError(''); setCanceling(false); }}>Keep editing</button><button type="button" className="wide" disabled={saving || !draft.ready} onClick={() => { setDiscardError(''); void keep(); }}>Keep draft and close</button><button type="button" className="danger wide" onClick={() => { void discard(); }}>Discard draft</button></div>{discardError && <p className="error cancel-draft-error" role="alert" data-testid="cancel-draft-error"><strong>Draft not discarded.</strong> {discardError}</p>}<ErrorText text={draft.error && draft.error !== discardError ? draft.error : discardError ? '' : error} /></section> : <form className="money-form" noValidate onSubmit={submit}><div className="money-fields" ref={setFields}><div className="money-who"><PlayerAvatar name={player.display_name} /><p className="money-player" data-testid="money-player">{player.display_name}</p></div><div className="amount-field"><label htmlFor={amountId}>Amount <span className="field-currency">({currency})</span></label><div className="amount-input-wrap"><input id={amountId} aria-label="Amount" aria-invalid={!!amountError} aria-describedby={amountError ? 'money-amount-error' : amountFeedback ? 'money-amount-preview' : undefined} ref={amountInput} data-testid="money-amount" inputMode="decimal" enterKeyHint="done" autoComplete="off" placeholder={amountPlaceholder(currency)} value={draft.value.amount} onClick={prefilled.tap} onChange={event => { prefilled.touch(); updateDraft({ ...draft.value, amount: event.target.value }); setAmountError(''); setError(''); }} disabled={!draft.ready} required />{draft.ready && draft.value.amount !== '' && <ClearAmount clear={clearAmount} disabled={saving} />}</div></div>{amountError && <p id="money-amount-error" className="error field-error money-amount-error" role="alert">{amountError}</p>}{amountFeedback && !amountError && <p id="money-amount-preview" className="hint amount-preview" role="status">{amountFeedback}</p>}
+  return <Sheet title={title} leadingClose closeLabel="Cancel" className="money-sheet" hideClose={canceling} close={canceling ? () => setCanceling(false) : cancel}>{canceling ? <section className="cancel-draft" role="alertdialog" aria-label="Keep or discard this draft" tabIndex={-1} ref={cancelPanel}><div className="cancel-draft-card"><div className="cancel-draft-who"><PlayerAvatar name={player.display_name} size="sm" /><p className="cancel-draft-player" data-testid="cancel-draft-player">{who}</p></div><h3>Discard unsaved changes?</h3><p>Nothing from this form has been saved to the ledger yet.</p></div><div className="cancel-draft-actions"><button type="button" className="primary wide" onClick={() => { setDiscardError(''); setCanceling(false); }}>Keep editing</button><button type="button" className="wide" disabled={saving || !draft.ready} onClick={() => { setDiscardError(''); void keep(); }}>Keep draft and close</button><button type="button" className="danger wide" onClick={() => { void discard(); }}>Discard draft</button></div>{discardError && <p className="error cancel-draft-error" role="alert" data-testid="cancel-draft-error"><strong>Draft not discarded.</strong> {discardError}</p>}<ErrorText text={draft.error && draft.error !== discardError ? draft.error : discardError ? '' : error} /></section> : <form className="money-form" noValidate onSubmit={submit}><div className="money-fields" ref={setFields}><div className="money-who"><PlayerAvatar name={player.display_name} /><p className="money-player" data-testid="money-player">{who}</p></div><div className="amount-field"><label htmlFor={amountId}>Amount <span className="field-currency">({currency})</span></label><div className="amount-input-wrap"><input id={amountId} aria-label="Amount" aria-invalid={!!amountError} aria-describedby={amountError ? 'money-amount-error' : amountFeedback ? 'money-amount-preview' : undefined} ref={amountInput} data-testid="money-amount" inputMode="decimal" enterKeyHint="done" autoComplete="off" placeholder={amountPlaceholder(currency)} value={draft.value.amount} onClick={prefilled.tap} onChange={event => { prefilled.touch(); updateDraft({ ...draft.value, amount: event.target.value }); setAmountError(''); setError(''); }} disabled={!draft.ready} required />{draft.ready && draft.value.amount !== '' && <ClearAmount clear={clearAmount} disabled={saving} />}</div></div>{amountError && <p id="money-amount-error" className="error field-error money-amount-error" role="alert">{amountError}</p>}{amountFeedback && !amountError && <p id="money-amount-preview" className="hint amount-preview" role="status">{amountFeedback}</p>}
     {(initialKind === 'buy_in' && (lastBuy || typicalBuy || doubleAmount || presets.length > 0) || initialKind === 'cash_out') && <div className="quick-amounts" aria-label="Quick amounts"><div className="quick-row">{initialKind === 'buy_in' && lastBuy && <button type="button" disabled={!draft.ready} onClick={() => quick(lastBuy)}>Last <span className="money-value">{money(lastBuy, currency)}</span></button>}{initialKind === 'buy_in' && typicalBuy && typicalBuy !== lastBuy && <button type="button" disabled={!draft.ready} onClick={() => quick(typicalBuy)}>Typical <span className="money-value">{money(typicalBuy, currency)}</span></button>}{initialKind === 'buy_in' && doubleAmount && <button type="button" disabled={!draft.ready} onClick={() => quick(doubleAmount!)}>×2 <span className="money-value">{money(doubleAmount, currency)}</span></button>}{!presetRow && presetButtons}{initialKind === 'cash_out' && <button type="button" disabled={!draft.ready} onClick={() => quick('0')}>No chips left · <span className="money-value">{money('0', currency)}</span></button>}</div>{presetRow && <div className="quick-row quick-presets">{presetButtons}</div>}</div>}
     {chip && <fieldset className="payment-methods payment-choice" aria-label="Payment method"><legend>{draft.value.kind === 'buy_in' ? 'Received from player' : 'Paid to player'}</legend><div className="payment-choice-grid"><div className="paid-toggle"><button type="button" className="paid-on" aria-pressed={draft.value.paid_now} onClick={() => updateDraft({ ...draft.value, paid_now: true })}>Paid</button><button type="button" aria-pressed={!draft.value.paid_now} onClick={() => updateDraft({ ...draft.value, paid_now: false })}>Unpaid</button></div><div className={`method-pills${draft.value.paid_now ? '' : ' is-unpaid'}`}>{(['cash', 'venmo', 'zelle'] as const).map(method => <button key={method} type="button" aria-pressed={draft.value.paid_now && draft.value.method === method} onClick={() => updateDraft({ ...draft.value, paid_now: true, method })}>{methodLabel(method)}</button>)}</div></div>{remembered && draft.value.kind === 'buy_in' && draft.value.paid_now && draft.value.method === lastBuyMethod && <p className="payment-default" data-testid="payment-default">{methodLabel(lastBuyMethod)}, same as their last buy-in</p>}</fieldset>}
     {payment && <><fieldset className="payment-methods payment-directions" aria-label="Payment direction"><legend>Payment direction</legend><div className="paid-toggle"><button type="button" aria-pressed={draft.value.kind === 'payment_in'} onClick={() => updateDraft({ ...draft.value, kind: 'payment_in' })}>Player pays bank</button><button type="button" aria-pressed={draft.value.kind === 'payment_out'} onClick={() => updateDraft({ ...draft.value, kind: 'payment_out' })}>Bank pays player</button></div></fieldset><PaymentMethods value={draft.value.method} change={method => updateDraft({ ...draft.value, method })} /></>}
     {initialKind === 'cash_out' && <><p className="hint amount-guidance">Enter the actual chips returned. Unpaid means you will pay later.</p><button type="button" className="wide photo-entry" data-testid="photo-cashout-open" disabled={!draft.ready} onClick={() => open({ kind: 'photo_cash_out', player: playerId })}>Count chips from photo</button></>}
     {initialKind === 'expense' && <label>Expense detail<input placeholder="Tip or meal" value={draft.value.note} onChange={event => updateDraft({ ...draft.value, note: event.target.value })} /></label>}
     <details ref={timeDetails} onToggle={event => { if (event.currentTarget.open) setTimeBoundsRevision(value => value + 1); }}><summary>Record an earlier time or note</summary><label>Entry time<input ref={timeInput} type="datetime-local" step="1" data-testid="money-time" {...timeBounds} aria-invalid={!!timeError} aria-describedby={timeError ? 'money-time-error' : undefined} value={entryTime.value} onChange={event => { entryTime.onChange(event); setTimeError(validateEntryTime(event.target.value, timeWindow)); }} /></label>{timeError && <p id="money-time-error" className="error field-error" data-testid="money-time-error" role="alert">{timeError}</p>}{draft.value.__recovered_occurred_at !== undefined && <p className="hint">{draft.value.__recovered_occurred_at === null ? 'The original entry time is unknown. It stays unknown unless you enter a time.' : 'The original entry time is kept unless you enter another time.'}</p>}{initialKind !== 'expense' && <label>Note<input value={draft.value.note} onChange={event => updateDraft({ ...draft.value, note: event.target.value })} /></label>}</details></div><footer className={`money-actions${below ? ' content-below' : ''}`}><ErrorText text={draft.error || error} /><button className={`primary wide money-submit${committed === null && !saving ? ' is-empty' : ''}${timeError ? ' is-blocked' : ''}`} data-testid="money-submit" aria-describedby={timeError ? 'money-time-error' : undefined} disabled={saving || !draft.ready}>{saving ? 'Saving…' : <><span className="submit-part">{labelStart}</span><span className="submit-name">{labelEnd ? `${shortWho} ` : shortWho}</span>{labelEnd && <span className="submit-part">{labelEnd.trimStart()}</span>}</>}</button></footer></form>}</Sheet>;
-}
-export function AddPlayerSheet() {
-  const { banker, state, open, client } = useClient();
-  const api = client!.api;
-  const savedSearch = useDraft(draftKey(banker!.id, state!.session.id, 'add-player'), { op_id: crypto.randomUUID(), search: '' });
-  const search = savedSearch.value.search;
-  const settledSearch = useDebouncedSearch(search);
-  const [loadedSearch, setLoadedSearch] = useState<string | null>(null);
-  const searching = loadedSearch !== search;
-  const setSearch = (search: string) => savedSearch.update({ ...savedSearch.value, search });
-  const [players, setPlayers] = useState<RosterPlayer[]>([]);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  useFormBusy(busy);
-  useEffect(() => { let active = true; void api<{ players: RosterPlayer[] }>(`/api/players?q=${encodeURIComponent(settledSearch)}&minimal=1`).then(result => { if (active) { setPlayers(result.players); setLoadedSearch(settledSearch); } }).catch(error => { if (active) setError(error.message); }); return () => { active = false; }; }, [settledSearch]);
-  async function add(body: Record<string, unknown>) {
-    if (busy) return; setBusy(true); setError('');
-    try { await savedSearch.submit(`/api/sessions/${state!.session.id}/players`, { op_id: savedSearch.value.op_id, ...body }, 'POST'); open(null); }
-    catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not add player'); setBusy(false); }
-  }
-  const exact = !searching && players.some(player => player.display_name.trim().toLowerCase() === search.trim().toLowerCase());
-  const [confirmed, setConfirmed] = useState(false);
-  if (!savedSearch.ready) return savedSearch.error ? <ErrorText text={savedSearch.error} /> : <p>Restoring draft…</p>;
-  if (savedSearch.submitted) return <DraftRecovery pending={busy} notice={savedSearch.error} recover={() => savedSearch.reconcile()} recovered={() => open(null)} />;
-  return <><label className="picker-search">Search players<input value={search} onChange={event => { setSearch(event.target.value); setConfirmed(false); }} placeholder="Name" /></label><p className="hint">Choose an existing player to keep their history together.</p>{searching && <p role="status">Searching players…</p>}<ul className="choice-list">{[...players].sort((left, right) => Number(state!.players.some(seated => seated.id === left.id)) - Number(state!.players.some(seated => seated.id === right.id))).map(player => { const seated = state!.players.some(seated => seated.id === player.id), removed = (state!.removed_players ?? []).some(removed => removed.id === player.id); return <li key={player.id}><button aria-label={`${player.display_name}${seated ? ', In game' : removed ? ' · Removed from this game' : ''}`} disabled={busy || searching || seated || removed} onClick={() => { void add({ player_id: player.id }); }}><PlayerAvatar name={player.display_name} checked={seated} size="sm" /><span className="choice-name">{player.display_name}{removed && !seated ? ' · Removed from this game' : ''}</span>{seated && <span className="in-game">In game</span>}</button></li>; })}</ul>{search.trim() && <>{exact && <><p className="warning">An exact name match already exists. Add the existing player unless this is a different person.</p><label className="check"><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />This is a different person</label></>}<button className="primary wide" disabled={busy || searching || (exact && !confirmed)} onClick={() => { void add({ new_player_name: search.trim() }); }}>Add '{search.trim()}' as new</button></>}<ErrorText text={savedSearch.error || error} /></>;
 }
 export function CorrectionSheet({ entryId }: { entryId: string }) {
   const { banker, state, open, notify } = useClient();

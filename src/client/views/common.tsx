@@ -7,7 +7,7 @@ import { formatRational, formatSquareRoot, type Rational } from '../../domain/ra
 import { CloseIcon } from './ui';
 import { beginSheetSession, endSheetSession, tableScroll } from '../scroll';
 
-export type SheetState = { kind: string; player?: string; entry?: string; amount?: string } | null;
+export type SheetState = { kind: string; player?: string; entry?: string; amount?: string; suggestion?: { id: string; display_name: string; session: string } } | null;
 export type RestoreUndo = { path: string; done: string; sessionId: string | null; reopen?: string };
 export type ClientState = {
   banker: Banker | null;
