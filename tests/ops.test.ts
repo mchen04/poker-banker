@@ -53,14 +53,15 @@ async function opFail(res: Response, status: number, code?: string) {
 
 // Intent (POB-28 / POB-25): every registered op carries CLI metadata and Zod descriptions for help, CLI, and docs.
 describe('registry metadata and Zod descriptions', () => {
-  it('registers all 35 ops with unique CLI paths, valid positionals, examples, and field descriptions', () => {
-    expect(OP_LIST).toHaveLength(35);
+  it('registers all 36 ops with unique CLI paths, valid positionals, examples, and field descriptions', () => {
+    expect(OP_LIST).toHaveLength(36);
     expect(listOps({ kind: 'read' })).toHaveLength(11);
-    expect(listOps({ kind: 'mutation' })).toHaveLength(24);
+    expect(listOps({ kind: 'mutation' })).toHaveLength(25);
     expect(OPS['entries.undo'].assistant).toBe('deny');
     expect(OPS['proposals.create'].assistant).toBe('create_proposal');
     expect(OPS['proposals.approve'].assistant).toBe('deny');
     expect(OPS['proposals.cancel'].assistant).toBe('deny');
+    expect(OPS['proposals.undo'].assistant).toBe('deny');
     expect(OPS['suggestions.list'].cli.path).toEqual(['suggestions']);
     const paths = new Set<string>();
     for (const op of OP_LIST) {
@@ -254,7 +255,7 @@ describe('assistant enforcement in runOp', () => {
   it('refuses source=assistant on every mutating operation except proposals.create with zero DB side effects', async () => {
     const owner = await signup();
     const mutations = listOps({ kind: 'mutation' });
-    expect(mutations).toHaveLength(24);
+    expect(mutations).toHaveLength(25);
     const allowed = mutations.filter(op => op.assistant === 'create_proposal');
     expect(allowed.map(op => op.name)).toEqual(['proposals.create']);
     for (const op of mutations.filter(op => op.assistant !== 'create_proposal')) {

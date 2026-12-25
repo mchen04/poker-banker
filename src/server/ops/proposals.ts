@@ -10,6 +10,10 @@ import {
   lockProposalTargets, proposalStepSchema, runProposalSteps, validateStepStructure,
   type ProposalPreview, type ProposalStep, type ProposalStepFailure, type ProposalWarning, type StepExecResult,
 } from './proposal-engine.js';
+import {
+  lockAndVerifyUndoTargets, purgeExpiredUndoRecords, runCompensatingSteps,
+  type ProposalUndoSnapshot, type UndoActionResult, type UndoExecutionOutput,
+} from './proposal-undo.js';
 import { defineManagedMutationOp, defineMutationOp, defineReadOp, type OpSource } from './types.js';
 
 export type ProposalStatus = 'waiting' | 'approved' | 'cancelled' | 'replaced' | 'undone';
@@ -20,26 +24,36 @@ type ProposalBase = {
   proposal_now: string; expires_at: string; fingerprint: string; created_by_source: ProposalCreatedSource;
   replaced_by_id: string | null; created_at: string; updated_at: string;
   approved_at: string | null; approved_op_id: string | null; cancelled_at: string | null;
+  undo_until: string | null; undone_at: string | null;
 };
 type ProposalRow = ProposalBase & {
   banker_id: string; steps: ProposalStep[]; preview: ProposalPreview; warnings: ProposalWarning[];
-  approval_result: ProposalApprovalResult | null; server_now: string;
+  approval_result: ProposalApprovalResult | null; undo_result: ProposalUndoResult | null; server_now: string;
 };
 export type ProposalRecord = ProposalBase & {
-  is_expired: boolean; steps: ProposalStep[]; preview: ProposalPreview;
-  warnings: ProposalWarning[]; approval_result: ProposalApprovalResult | null;
+  is_expired: boolean; can_undo: boolean; steps: ProposalStep[]; preview: ProposalPreview;
+  warnings: ProposalWarning[]; approval_result: ProposalApprovalResult | null; undo_result: ProposalUndoResult | null;
 };
 export type ProposalSummary = ProposalBase & {
-  is_expired: boolean; step_count: number; warning_count: number; destructive_count: number;
+  is_expired: boolean; can_undo: boolean; step_count: number; warning_count: number; destructive_count: number;
 };
 export type ProposalApprovalResult = {
-  proposal: Omit<ProposalRecord, 'approval_result'>;
+  proposal: Omit<ProposalRecord, 'approval_result' | 'undo_result'>;
   step_results: StepExecResult[];
   touched_sessions: { id: string; before_revision: string | null; after_revision: string }[];
   touched_players: { id: string }[];
 };
+export type ProposalUndoResult = {
+  dry_run: boolean;
+  already_undone: boolean;
+  proposal: Omit<ProposalRecord, 'approval_result' | 'undo_result'>;
+  actions: UndoActionResult[];
+  touched_sessions: UndoExecutionOutput['touched_sessions'];
+  touched_players: UndoExecutionOutput['touched_players'];
+};
 
 const PROPOSAL_TTL_MS = 24 * 60 * 60 * 1000;
+const UNDO_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const proposalStatusSchema = z.enum(['waiting', 'approved', 'cancelled', 'replaced', 'undone']);
 const proposalSelectColumns = (alias = '') => {
   const c = (name: string) => `${alias}${name}`;
@@ -47,12 +61,18 @@ const proposalSelectColumns = (alias = '') => {
     ${c('steps')}, ${c('preview')}, ${c('warnings')}, ${c('fingerprint')}, ${c('created_by_source')}, ${c('replaced_by_id')},
     ${isoTime(c('expires_at'))} AS expires_at, ${isoTimeMicro(c('created_at'))} AS created_at, ${isoTime(c('updated_at'))} AS updated_at,
     ${isoTime(c('approved_at'))} AS approved_at, ${c('approved_op_id')}, ${c('approval_result')},
-    ${isoTime(c('cancelled_at'))} AS cancelled_at, ${isoTime('clock_timestamp()')} AS server_now`;
+    ${isoTime(c('cancelled_at'))} AS cancelled_at, ${isoTime(c('undo_until'))} AS undo_until,
+    ${isoTime(c('undone_at'))} AS undone_at, ${c('undo_result')}, ${isoTime('clock_timestamp()')} AS server_now`;
 };
 
 function formatProposal(row: ProposalRow, nowOverride?: string): ProposalRecord {
   const { banker_id: _, server_now, ...rest } = row;
-  return { ...rest, is_expired: row.status === 'waiting' && Date.parse(nowOverride ?? server_now) >= Date.parse(row.expires_at) };
+  const nowMs = Date.parse(nowOverride ?? server_now);
+  return {
+    ...rest,
+    is_expired: row.status === 'waiting' && nowMs >= Date.parse(row.expires_at),
+    can_undo: row.status === 'approved' && row.undo_until !== null && nowMs < Date.parse(row.undo_until),
+  };
 }
 
 const lockBankerProposals = (db: Transaction, bankerId: string) =>
@@ -89,6 +109,7 @@ async function rehearseAndInsertProposal(
     [id, bankerId, title, answer, proposalNow, JSON.stringify(rehearsal.effective_steps), JSON.stringify(rehearsal.preview), JSON.stringify(rehearsal.warnings), fingerprint, createdBySource, expiresAt],
   );
   if (prior.rows[0]) await db.query('UPDATE proposals SET replaced_by_id = $2 WHERE id = $1 AND banker_id = $3', [prior.rows[0].id, id, bankerId]);
+  await purgeExpiredUndoRecords(db, bankerId, proposalNow);
   return { ok: true, proposal: formatProposal(inserted.rows[0]!, proposalNow) };
 }
 
@@ -133,15 +154,21 @@ export const proposalOps = {
            fingerprint, created_by_source, replaced_by_id, jsonb_array_length(steps)::int AS step_count,
            jsonb_array_length(warnings)::int AS warning_count, coalesce((preview->>'destructive_count')::int, 0) AS destructive_count,
            ${isoTimeMicro('created_at')} AS created_at, ${isoTime('updated_at')} AS updated_at,
-           ${isoTime('approved_at')} AS approved_at, approved_op_id, ${isoTime('cancelled_at')} AS cancelled_at, ${isoTime('clock_timestamp()')} AS server_now
+           ${isoTime('approved_at')} AS approved_at, approved_op_id, ${isoTime('cancelled_at')} AS cancelled_at,
+           ${isoTime('undo_until')} AS undo_until, ${isoTime('undone_at')} AS undone_at, ${isoTime('clock_timestamp()')} AS server_now
          FROM proposals WHERE banker_id = $1 AND ($2::text IS NULL OR status = $2)
          AND ($3::timestamptz IS NULL OR (created_at, id) < ($3::timestamptz, $4::uuid)) ORDER BY created_at DESC, id DESC LIMIT $5`,
         [bankerId, status, cursor?.[0] ?? null, cursor?.[1] ?? null, limit + 1],
       );
       const page = slicePage(rows.rows, limit, total, 'proposals.list', row => [row.created_at, row.id]);
-      const proposals: ProposalSummary[] = page.items.map(({ server_now, ...item }) => ({
-        ...item, is_expired: item.status === 'waiting' && Date.parse(now ?? server_now) >= Date.parse(item.expires_at),
-      }));
+      const proposals: ProposalSummary[] = page.items.map(({ server_now, ...item }) => {
+        const nowMs = Date.parse(now ?? server_now);
+        return {
+          ...item,
+          is_expired: item.status === 'waiting' && nowMs >= Date.parse(item.expires_at),
+          can_undo: item.status === 'approved' && item.undo_until !== null && nowMs < Date.parse(item.undo_until),
+        };
+      });
       return { proposals, total: page.total, has_more: page.has_more, next_page_token: page.next_page_token };
     },
   }),
@@ -169,6 +196,7 @@ export const proposalOps = {
         `UPDATE proposals SET status = 'cancelled', cancelled_at = clock_timestamp(), updated_at = clock_timestamp()
          WHERE id = $1 AND banker_id = $2 RETURNING ${proposalSelectColumns()}`, [input.id, bankerId],
       );
+      await purgeExpiredUndoRecords(db, bankerId, now ?? updated.rows[0]!.server_now);
       return { proposal: formatProposal(updated.rows[0]!, now) };
     },
   }),
@@ -220,13 +248,22 @@ export const proposalOps = {
 
         if (applied.ok && diff!.matched) {
           await client.query('RELEASE SAVEPOINT proposal_apply');
+          const approvedAt = now ?? await serverTime(client);
+          const undoUntil = new Date(Date.parse(approvedAt) + UNDO_TTL_MS).toISOString();
           const updated = await client.query<ProposalRow>(
-            `UPDATE proposals SET status = 'approved', approved_at = clock_timestamp(), approved_op_id = $3, approval_result = '{}'::jsonb, updated_at = clock_timestamp()
-             WHERE id = $1 AND banker_id = $2 RETURNING ${proposalSelectColumns()}`, [row.id, bankerId, input.op_id],
+            `UPDATE proposals SET status = 'approved', approved_at = $3::timestamptz, approved_op_id = $4, undo_until = $5::timestamptz,
+               approval_result = '{}'::jsonb, updated_at = clock_timestamp()
+             WHERE id = $1 AND banker_id = $2 RETURNING ${proposalSelectColumns()}`,
+            [row.id, bankerId, approvedAt, input.op_id, undoUntil],
           );
-          const { approval_result: _, ...approvedProposal } = formatProposal(updated.rows[0]!, now);
+          const { approval_result: _ar, undo_result: _ur, ...approvedProposal } = formatProposal(updated.rows[0]!, approvedAt);
           const result: ProposalApprovalResult = { proposal: approvedProposal, step_results: applied.step_results, touched_sessions: applied.touched_sessions, touched_players: applied.touched_players };
           await client.query('UPDATE proposals SET approval_result = $3::jsonb WHERE id = $1 AND banker_id = $2', [row.id, bankerId, JSON.stringify(result)]);
+          await client.query(
+            'INSERT INTO proposal_undo_records(proposal_id, banker_id, expires_at, snapshot) VALUES ($1,$2,$3::timestamptz,$4::jsonb)',
+            [row.id, bankerId, undoUntil, JSON.stringify(applied.undo_snapshot)],
+          );
+          await purgeExpiredUndoRecords(client, bankerId, approvedAt);
           await client.query('INSERT INTO idempotency_keys(banker_id, key, request_hash, response, status) VALUES ($1,$2,$3,$4::jsonb,200)', [bankerId, input.op_id, opRequestHash, JSON.stringify(result)]);
           await client.query('COMMIT'); settled = true;
           return result;
@@ -247,6 +284,98 @@ export const proposalOps = {
         conflict('proposal_step_failed', failedStep ? `Step ${failedStep.step_number}${failedStep.name ? ` (${failedStep.name})` : ''} [${failedStep.op}] failed: ${failedStep.message}. Nothing was saved.` : `${staleReasons[0]}. Nothing was saved and the proposal could not be refreshed.`, {
           ...(failedStep ? { failed_step: failedStep } : {}), stale_reasons: staleReasons, refresh_error: refreshed.failure, refreshed_proposal: null,
         });
+      } catch (error) {
+        if (!settled) { try { await client.query('ROLLBACK'); } catch {} }
+        throw error;
+      } finally { client.release(); }
+    },
+  }),
+  'proposals.undo': defineManagedMutationOp({
+    name: 'proposals.undo', assistant: 'deny',
+    summary: 'Undo an entire approved proposal within 7 days using append-only compensating writes',
+    cli: { path: ['proposals', 'undo'], positional: ['id'], examples: ['poker proposals undo <proposal-id>', 'poker proposals undo <proposal-id> --dry-run'] },
+    input: z.strictObject({
+      id: v.id.describe('Approved proposal UUID to undo'),
+      dry_run: z.boolean().optional().describe('When true, check conflicts and preview compensating actions without writing'),
+      op_id: v.opId.optional().describe('Optional client-generated UUID v4 idempotency key for this undo'),
+    }).describe('Parameters for undoing an approved proposal on the append-only ledger'),
+    run: async ({ pool, bankerId, source, now }, input): Promise<ProposalUndoResult> => {
+      if (source === 'assistant' || source === 'proposal') throw new ApiError(403, 'assistant_write_forbidden', 'The assistant cannot undo proposals');
+      const dryRun = input.dry_run === true;
+      const opRequestHash = !dryRun && input.op_id ? createHash('sha256').update(canonicalJson({ op: 'proposals.undo', id: input.id })).digest() : null;
+      const client = await pool.connect();
+      let settled = false;
+      try {
+        await client.query('BEGIN');
+        // Global lock order: idempotency key -> banker proposals -> proposal row -> sorted players -> sorted sessions.
+        if (!dryRun && input.op_id) await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`${bankerId}/${input.op_id}`]);
+        await lockBankerProposals(client, bankerId);
+
+        if (!dryRun && input.op_id) {
+          const priorIdem = await client.query<{ request_hash: Buffer; response: ProposalUndoResult }>('SELECT request_hash, response FROM idempotency_keys WHERE banker_id = $1 AND key = $2', [bankerId, input.op_id]);
+          if (priorIdem.rows[0]) {
+            if (!priorIdem.rows[0].request_hash.equals(opRequestHash!)) conflict('idempotency_mismatch', 'This operation ID was already used for another request');
+            await client.query('COMMIT'); settled = true;
+            return priorIdem.rows[0].response;
+          }
+        }
+
+        const row = (await client.query<ProposalRow>(`SELECT ${proposalSelectColumns('p.')} FROM proposals p WHERE p.id = $1 AND p.banker_id = $2 FOR UPDATE`, [input.id, bankerId])).rows[0] ?? notFound();
+        if (row.status === 'undone') {
+          const stored = row.undo_result!;
+          if (dryRun) {
+            await client.query('ROLLBACK'); settled = true;
+            return { ...stored, dry_run: true, already_undone: true };
+          }
+          if (input.op_id) {
+            await client.query('INSERT INTO idempotency_keys(banker_id, key, request_hash, response, status) VALUES ($1,$2,$3,$4::jsonb,200)', [bankerId, input.op_id, opRequestHash!, JSON.stringify(stored)]);
+          }
+          await client.query('COMMIT'); settled = true;
+          return stored;
+        }
+        if (row.status !== 'approved') conflict('proposal_not_approved', `Only an approved proposal can be undone (proposal is ${row.status})`);
+        const effectiveNow = now ?? row.server_now;
+        if (row.undo_until === null) conflict('proposal_undo_unavailable', 'This proposal does not have an undo record');
+        if (Date.parse(effectiveNow) >= Date.parse(row.undo_until)) conflict('proposal_undo_expired', 'This proposal can no longer be undone after 7 days');
+
+        const undoRec = (await client.query<{ snapshot: ProposalUndoSnapshot; expires_at: string }>(
+          `SELECT snapshot, ${isoTime('expires_at')} AS expires_at FROM proposal_undo_records WHERE proposal_id = $1 AND banker_id = $2 FOR UPDATE`,
+          [row.id, bankerId],
+        )).rows[0];
+        if (!undoRec || Date.parse(effectiveNow) >= Date.parse(undoRec.expires_at)) {
+          conflict('proposal_undo_expired', 'This proposal can no longer be undone after 7 days');
+        }
+
+        await lockAndVerifyUndoTargets(client, bankerId, undoRec.snapshot);
+
+        if (dryRun) {
+          await client.query('SAVEPOINT proposal_undo_dry_run');
+          let executed: UndoExecutionOutput;
+          try { executed = await runCompensatingSteps(client, bankerId, row.id, undoRec.snapshot); }
+          finally {
+            await client.query('ROLLBACK TO SAVEPOINT proposal_undo_dry_run');
+            await client.query('RELEASE SAVEPOINT proposal_undo_dry_run');
+          }
+          await client.query('ROLLBACK'); settled = true;
+          const { approval_result: _ar, undo_result: _ur, ...proposalView } = formatProposal(row, effectiveNow);
+          return { dry_run: true, already_undone: false, proposal: proposalView, ...executed };
+        }
+
+        const executed = await runCompensatingSteps(client, bankerId, row.id, undoRec.snapshot);
+        const updated = await client.query<ProposalRow>(
+          `UPDATE proposals SET status = 'undone', undone_at = $3::timestamptz, undone_op_id = $4, undo_result = '{}'::jsonb, updated_at = clock_timestamp()
+           WHERE id = $1 AND banker_id = $2 RETURNING ${proposalSelectColumns()}`,
+          [row.id, bankerId, effectiveNow, input.op_id ?? null],
+        );
+        const { approval_result: _ar, undo_result: _ur, ...undoneProposal } = formatProposal(updated.rows[0]!, effectiveNow);
+        const result: ProposalUndoResult = { dry_run: false, already_undone: false, proposal: undoneProposal, ...executed };
+        await client.query('UPDATE proposals SET undo_result = $3::jsonb WHERE id = $1 AND banker_id = $2', [row.id, bankerId, JSON.stringify(result)]);
+        await purgeExpiredUndoRecords(client, bankerId, effectiveNow);
+        if (input.op_id) {
+          await client.query('INSERT INTO idempotency_keys(banker_id, key, request_hash, response, status) VALUES ($1,$2,$3,$4::jsonb,200)', [bankerId, input.op_id, opRequestHash!, JSON.stringify(result)]);
+        }
+        await client.query('COMMIT'); settled = true;
+        return result;
       } catch (error) {
         if (!settled) { try { await client.query('ROLLBACK'); } catch {} }
         throw error;
