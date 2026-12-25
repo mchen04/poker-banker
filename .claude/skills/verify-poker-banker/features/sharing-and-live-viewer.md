@@ -14,8 +14,8 @@ A banker shares one session through a private read-only link. A fresh logged-out
 ## How to get to it (user POV)
 
 - Choose `Share session` beside the table title, then `Enable sharing`. The menu still opens the same review.
-- Choose `Copy link` in that sheet. `Rotate link` requires `Confirm rotate`; `Disable sharing` requires `Confirm disable`. Keep link or Keep sharing cancels the pending change.
-- Open the Viewer link in a fresh logged-out context.
+- Choose `Copy link` in the pinned sheet footer. `Rotate link` requires `Confirm rotate`; `Disable sharing` requires `Confirm disable`. `Keep link` or `Keep sharing` cancels the pending change.
+- Open the Viewer link in a fresh logged-out context. The viewer shows a quiet `View only · <time>` line, shared totals, players and Activity, viewer-only offline status, `Unable to load this session` with `Retry` on network failure, and a flat `This viewer link isn’t available` state after rotation, disable or session deletion.
 
 ## Driving it with Playwright
 

@@ -135,9 +135,6 @@ style.css .setting-row select { padding-right: 40px }
 style.css .setting-row { border: 1px solid var(--line-strong); font-weight: 500 }
 style.css .setting-row:focus-within { box-shadow: 0 0 0 1px var(--focus) }
 style.css .setting-row:has(input[aria-invalid='true']), .setting-row:has(input[aria-invalid='true']):focus-within { box-shadow: 0 0 0 1px var(--danger) }
-style.css .share-link input { font-size: 1rem }
-style.css .share-link { font-weight: 500 }
-style.css .share-notice { font-weight: 600 }
 style.css .sheet .amount-input-wrap input[data-testid='money-amount'], .sheet .amount-input-wrap input.amount-input { padding-right: 52px }
 style.css .sheet input[data-testid='money-amount'], .sheet input.amount-input { min-height: 56px; padding: 6px var(--space-3); font-size: 2rem; line-height: 2.5rem; font-weight: 650 }
 style.css .sheet section > h3 { font-weight: 600 }
@@ -182,10 +179,6 @@ style.css .stack-tag-rail.is-flow { gap: 3px; min-height: 26px }
 style.css .stack-tag.is-removed { opacity: .45 }
 style.css .stack-tag.is-selected, .stack-badge.is-selected { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--selected-ring) }
 style.css .uncertain-note { gap: 2px }
-style.css .viewer-label { padding: 2px var(--space-3); box-shadow: inset 0 0 0 1px var(--line); font-weight: 600 }
-style.css .viewer-label::before { width: 6px; height: 6px }
-style.css .viewer-unavailable { min-height: min(70dvh, 36rem) }
-style.css .viewer-unavailable-card { max-width: 26rem }
 style.css .welcome button { min-height: 48px }
 style.css .welcome h1 { font-weight: 600 }
 style.css .welcome { border: 1px solid var(--line) }
