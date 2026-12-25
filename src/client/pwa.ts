@@ -97,8 +97,8 @@ export function usePwaUpdate(holds: Holds) {
       } catch {}
       finally { checking = false; }
       if (!stopped) {
-        // Avoid messaging the outgoing controller while a waiting worker is activating, which can restart it mid-skipWaiting in Chromium.
-        if (!registration.current?.waiting && !pendingReload.current) announceRelease();
+        // Avoid messaging the outgoing controller while a replacement worker is installing or activating, which can contend on the policy lock or restart it mid-skipWaiting in Chromium.
+        if (!registration.current?.installing && !registration.current?.waiting && !pendingReload.current) announceRelease();
         syncUpdateState();
       }
     };
@@ -122,6 +122,10 @@ export function usePwaUpdate(holds: Holds) {
       if (registration.current?.waiting && !current.current.sheetOpen && current.current.outboxCount === 0) void activateWorker(false).catch(() => {});
     };
     const online = () => { void check(); };
+    const requestsIdle = () => {
+      if (pendingReload.current) void reload(false).catch(() => {});
+      else if (registration.current?.waiting) void activateWorker(false).catch(() => {});
+    };
     const message = (event: MessageEvent) => {
       if (event.data?.type === 'CLIENT_RELEASE_REQUEST') {
         (event.source as ServiceWorker | null)?.postMessage({ type: 'CLIENT_RELEASE', requestId: event.data.requestId, release: __APP_RELEASE__, updateProtocol: 1 });
@@ -138,6 +142,7 @@ export function usePwaUpdate(holds: Holds) {
     window.addEventListener('pageshow', visibility);
     window.addEventListener('focus', visibility);
     window.addEventListener('online', online);
+    window.addEventListener('pb-requests-idle', requestsIdle);
     window.addEventListener('vite:preloadError', preloadFailed);
     window.addEventListener('unhandledrejection', rejected);
     void navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then(result => {
@@ -172,6 +177,7 @@ export function usePwaUpdate(holds: Holds) {
       window.removeEventListener('pageshow', visibility);
       window.removeEventListener('focus', visibility);
       window.removeEventListener('online', online);
+      window.removeEventListener('pb-requests-idle', requestsIdle);
       window.removeEventListener('vite:preloadError', preloadFailed);
       window.removeEventListener('unhandledrejection', rejected);
     };

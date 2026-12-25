@@ -132,6 +132,9 @@ async function pruneCaches(installing = false) {
 }
 
 function cleanCaches() {
+  // Skip cache pruning while skipWaiting() is pending so stray CLIENT_RELEASE messages
+  // do not query registration.active with GET_VERSION and wake an exiting controller in Chromium.
+  if (skipping) return cleaning;
   cleaning = cleaning.catch(() => {}).then(() => self.navigator.locks.request('poker-banker-updates', () => pruneCaches()));
   return cleaning;
 }
@@ -143,6 +146,7 @@ async function activate(data) {
   // poking an outgoing controller right before or during skipWaiting can wake/restart it in
   // Chromium and drop its ASAP idle-termination state.
   const ready = await self.navigator.locks.request('poker-banker-updates', async () => {
+    if (skipping) return false;
     const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const replies = await Promise.all(clients.map(clientRelease));
     let live = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
@@ -164,6 +168,7 @@ async function activate(data) {
     const current = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     return current.every(client => state.clients[client.id]?.updateProtocol === UPDATE_PROTOCOL);
   });
+  if (skipping) return skipping;
   if (ready) {
     skipping ||= Promise.resolve(self.skipWaiting()).catch(error => { skipping = undefined; throw error; });
     await skipping;
@@ -227,9 +232,12 @@ self.addEventListener('install', event => {
 });
 
 self.addEventListener('activate', event => {
+  skipping = undefined;
   event.waitUntil((async () => {
-    await self.clients.claim();
+    // Clean caches before claiming so a claim-triggered page reload is not queried as an
+    // unresponsive newcomer while activate blocks its navigation fetch.
     await cleanCaches();
+    await self.clients.claim();
   })());
 });
 

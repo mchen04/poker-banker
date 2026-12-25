@@ -434,7 +434,7 @@ it('debounces rapid ASSET_ACCESSED messages after a recent check while keeping l
   }
 });
 
-it('does not send unsolicited CLIENT_RELEASE to the outgoing controller during check while a waiting worker exists', async () => {
+it('does not send unsolicited CLIENT_RELEASE to the outgoing controller during check while a replacement worker is installing or waiting', async () => {
   const harness = await updateHarness();
   try {
     await settled();
@@ -443,6 +443,11 @@ it('does not send unsolicited CLIENT_RELEASE to the outgoing controller during c
     await settled();
     expect(harness.controller.postMessage).not.toHaveBeenCalled();
     harness.registration.waiting = null;
+    harness.registration.installing = { state: 'installing', addEventListener() {}, removeEventListener() {} };
+    harness.dispatch('focus');
+    await settled();
+    expect(harness.controller.postMessage).not.toHaveBeenCalled();
+    harness.registration.installing = null;
     harness.dispatch('focus');
     await settled();
     expect(harness.controller.postMessage).toHaveBeenCalledWith({ type: 'CLIENT_RELEASE', release: 'manual-reconciliation', updateProtocol: 1 });
@@ -509,6 +514,37 @@ it('keeps updatePending true until the initial check finishes with no installing
   } finally {
     releaseUpdate?.();
     harness.finishRegistration();
+    harness.close();
+  }
+});
+
+// Intent (R1-stalled-navigation): activation and reload deferred by an in-flight request
+// must proceed immediately once requests drain instead of waiting for the 3-second retry timer.
+it.each(['activation', 'reload'] as const)('retries %s immediately on pb-requests-idle without waiting for the 3-second timer', async phase => {
+  const harness = await updateHarness();
+  try {
+    harness.holds.sheetOpen = false;
+    if (phase === 'reload') {
+      await harness.update.activate();
+      harness.data.hasInFlightRequests.mockReturnValue(true);
+      harness.controllerChanged();
+      await settled();
+      expect(harness.reload).not.toHaveBeenCalled();
+      harness.data.hasInFlightRequests.mockReturnValue(false);
+      harness.dispatch('pb-requests-idle');
+      await settled();
+      expect(harness.reload).toHaveBeenCalledOnce();
+    } else {
+      harness.data.hasInFlightRequests.mockReturnValue(true);
+      harness.dispatch('focus');
+      await settled();
+      expect(harness.worker.postMessage).not.toHaveBeenCalled();
+      harness.data.hasInFlightRequests.mockReturnValue(false);
+      harness.dispatch('pb-requests-idle');
+      await settled();
+      expect(harness.worker.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'ACTIVATE', updateProtocol: 1 });
+    }
+  } finally {
     harness.close();
   }
 });
