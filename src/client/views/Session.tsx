@@ -327,6 +327,10 @@ export function PlayerSheet({ playerId }: { playerId: string }) {
   // Keep the opened primary action fixed while the sheet stays open so a background poll cannot swap Buy-in and Cash out under a tap.
   const openedLead = useRef({ playerId, lead: computedLead });
   if (openedLead.current.playerId !== playerId) openedLead.current = { playerId, lead: computedLead };
+  const hasCashOut = useMemo(() => {
+    const mark = entryMarks(state!.entries);
+    return state!.entries.some(entry => entry.player_id === playerId && entry.kind === 'cash_out' && mark(entry) === 'live');
+  }, [state!.entries, playerId]);
   if (!player) {
     const removed = state!.removed_players?.find(item => item.id === playerId);
     return <DestructiveBlocked
@@ -336,10 +340,6 @@ export function PlayerSheet({ playerId }: { playerId: string }) {
     />;
   }
   const cashedOut = player.state === 'cashed_out';
-  const hasCashOut = useMemo(() => {
-    const mark = entryMarks(state!.entries);
-    return state!.entries.some(entry => entry.player_id === playerId && entry.kind === 'cash_out' && mark(entry) === 'live');
-  }, [state!.entries, playerId]);
   const writable = state!.session.status === 'open';
   const absBalance = balance === 0n ? '' : money(String(balance > 0n ? balance : -balance), currency);
   const paymentWord = balance > 0n ? 'Collect' : balance < 0n ? 'Pay' : 'Record payment';
