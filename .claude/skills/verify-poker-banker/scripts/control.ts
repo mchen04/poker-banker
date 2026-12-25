@@ -11,7 +11,7 @@ import { webkit, devices, expect, type Browser, type BrowserServer, type Browser
 import type { SessionState } from '../../../../src/domain/session';
 import { createAccount, signIn, current, workspaceReady } from '../../../../e2e/helpers';
 import { ledger } from './ledger';
-import { createProcessOwner, spawnOwned, stopOwned, withShutdownDeadline, type ProcessOwner } from '../../../../scripts/owned-process';
+import { createProcessOwner, playwrightBrowserLaunchOptions, spawnOwned, stopOwned, withShutdownDeadline, type ProcessOwner } from '../../../../scripts/owned-process';
 import { ownedMain, runOwned } from '../../../../scripts/owned-command';
 
 export type RecipeContext = {
@@ -231,7 +231,7 @@ async function daemon() {
       meta.listenerPid = Number((await runOwned(owner, 'lsof', ['-nP', `-iTCP:${meta.port}`, '-sTCP:LISTEN', '-t'])).trim());
     }
     starting();
-    browserServer = await owner.launch(async () => browserServer = await webkit.launchServer({ handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }));
+    browserServer = await owner.launch(async () => browserServer = await webkit.launchServer({ handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }), playwrightBrowserLaunchOptions(webkit));
     starting();
     browser = await owner.launch(async () => browser = await webkit.connect(browserServer!.wsEndpoint()));
     starting();

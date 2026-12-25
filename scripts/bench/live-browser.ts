@@ -7,7 +7,7 @@ import { observationScript } from './observe';
 import { publicCall, type LiveFixture } from './live-seed';
 import type { LiveClient } from './live-client';
 import type { RecordSample } from './types';
-import { createProcessOwner, withShutdownDeadline } from '../owned-process';
+import { createProcessOwner, playwrightBrowserLaunchOptions, withShutdownDeadline } from '../owned-process';
 
 type ObservedWindow = Window & { __pbObserveSaved?: (note: string, total: string) => Promise<number> };
 export async function scopeLiveBrowserRequests(context: BrowserContext, client: LiveClient) {
@@ -33,7 +33,7 @@ export async function liveBrowser(client: LiveClient, fixture: LiveFixture, reco
   owner.addCleanup('Live browser server close', 'cleanup', () => server?.close());
   owner.addCleanup('Live browser close', 'cleanup', () => browser?.close());
   const closeBrowser = () => owner.stop();
-  server = await owner.launch(async () => server = await webkit.launchServer({ handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }));
+  server = await owner.launch(async () => server = await webkit.launchServer({ handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }), playwrightBrowserLaunchOptions(webkit));
   try { browser = await owner.launch(async () => browser = await webkit.connect(server!.wsEndpoint())); }
   catch (error) {
     try { await closeBrowser(); } catch (cleanup) { throw new AggregateError([error, cleanup], 'Live browser connection and cleanup failed'); }

@@ -140,11 +140,11 @@ async function run(entry: Entry, code: string, target: number | 'ready') {
         void pending.catch(error => { stopErrors.push(String(error)); });
         return pending;
       };
-      if (key === 'launch') return <T>(action: () => Promise<T> | T, phase?: 'process' | 'database') => value.launch(async () => {
+      if (key === 'launch') return <T>(action: () => Promise<T> | T, options?: Parameters<typeof value.launch>[1]) => value.launch(async () => {
         const result = await action();
         if (!(result instanceof (await import('node:child_process')).ChildProcess)) await new Promise(resolve => setTimeout(resolve, 80));
         return result;
-      }, phase);
+      }, options);
       if (key === 'spawn') return (_executable: string, args: string[], options: SpawnOptions = {}) => {
         const role = args.some(arg => arg.includes('test-postgres')) ? 'database' : args.includes('fixture-command') ? 'command' : 'app';
         return fixtureSpawn(role, { ...options, detached: true }, value.spawn.bind(value) as typeof spawn);

@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { AsyncResource } from 'node:async_hooks';
 import { setTimeout as pause } from 'node:timers/promises';
 import { webkit, type BrowserServer } from '@playwright/test';
-import { createProcessOwner, type ProcessOwner, withShutdownDeadline } from '../owned-process';
+import { createProcessOwner, playwrightBrowserLaunchOptions, type ProcessOwner, withShutdownDeadline } from '../owned-process';
 import { runOwned } from '../owned-command';
 type OwnedProcess = { pid: number; group: number; started: string; executable: string };
 const createScannerOwner = AsyncResource.bind(() => createProcessOwner());
@@ -120,7 +120,7 @@ export async function primeEngine(engine: Awaited<ReturnType<typeof isolatedEngi
   signal?.addEventListener('abort', abort, { once: true });
   if (signal?.aborted) owner.cancel();
   try {
-    server = await owner.launch(async () => server = await webkit.launchServer({ executablePath: engine.executable, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }));
+    server = await owner.launch(async () => server = await webkit.launchServer({ executablePath: engine.executable, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }), playwrightBrowserLaunchOptions(webkit, engine.executable));
     browser = await owner.launch(async () => browser = await webkit.connect(server!.wsEndpoint()));
     await owner.launch(async () => { const page = await browser!.newPage(); await page.setContent('<h1>Unreported engine readiness</h1>'); await page.screenshot(); });
   } finally {

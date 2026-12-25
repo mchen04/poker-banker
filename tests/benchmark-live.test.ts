@@ -1,6 +1,6 @@
 import { closeOwnedServer } from '../scripts/close-server';
 import { cleanupLeaves } from './teardown';
-import { createProcessOwner, withShutdownDeadline } from '../scripts/owned-process';
+import { createProcessOwner, playwrightBrowserLaunchOptions, withShutdownDeadline } from '../scripts/owned-process';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { execute } from './processes';
 import { randomUUID, createHash } from 'node:crypto';
@@ -260,7 +260,7 @@ it('adds browser bypass headers only to the exact target origin including assets
   const owner = createProcessOwner();
   try {
     await client.request('/api/auth/signup', { method: 'POST', body: { username: `browser-${randomUUID().slice(0, 12)}`, password: `test-only-${randomUUID()}` } });
-    browserServer = await owner.launch(() => webkit.launchServer());
+    browserServer = await owner.launch(() => webkit.launchServer(), playwrightBrowserLaunchOptions(webkit));
     browser = await webkit.connect(browserServer.wsEndpoint());
     const context = await browser.newContext({ serviceWorkers: 'block' });
     await context.addCookies((await client.context.storageState()).cookies);

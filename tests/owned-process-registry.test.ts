@@ -1,7 +1,10 @@
 import { ChildProcess, spawn as nativeSpawn } from 'node:child_process';
 import { once } from 'node:events';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { createProcessOwner, stopOwnedProcess, withShutdownDeadline } from '../scripts/owned-process';
+import { createProcessOwner, linuxPlaywrightDependencyExit, playwrightBrowserDirectories, stopOwnedProcess, withShutdownDeadline } from '../scripts/owned-process';
 
 const alive = (pid: number) => {
   try { process.kill(pid, 0); return true; }
@@ -354,3 +357,119 @@ it('stops handed-off application groups before database groups during explicit f
     expect(appAliveAtDatabaseStop).toEqual([false]);
   } finally { kill.mockRestore(); }
 }, 12000);
+
+it('matches only Playwright Linux dependency probes inside the launched browser directory', () => {
+  const webkitDirs = playwrightBrowserDirectories({
+    name: () => 'webkit',
+    executablePath: () => '/cache/ms-playwright/webkit-2388/pw_run.sh',
+  });
+  expect(webkitDirs).toEqual(['/cache/ms-playwright/webkit-2388']);
+  const chromiumDirs = playwrightBrowserDirectories({
+    name: () => 'chromium',
+    executablePath: () => '/cache/ms-playwright/chromium-1254/chrome-linux64/chrome',
+  });
+  expect(chromiumDirs).toEqual(['/cache/ms-playwright/chromium-1254', '/cache/ms-playwright/chromium_headless_shell-1254']);
+  expect(playwrightBrowserDirectories({
+    name: () => 'firefox',
+    executablePath: () => '/cache/ms-playwright/firefox-1500/firefox/firefox',
+  })).toEqual(['/cache/ms-playwright/firefox-1500']);
+  expect(playwrightBrowserDirectories({
+    name: () => 'webkit',
+    executablePath: () => '/cache/ms-playwright/webkit-2388/pw_run.sh',
+  }, '/custom/bench-webkit/pw_run.sh')).toEqual(['/custom/bench-webkit']);
+  expect(playwrightBrowserDirectories({})).toEqual([]);
+
+  const rule = linuxPlaywrightDependencyExit(webkitDirs, 'linux');
+  const scriptTarget = '/cache/ms-playwright/webkit-2388/minibrowser-gtk/MiniBrowser';
+  expect(rule({ file: 'ldd', args: ['ldd', scriptTarget], cwd: '/cache/ms-playwright/webkit-2388/minibrowser-gtk' }, { code: 1, signal: null })).toBe(true);
+  expect(rule({ file: '/sbin/ldconfig', args: ['/sbin/ldconfig', '-p'] }, { code: 1, signal: null })).toBe(true);
+
+  expect(linuxPlaywrightDependencyExit(webkitDirs, 'darwin')({ file: 'ldd', args: ['ldd', scriptTarget], cwd: '/cache/ms-playwright/webkit-2388/minibrowser-gtk' }, { code: 1, signal: null })).toBe(false);
+  expect(rule({ file: '/cache/ms-playwright/webkit-2388/pw_run.sh', args: ['/cache/ms-playwright/webkit-2388/pw_run.sh', '--headless'], cwd: '/cache/ms-playwright/webkit-2388' }, { code: 1, signal: null })).toBe(false);
+  expect(rule({ file: 'ldd', args: ['ldd', '/cache/ms-playwright/webkit-2388-other/minibrowser-gtk/MiniBrowser'], cwd: '/cache/ms-playwright/webkit-2388-other/minibrowser-gtk' }, { code: 1, signal: null })).toBe(false);
+  expect(rule({ file: 'ldd', args: ['ldd', scriptTarget], cwd: '/cache/ms-playwright/webkit-2388' }, { code: 1, signal: null })).toBe(false);
+  expect(rule({ file: 'ldd', args: ['ldd', scriptTarget, '--extra'], cwd: '/cache/ms-playwright/webkit-2388/minibrowser-gtk' }, { code: 1, signal: null })).toBe(false);
+  expect(rule({ file: 'ldd', args: ['ldd', scriptTarget], cwd: '/cache/ms-playwright/webkit-2388/minibrowser-gtk' }, { code: 2, signal: null })).toBe(false);
+  expect(rule({ file: 'ldd', args: ['ldd', scriptTarget], cwd: '/cache/ms-playwright/webkit-2388/minibrowser-gtk' }, { code: null, signal: 'SIGSEGV' })).toBe(false);
+  expect(rule({ file: '/sbin/ldconfig', args: ['/sbin/ldconfig', '-v'] }, { code: 1, signal: null })).toBe(false);
+  expect(rule({ file: '/sbin/ldconfig', args: ['/sbin/ldconfig', '-p'] }, { code: null, signal: 'SIGTERM' })).toBe(false);
+});
+
+it('coexists with allowed probe exit 1 while preserving real cleanup failures and launch errors', async () => {
+  const scratch = await mkdtemp(join(tmpdir(), 'pb-ldd-probe-'));
+  const probeScript = join(scratch, 'ldd');
+  const targetDir = join(scratch, 'webkit-2388', 'minibrowser-gtk');
+  const targetFile = join(targetDir, 'MiniBrowser');
+  await writeFile(probeScript, '#!/bin/sh\nexit 1\n');
+  await chmod(probeScript, 0o755);
+  await mkdir(targetDir, { recursive: true });
+  await writeFile(targetFile, '#!/bin/sh\nexit 0\n');
+  const allowProbe = linuxPlaywrightDependencyExit([join(scratch, 'webkit-2388')], 'linux');
+
+  try {
+    const cleanOwner = createProcessOwner();
+    let browserStandIn!: ReturnType<typeof nativeSpawn>;
+    await cleanOwner.launch(async () => {
+      const probe = nativeSpawn(probeScript, [targetFile], { cwd: targetDir, stdio: 'ignore' });
+      await once(probe, 'close');
+      browserStandIn = nativeSpawn(process.execPath, ['-e', 'console.log("ready");setInterval(()=>{},1000)'], { stdio: ['ignore', 'pipe', 'ignore'] });
+      await once(browserStandIn.stdout!, 'data');
+    }, { allowExit: allowProbe });
+    await expect(cleanOwner.stop()).resolves.toBeUndefined();
+    expect(alive(browserStandIn.pid!)).toBe(false);
+
+    const crashedOwner = createProcessOwner();
+    await crashedOwner.launch(async () => {
+      const probe = nativeSpawn(probeScript, [targetFile], { cwd: targetDir, stdio: 'ignore' });
+      await once(probe, 'close');
+      const crashedBrowser = nativeSpawn(process.execPath, ['-e', 'process.exit(1)'], { stdio: 'ignore' });
+      await once(crashedBrowser, 'close');
+    }, { allowExit: allowProbe });
+    await expect(crashedOwner.stop()).rejects.toThrow('Owned process exited 1');
+
+    const explicitSpawnOwner = createProcessOwner();
+    await explicitSpawnOwner.launch(async () => {
+      const explicitProbe = explicitSpawnOwner.spawn(probeScript, [targetFile], { cwd: targetDir, stdio: 'ignore' });
+      await once(explicitProbe, 'close');
+    }, { allowExit: allowProbe });
+    await expect(explicitSpawnOwner.stop()).rejects.toThrow('Owned process exited 1');
+
+    const launchErrorOwner = createProcessOwner();
+    await expect(launchErrorOwner.launch(async () => {
+      const probe = nativeSpawn(probeScript, [targetFile], { cwd: targetDir, stdio: 'ignore' });
+      await once(probe, 'close');
+      throw new Error('Host system is missing dependencies');
+    }, { allowExit: allowProbe })).rejects.toThrow('Host system is missing dependencies');
+    await expect(launchErrorOwner.stop()).resolves.toBeUndefined();
+
+    const leakedProbe = join(scratch, 'leak-bin', 'ldd');
+    await mkdir(join(scratch, 'leak-bin'), { recursive: true });
+    await writeFile(leakedProbe, `#!/bin/sh\n${JSON.stringify(process.execPath)} -e 'setInterval(()=>{},1000)' &\nexit 1\n`);
+    await chmod(leakedProbe, 0o755);
+    const leakOwner = createProcessOwner();
+    let probePid!: number;
+    await leakOwner.launch(async () => {
+      const probe = nativeSpawn(leakedProbe, [targetFile], { cwd: targetDir, stdio: 'ignore' });
+      probePid = probe.pid!;
+      await once(probe, 'exit');
+    }, { allowExit: allowProbe });
+    await expect(leakOwner.stop()).rejects.toThrow('Owned process exited 1');
+    expect(alive(-probePid)).toBe(false);
+
+    const stubbornProbe = join(scratch, 'stubborn-bin', 'ldd');
+    await mkdir(join(scratch, 'stubborn-bin'), { recursive: true });
+    await writeFile(stubbornProbe, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} -e 'process.on("SIGTERM",()=>{});console.log("ready");setInterval(()=>{},1000)'\n`);
+    await chmod(stubbornProbe, 0o755);
+    const stubbornOwner = createProcessOwner();
+    let stubbornPid!: number;
+    await stubbornOwner.launch(async () => {
+      const probe = nativeSpawn(stubbornProbe, [targetFile], { cwd: targetDir, stdio: ['ignore', 'pipe', 'ignore'] });
+      stubbornPid = probe.pid!;
+      await once(probe.stdout!, 'data');
+    }, { allowExit: allowProbe });
+    await expect(stubbornOwner.stop()).rejects.toThrow('SIGKILL');
+    expect(alive(stubbornPid)).toBe(false);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}, 15000);

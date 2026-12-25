@@ -11,7 +11,7 @@ import { typeInput } from '../../e2e/input';
 import { CpuBudget, type isolatedEngine } from './profile';
 import type { benchmarkStack } from './stack';
 import type { RecordSample } from './types';
-import { createProcessOwner, withShutdownDeadline } from '../owned-process';
+import { createProcessOwner, playwrightBrowserLaunchOptions, withShutdownDeadline } from '../owned-process';
 type Stack = Awaited<ReturnType<typeof benchmarkStack>>;
 type Engine = Awaited<ReturnType<typeof isolatedEngine>>;
 type ObservedWindow = Window & { __pbObserveSaved?: (note: string, total: string) => Promise<number> };
@@ -34,7 +34,7 @@ export async function benchmarkBrowser(stack: Stack, engine: Engine, output: str
   owner.addCleanup('Benchmark memory browser server close', 'cleanup', () => memoryServer?.close());
   owner.addCleanup('Benchmark memory browser close', 'cleanup', () => memoryBrowser?.close());
   const closeBrowser = () => owner.stop();
-  server = await owner.launch(async () => server = memoryOnly ? await chromium.launchServer({ args: [`--ignore-certificate-errors-spki-list=${stack.certificateSpki}`], handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }) : await webkit.launchServer({ executablePath: engine.executable, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }));
+  server = await owner.launch(async () => server = memoryOnly ? await chromium.launchServer({ args: [`--ignore-certificate-errors-spki-list=${stack.certificateSpki}`], handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }) : await webkit.launchServer({ executablePath: engine.executable, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }), playwrightBrowserLaunchOptions(memoryOnly ? chromium : webkit, memoryOnly ? undefined : engine.executable));
   try { browser = await owner.launch(async () => browser = await (memoryOnly ? chromium : webkit).connect(server!.wsEndpoint())); }
   catch (error) {
     try { await closeBrowser(); } catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Benchmark browser connection and cleanup failed'); }
@@ -195,7 +195,7 @@ export async function benchmarkBrowser(stack: Stack, engine: Engine, output: str
   try {
     const memoryContext = async () => {
       if (memoryOnly) return context(true);
-      memoryServer = await owner.launch(async () => memoryServer = await chromium.launchServer({ args: [`--ignore-certificate-errors-spki-list=${stack.certificateSpki}`], handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }));
+      memoryServer = await owner.launch(async () => memoryServer = await chromium.launchServer({ args: [`--ignore-certificate-errors-spki-list=${stack.certificateSpki}`], handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }), playwrightBrowserLaunchOptions(chromium));
       memoryBrowser = await owner.launch(async () => memoryBrowser = await chromium.connect(memoryServer!.wsEndpoint()));
       return context(true, memoryBrowser);
     };
