@@ -32,7 +32,6 @@ style.css .cancel-draft-error strong { font-weight: 650 }
 style.css .cancel-draft-error { border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent) }
 style.css .chip-line button.chip-remove svg { width: 20px; height: 20px }
 style.css .chip-line { border-top: 1px solid var(--line) }
-style.css .chip-line, .money-fields > *, .form-body > *, .sheet-fields > *, .photo-fields > *, .photo-review-media > *, .photo-review-lines > *, .sheet .segmented, .sheet details { scroll-margin-top: 8px }
 style.css .chip-line-main > .count-field { gap: 2px }
 style.css .chip-line-op { line-height: 44px }
 style.css .chip-line.is-danger { box-shadow: inset 3px 0 0 var(--danger) }
@@ -103,11 +102,8 @@ style.css .metric-list dt small { margin-top: 2px }
 style.css .metric-list dt { min-width: 8rem }
 style.css .money-actions { z-index: 2 }
 style.css .money-amount-error { padding: 6px var(--space-2) }
-style.css .money-fields, .form-body { padding: var(--space-3) 2px var(--space-2) }
 style.css .money-fields, .form-body, .close-blockers { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent) }
 style.css .money-player { font-weight: 650 }
-style.css .money-submit .submit-name { min-width: 2ch }
-style.css .money-submit { min-height: 52px }
 style.css .outbox h2::before { width: 8px; height: 8px }
 style.css .outbox li { border-top: 1px solid var(--line) }
 style.css .outbox { border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent) }
@@ -236,13 +232,8 @@ style.css .share-link input { font-size: 1rem }
 style.css .share-link { font-weight: 500 }
 style.css .share-notice { font-weight: 600 }
 style.css .sheet .amount-input-wrap input[data-testid='money-amount'], .sheet .amount-input-wrap input.amount-input { padding-right: 52px }
-style.css .sheet .money-fields, .sheet .form-body, .sheet .photo-fields, .sheet:not(.money-sheet) .sheet-fields:not(:has(.money-fields, .form-body, .photo-fields, .photo-form, .sheet-form, .cancel-draft)) { margin-inline: -8px; padding-inline: 10px }
-style.css .sheet .money-fields, .sheet .form-body, .sheet .sheet-fields, .photo-cashout .photo-fields { scroll-padding-top: 16px }
-style.css .sheet input, .sheet select, .sheet textarea { scroll-margin-top: 32px }
 style.css .sheet input[data-testid='money-amount'], .sheet input.amount-input { min-height: 56px; padding: 6px var(--space-3); font-size: 2rem; line-height: 2.5rem; font-weight: 650 }
 style.css .sheet section > h3 { font-weight: 600 }
-style.css .sheet { max-width: 40rem; max-height: min(92dvh, calc(var(--sheet-viewport-height, 100dvh) - max(var(--space-2), var(--safe-top)))); box-shadow: var(--elevation-overlay), inset 0 1px 0 var(--line) }
-style.css .sheet-backdrop { z-index: 30; background: linear-gradient(var(--scrim), var(--scrim)), linear-gradient(to bottom, var(--bg) var(--safe-top), transparent calc(var(--safe-top) + min(var(--space-4), var(--safe-top) * 100))) }
 style.css .sheet-backdrop[data-compact='true'] .money-player { margin-bottom: 2px }
 style.css .sheet-backdrop[data-compact='true'] .money-sheet .amount-field > label { width: 1px; height: 1px; margin: -1px }
 style.css .sheet-backdrop[data-compact='true'] .money-sheet .payment-default { margin: 2px 0 0 }
@@ -251,15 +242,7 @@ style.css .sheet-backdrop[data-compact='true'] .money-sheet input[data-testid='m
 style.css .sheet-backdrop[data-compact='true'] .money-who { margin-bottom: 2px }
 style.css .sheet-backdrop[data-compact='true'] .payment-choice .paid-toggle button:not([aria-pressed='true']) { box-shadow: inset 0 0 0 1px var(--control-border) }
 style.css .sheet-backdrop[data-compact='true'] .photo-cashout { --photo-stage-height: min(24vh, 120px) }
-style.css .sheet-backdrop[data-compact='true'] .sheet-header h2 { padding: 10px 0 }
-style.css .sheet-close { margin-right: -10px }
-style.css .sheet-fields:has(.sticky-action) { scroll-padding-bottom: calc(128px + var(--safe-bottom)) }
 style.css .sheet-fields:has(.sticky-action)[data-scrolled='true'][data-at-bottom] { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 100%) }
-style.css .sheet-form .form-actions { z-index: 1; border-top: 1px solid var(--line) }
-style.css .sheet-header h2 { padding: 10px 0; font-weight: 650; letter-spacing: -.01em }
-style.css .sheet-header { min-height: 60px; border-bottom: 1px solid var(--line) }
-style.css .sheet-status { box-shadow: inset 0 -1px 0 var(--line) }
-style.css .sheet-status { max-height: min(220px, calc(var(--sheet-viewport-height, 100dvh) * .3)); padding: 0 2px }
 style.css .skeleton-amount { height: 20px; margin: 6px 0 4px }
 style.css .skeleton-amount-small { width: 64px; height: 14px }
 style.css .skeleton-heading { height: 20px }
@@ -293,7 +276,6 @@ style.css .stack-tag.is-removed { opacity: .45 }
 style.css .stack-tag.is-selected, .stack-badge.is-selected { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--selected-ring) }
 style.css .status-pill { min-height: 32px; font-weight: 650 }
 style.css .sticky-action > p.warning-text { font-weight: 600 }
-style.css .sticky-action { z-index: 1 }
 style.css .summary-card { border: 1px solid var(--line) }
 style.css .summary-label { margin-bottom: 2px; font-weight: 600 }
 style.css .summary-value { font-weight: 700; letter-spacing: -.02em }
@@ -316,16 +298,11 @@ style.css :is(.money-fields, .form-body, .photo-fields, .sheet-fields)[data-scro
 style.css :is(.money-fields, .form-body, .photo-fields, .sheet-fields)[data-scrolled='true'][data-at-bottom='true'] { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 100%) }
 style.css @keyframes skeleton-pulse 50% { opacity: .55 }
 style.css @media (max-height: 520px) .photo-actions-footer > button { min-width: 128px }
-style.css @media (max-height: 520px) .photo-cashout .sheet-header h2 { padding: 2px 0 }
-style.css @media (max-height: 520px) .photo-cashout .sheet-header { padding: 2px 0 }
 style.css @media (max-height: 520px) and (max-width: 859px) .sheet-backdrop[data-compact='true'] .photo-cashout { --photo-stage-height: min(calc(24vh - 10px), 110px) }
-style.css @media (max-height: 620px) .money-sheet .money-fields { padding: var(--space-1) 2px }
 style.css @media (max-height: 620px) .money-sheet .payment-default { margin: 2px 0 0 }
 style.css @media (max-height: 620px) .money-sheet .payment-methods legend { margin-bottom: 2px }
-style.css @media (max-height: 620px) .money-sheet .sheet-header h2 { padding: 10px 0 }
 style.css @media (max-height: 620px) .money-sheet input[data-testid='money-amount'] { font-size: 1.5rem; line-height: 2rem }
 style.css @media (max-height: 620px) .money-sheet { max-height: calc(var(--sheet-viewport-height, 100dvh) - max(var(--space-2), var(--safe-top))) }
-style.css @media (max-width: 360px) .money-sheet .money-submit { font-size: .875rem; line-height: 1.125rem }
 style.css @media (max-width: 360px) .photo-cashout { --photo-stage-height: max(100px, min(calc(22vh - 22px), 140px)) }
 style.css @media (max-width: 374px) .photo-review .denomination-field input { padding-inline: 2px }
 style.css @media (max-width: 374px) .photo-review .line-total { letter-spacing: -.02em }
@@ -345,7 +322,6 @@ style.css @media (min-width: 700px) .money-sheet .money-fields:has(> .money-who)
 style.css @media (min-width: 700px) .photo-cashout { --photo-stage-height: min(34vh, 340px) }
 style.css @media (min-width: 700px) .session-board { grid-template-columns: minmax(0, 1.7fr) minmax(24rem, 1fr) }
 style.css @media (min-width: 700px) .session-overview { grid-template-columns: minmax(0, 1fr) minmax(24rem, 1fr) }
-style.css @media (min-width: 700px) .sheet { max-height: min(860px, 90dvh, calc(var(--sheet-viewport-height, 100dvh) - 48px)) }
 style.css @media (min-width: 700px) :is(.money-sheet .money-fields, .photo-cashout .photo-fields:not(.photo-review)):has(> .money-who)[data-scrolled='true'][data-at-bottom='false'] { -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent) }
 style.css @media (min-width: 860px) .photo-cashout .photo-review-lines[data-at-bottom='false'] { -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent) }
 style.css @media (min-width: 860px) .photo-cashout { --photo-stage-height: clamp(140px, calc(100vh - 670px), 460px) }

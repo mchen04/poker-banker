@@ -53,6 +53,8 @@ The guard inspects CSS, JSX styles, DOM style writes and icon presentation, incl
 
 `pnpm e2e e2e/reading.spec.ts` mounts the opt-in reading components in an isolated page with the production CSS and PB icon. The example is not an application route or a saved game. The checks resize the same page, including a text-size change without a width change, and capture both themes, signed limits, action alignment and focus. The keyboard check activates the name and both actions independently, then types a search and tabs to the amount. These checks do not replace a screen journey and a stored-result check when a screen adopts the components.
 
+`pnpm e2e e2e/sheets.spec.ts` exercises the settings and money sheets with a 380px visual viewport, including invalid input, keyboard traversal, safe areas, failed local draft storage and recovery. For scroll restoration, run `e2e/notice-scroll.spec.ts` and the photo cash-out cases for immediate correction, rapid reopen, delayed keyboard shift and sheet-to-sheet return together. Check that a subsequent scroll to Activity wins over any pending sheet restoration.
+
 ## UX and evidence
 
 `pnpm e2e e2e/session-overview.spec.ts` exercises the saved balances, partial payment, chip difference, re-entry, manual start, timing history and direct sharing review. A separate logged-out viewer checks the closed table without header buttons. `e2e/unknown-start.spec.ts` covers an offline first buy-in without a trustworthy time. `e2e/table-experience.spec.ts` keeps the menu path, compact row counts and the retained timer after Undo.

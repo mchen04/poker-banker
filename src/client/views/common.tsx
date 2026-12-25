@@ -525,6 +525,39 @@ if (typeof window !== 'undefined' && window.visualViewport) {
   viewport.addEventListener('scroll', trackViewportTop);
   trackViewportTop();
 }
+function scrollBody(control: HTMLElement) {
+  for (let node = control.parentElement; node && !node.matches('.sheet'); node = node.parentElement) {
+    if (/auto|scroll/.test(getComputedStyle(node).overflowY)) return node;
+  }
+  return null;
+}
+
+function pinnedHeight(body: HTMLElement) {
+  const action = body.querySelector<HTMLElement>('.sticky-action, .form-actions, .money-actions');
+  return action && getComputedStyle(action).position === 'sticky' ? action.offsetHeight : 0;
+}
+
+function revealControl(body: HTMLElement, control: HTMLElement) {
+  if (control.closest('.sticky-action, .money-actions, .form-actions')) return;
+  const field = control.getBoundingClientRect();
+  const bounds = body.getBoundingClientRect();
+  const style = getComputedStyle(body);
+  const gap = parseFloat(style.getPropertyValue('--inset-end'));
+  const top = bounds.top + (parseFloat(style.scrollPaddingTop) || gap);
+  // A newly mounted status can switch scroll owners before ResizeObserver has measured the footer.
+  const bottom = bounds.bottom - gap - pinnedHeight(body);
+  const anchor = control.closest<HTMLElement>('.chip-line, .amount-field, label, .segmented');
+  const label = anchor && body.contains(anchor) ? Math.min(field.top, anchor.getBoundingClientRect().top) : field.top;
+  const description = control.matches('[aria-invalid="true"]') && document.getElementById(control.getAttribute('aria-describedby') ?? '');
+  const end = description && body.contains(description) ? Math.max(field.bottom, description.getBoundingClientRect().bottom) : field.bottom;
+  // Prefer label, field and error together. When they cannot fit, leave the input in reach.
+  const available = bottom - top;
+  const last = Math.min(end, field.top + available);
+  const first = last - label <= available ? label : field.top;
+  if (last > bottom) body.scrollTop += last - bottom;
+  else if (first < top) body.scrollTop -= top - first;
+}
+
 export function Sheet({ title, children, close, closeLabel = 'Cancel', className = '', hideClose = false }: { title: string; children: ReactNode; close: () => void; leadingClose?: boolean; closeLabel?: string; className?: string; hideClose?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const viewportNudge = useRef(false);
@@ -565,7 +598,7 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
     const available = (element: HTMLElement) => focusable(element) && element.getAttribute('aria-disabled') !== 'true';
     function focusEditor() {
       if (focused || !panel) return;
-      const editors = [...panel.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('input:not([type="checkbox"]),select,textarea')].filter(editor => available(editor) && editor.dataset.autofocus !== 'false');
+      const editors = [...panel.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('.sheet-controls :is(input:not([type="checkbox"]),select,textarea)')].filter(editor => available(editor) && editor.dataset.autofocus !== 'false');
       const editor = editors.find(editor => editor.dataset.testid === 'money-amount') ?? editors[0];
       if (editor) { editor.focus(); focused = document.activeElement === editor; }
     }
@@ -645,12 +678,18 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
         restoreMinHeight();
         if (savedScrollY === 0) document.documentElement.scrollIntoView({ block: 'start' });
       };
+      // A new table scroll can land before its scroll event, even within the same frame.
+      const runIfCurrent = (fn: () => void) => {
+        if (stale()) return;
+        if (movedAway()) cancel();
+        else fn();
+      };
       const frame = (fn: () => void) => {
-        const id = requestAnimationFrame(() => { if (!stale()) fn(); });
+        const id = requestAnimationFrame(() => runIfCurrent(fn));
         frames.push(id);
       };
       const later = (fn: () => void, ms: number) => {
-        const id = window.setTimeout(() => { if (!stale()) fn(); }, ms);
+        const id = window.setTimeout(() => runIfCurrent(fn), ms);
         timers.push(id);
       };
       const settleViewport = () => {
@@ -736,8 +775,6 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
         if (!movedAway()) { scheduleViewportSettle(32); return; }
         cancel();
       }
-      const focused = document.activeElement as HTMLElement | null;
-      if (focused && self?.contains(focused)) focused.blur();
       sheetCloseCleanup = cancel;
       window.addEventListener('pointerdown', cancel, true);
       window.addEventListener('touchstart', cancel, true);
@@ -749,10 +786,7 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
       if (viewportNudge.current || unsettled()) settleViewport();
       else settleScroll();
       viewportNudge.current = false;
-      const settleLater = () => {
-        if (movedAway()) { cancel(); return; }
-        if (unsettled()) settleViewport();
-      };
+      const settleLater = () => { if (unsettled()) settleViewport(); };
       later(settleLater, 150);
       later(settleLater, 300);
       later(settleLater, 480);
@@ -789,18 +823,9 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
         if ((viewport?.offsetTop ?? 0) > 0) viewportNudge.current = true;
         if (!wanted) return;
         const active = document.activeElement;
-        if (!(active instanceof HTMLElement) || !panel.contains(active) || !active.matches('input,select,textarea')) return;
-        const lines = active.closest<HTMLElement>('.photo-review-lines');
-        const body = lines && /auto|scroll/.test(getComputedStyle(lines).overflowY) ? lines : active.closest<HTMLElement>('.form-body,.money-fields,.sheet-fields,.sheet-status');
-        if (!body) return;
-        const field = active.getBoundingClientRect();
-        const bounds = body.getBoundingClientRect();
-        const top = Math.max(16, parseFloat(getComputedStyle(body).scrollPaddingTop) || 0);
-        const anchor = active.closest<HTMLElement>('.chip-line, .amount-field, label, .segmented');
-        const anchorTop = anchor && body.contains(anchor) ? Math.min(field.top, anchor.getBoundingClientRect().top) : field.top;
-        const reach = field.bottom + bounds.top + top - anchorTop <= bounds.bottom - 16 ? anchorTop : field.top;
-        if (field.bottom > bounds.bottom - 16) body.scrollTop += field.bottom - bounds.bottom + 16;
-        else if (reach < bounds.top + top) body.scrollTop -= bounds.top + top - reach;
+        if (!(active instanceof HTMLElement) || !panel.contains(active)) return;
+        const body = scrollBody(active);
+        if (body) revealControl(body, active);
       });
     };
     const resized = () => {
@@ -821,6 +846,14 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
     const pressed = (event: PointerEvent) => {
       if (event.target instanceof HTMLElement && event.target.matches('.form-body,.money-fields,.sheet-fields,.photo-review-lines')) scrolledByUser();
     };
+    // A failed write can add a notice without a focus or viewport event.
+    const status = panel?.querySelector('.sheet-status');
+    const changes = new MutationObserver(records => {
+      if (records.some(record => status?.contains(record.target)
+        || (record.target instanceof HTMLElement && record.target.matches('[aria-invalid="true"]')))) keepVisible(true);
+    });
+    if (status) changes.observe(status, { childList: true, subtree: true });
+    if (panel) changes.observe(panel, { attributes: true, subtree: true, attributeFilter: ['aria-invalid'] });
     keepVisible(false);
     viewport?.addEventListener('resize', resized);
     viewport?.addEventListener('scroll', moved);
@@ -831,6 +864,10 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
     panel?.addEventListener('pointerdown', pressed);
     return () => {
       cancelAnimationFrame(frame);
+      // WebKit can reveal a detached editor after unlock, undoing a new scroll to Activity.
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && panel?.contains(active)) active.blur();
+      changes.disconnect();
       viewport?.removeEventListener('resize', resized);
       viewport?.removeEventListener('scroll', moved);
       window.removeEventListener('resize', resized);
@@ -843,6 +880,8 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
   useEffect(() => {
     const panel = ref.current;
     if (!panel) return;
+    const heading = panel.querySelector<HTMLElement>('.sheet-header h2')!;
+    const fields = panel.querySelector<HTMLElement>('.sheet-fields')!;
     const tracked = new Set<HTMLElement>();
     const sync = (element: HTMLElement) => {
       const scrolled = String(element.scrollTop > 1);
@@ -856,6 +895,10 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
     };
     const onScroll = (event: Event) => { if (event.currentTarget instanceof HTMLElement) sync(event.currentTarget); };
     const resize = new ResizeObserver(entries => {
+      // A large-text player name can otherwise take the entire visual viewport.
+      const room = panel.parentElement!.clientHeight;
+      panel.toggleAttribute('data-flow-title', heading.offsetHeight > room / 3);
+      fields.style.setProperty('--pinned-height', `${pinnedHeight(fields)}px`);
       for (const entry of entries) {
         const element = entry.target as HTMLElement;
         const owner = tracked.has(element) ? element : element.parentElement;
@@ -874,6 +917,10 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
         tracked.delete(element);
       }
       resize.disconnect();
+      resize.observe(heading);
+      resize.observe(panel.parentElement!);
+      const action = fields.querySelector('.sticky-action, .form-actions, .money-actions');
+      if (action) resize.observe(action);
       for (const element of scrollable) {
         if (!tracked.has(element)) {
           tracked.add(element);
@@ -904,6 +951,11 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
   }, []);
   const closeButton = <button type="button" className="icon-button sheet-close" aria-label={className.includes('money-sheet') ? closeLabel : 'Close sheet'} title={closeLabel} disabled={busy} onClick={close}><CloseIcon /></button>;
   return <div className="sheet-backdrop"><div className={`sheet ${className}`} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={ref}>
-    <header className="sheet-header"><h2 title={title}>{title}</h2>{!hideClose && closeButton}</header><div className="sheet-status">{updateBanner}<DraftSaveStatus /></div><div className="sheet-fields"><fieldset className="sheet-controls" disabled={busy}>{children}</fieldset></div>
+    <header className="sheet-header"><h2>{title}</h2>{!hideClose && closeButton}</header>
+    <div className="sheet-fields">
+      <h2 className="sheet-flow-title">{title}</h2>
+      <div className="sheet-status">{updateBanner}<DraftSaveStatus /></div>
+      <fieldset className="sheet-controls" disabled={busy}>{children}</fieldset>
+    </div>
   </div></div>;
 }
