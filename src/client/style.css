@@ -677,34 +677,43 @@ details[open] summary { margin-bottom: var(--space-2); }
 .setting-pair .setting-row, .setting-stack .setting-row { flex-direction: column; flex-wrap: nowrap; align-items: stretch; min-height: 0; padding: var(--space-2) 0 0; }
 .setting-pair .setting-label, .setting-stack .setting-label { padding: 0 var(--space-3); font-size: var(--text-footnote); line-height: var(--leading-footnote); font-weight: 600; }
 .form-body .setting-pair .setting-row input:not([type='checkbox']), .form-body .setting-pair .setting-row select, .setting-pair .setting-row input:not([type='checkbox']), .setting-pair .setting-row select, .form-body .setting-stack .setting-row input:not([type='checkbox']), .form-body .setting-stack .setting-row select { flex: none; width: 100%; min-height: var(--target-min); padding: 0 var(--space-3) 2px; text-align: left; text-align-last: left; }
-.setting-stack .setting-row input::-webkit-date-and-time-value { margin: 0; text-align: left; }
-.form-body .setting-stack .setting-row input[type='date'] { -webkit-appearance: none; appearance: none; display: block; height: 44px; margin: 0; padding: 0 var(--space-3) 2px; line-height: 42px; text-align: left; }
-.setting-stack .setting-row input[type='date']::-webkit-datetime-edit, .setting-stack .setting-row input[type='date']::-webkit-datetime-edit-fields-wrapper { padding: 0; margin: 0; }
-.setting-stack .setting-row input[type='date']::-webkit-calendar-picker-indicator { margin: 0; }
 .setting-pair .setting-row select, .form-body .setting-stack .setting-row select { padding-right: 36px; background-position: right 10px center; }
 .setting-pair .setting-row > small, .setting-stack .setting-row > small { margin: calc(var(--space-1) * -1) var(--space-3) var(--space-2); text-align: left; }
-.setup-roster { margin: var(--space-3) 0 var(--space-2); scroll-margin-bottom: var(--space-4); }
-.setup-roster-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: var(--target-min); }
-.setup-roster .setup-roster-head h3 { margin: 0; padding: 0; color: var(--text); font-size: var(--text-subhead); line-height: var(--leading-subhead); font-weight: 600; letter-spacing: normal; text-transform: none; }
-.setup-roster-head .text-button { min-height: var(--target-min); white-space: nowrap; }
-.setup-roster-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-2); margin: var(--space-2) 0 0; }
-.setup-roster-player { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: var(--space-1); min-width: 0; min-height: 80px; padding: var(--space-1); border: var(--rule) solid transparent; border-radius: var(--radius-card); background: transparent; box-shadow: none; color: var(--text); font-weight: 500; text-align: center; overflow-wrap: normal; }
-.setup-roster-player[aria-pressed='true'] { border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: var(--accent-soft); }
-.setup-roster-player[aria-pressed='true'] .player-avatar { box-shadow: inset 0 0 0 2px var(--accent); }
-.setup-roster-name { display: -webkit-box; max-width: 100%; overflow: hidden; font-size: var(--text-footnote); line-height: var(--leading-footnote); overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
-.setup-roster-new { color: var(--muted); font-size: var(--text-caption); line-height: var(--leading-caption); font-weight: 600; }
-.setup-add-icon { background: transparent; color: var(--accent); box-shadow: inset 0 0 0 1.5px var(--control-border); }
-.setup-add-icon svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
-.setup-add-player .setup-roster-name { color: var(--accent); font-weight: 600; }
-.setup-roster-more { display: block; min-height: var(--target-min); margin: var(--space-1) auto 0; }
-.setup-roster-note { margin: var(--space-1) 0 0; color: var(--muted); font-size: var(--text-footnote); line-height: var(--leading-footnote); }
-.setup-roster-error { display: grid; gap: var(--space-2); margin: var(--space-1) 0 0; }
-.setup-roster-error .error { margin: 0; }
-.setup-add-form { display: grid; gap: var(--space-2); margin: var(--space-3) 0 0; scroll-margin-bottom: var(--space-4); }
-.setup-add-form .callout { margin: 0; }
-.setup-add-form .callout > button { margin-top: var(--space-2); }
-.setup-add-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
-@media (max-width: 360px) { .setup-roster-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.session-form-inline { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap-section); margin: 0; }
+.session-form-inline > .error, .session-form-inline > .primary.wide { margin: 0; }
+.session-seating-actions { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap-controls); }
+.session-seating-actions > button.wide { margin: 0; }
+.session-fields { container: session-fields / inline-size; min-width: 0; margin: 0; padding: 0; border: 0; }
+.session-fields .error { margin: 0; }
+.sheet-backdrop[data-compact='true'] .session-fields .error { padding: var(--gap-label) var(--gap-controls); font-size: var(--text-footnote); line-height: var(--leading-footnote); }
+.session-field-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--field-pair-min)), 1fr)); gap: var(--gap-fields); align-items: start; }
+.session-field-optional { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--field-trio-min)), 1fr)); gap: var(--gap-controls); align-items: start; }
+.session-field-block { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap-label); align-content: start; min-width: 0; }
+@container session-fields (width < 20.5rem) {
+  .session-field-optional > .session-field-blind { grid-column: 1 / -1; }
+}
+.session-fields :is(input:not([type='checkbox']), select) { padding-block: var(--gap-controls); }
+.session-fields input:disabled { color: var(--muted); -webkit-text-fill-color: var(--muted); background-color: var(--subtle); border-style: dashed; cursor: default; }
+.session-fields input[type='date'] { width: 100%; max-width: 100%; min-width: 0; -webkit-appearance: none; appearance: none; }
+.session-fields input::-webkit-date-and-time-value { text-align: left; }
+.session-roster-choices { display: flex; flex-wrap: wrap; gap: var(--gap-controls); }
+.session-roster-choice { display: inline-flex; align-items: center; justify-content: center; gap: var(--gap-label); flex: 0 1 auto; min-width: var(--target-min); max-width: 100%; min-height: var(--target-min); padding: var(--gap-controls) var(--gap-fields); border: 0; box-shadow: none; border-radius: var(--radius-control); background: var(--subtle); color: var(--text); font-size: var(--text-subhead); line-height: var(--leading-subhead); font-weight: var(--weight-medium); text-align: start; }
+.session-roster-choice .icon { width: var(--space-4); height: var(--space-4); flex: none; }
+.session-roster-choice[aria-pressed='true'] { background: var(--accent-fill); color: var(--accent-text); font-weight: var(--weight-semibold); }
+.session-roster-choice[aria-pressed='true']:active:not(:disabled) { background: var(--pressed-primary); }
+.session-roster-choice[aria-pressed='true']:focus-visible { outline: var(--focus-width) solid var(--focus-on-fill); outline-offset: var(--focus-inset); }
+.session-roster-tag { display: inline; font-size: var(--text-caption); line-height: var(--leading-caption); font-weight: var(--weight-semibold); color: var(--muted); }
+.session-roster-choice[aria-pressed='true'] .session-roster-tag { color: var(--accent-text); }
+.session-roster-more, .session-add-trigger { justify-self: start; }
+.session-add-trigger { display: inline-flex; align-items: center; gap: var(--gap-label); }
+.session-add-trigger .icon { width: var(--space-5); height: var(--space-5); }
+.session-roster-error { display: grid; gap: var(--gap-controls); }
+.session-roster-error > .error { margin: 0; }
+.session-add-panel { display: grid; gap: var(--gap-fields); padding-top: var(--gap-label); scroll-margin-bottom: var(--gap-section); }
+.session-add-panel .callout { margin: 0; }
+.session-duplicate-choices { display: flex; flex-wrap: wrap; gap: var(--gap-controls); margin-top: var(--gap-controls); }
+.session-add-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--field-pair-min)), 1fr)); gap: var(--gap-controls); }
+.session-closed-note { margin: 0; }
 .share-link { margin: var(--space-3) 0; color: var(--muted); font-weight: 500; }
 .share-link input { font-size: 1rem; color: var(--text); background: var(--subtle); }
 .share-notice { margin: var(--space-3) 0 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius-control); background: var(--accent-soft); color: var(--text); font-size: var(--text-subhead); line-height: var(--leading-subhead); font-weight: 600; }
@@ -1042,7 +1051,6 @@ select:disabled { opacity: 1; color: var(--muted); background-color: var(--subtl
 .recovered-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
 .recovered-actions button { flex: 1 1 auto; }
 .setting-row input[type='datetime-local'], .setting-row input[type='month'], .setting-row input[type='date'] { display: inline-flex; align-items: center; justify-content: flex-end; }
-.setting-stack .setting-row input[type='date'] { justify-content: flex-start; }
 .photo-note input[type='datetime-local'], .photo-note input[type='date'], .photo-note input[type='month'], .money-fields input[type='datetime-local'], .money-fields input[type='date'], .money-fields input[type='month'], .form-body input[type='datetime-local'], .form-body input[type='date'], .form-body input[type='month'], .setting-row input[type='datetime-local'], .setting-row input[type='date'], .setting-row input[type='month'] { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; -webkit-appearance: none; appearance: none; }
 .photo-note input::-webkit-date-and-time-value, .money-fields input::-webkit-date-and-time-value, .form-body label:not(.setting-row) input::-webkit-date-and-time-value { text-align: left; }
 .setting-row input::-webkit-datetime-edit { display: inline-flex; align-items: center; padding: 0; }
@@ -1050,9 +1058,6 @@ select:disabled { opacity: 1; color: var(--muted); background-color: var(--subtl
 .setting-row input::-webkit-datetime-edit-year-field, .setting-row input::-webkit-datetime-edit-month-field, .setting-row input::-webkit-datetime-edit-day-field, .setting-row input::-webkit-datetime-edit-hour-field, .setting-row input::-webkit-datetime-edit-minute-field, .setting-row input::-webkit-datetime-edit-second-field, .setting-row input::-webkit-datetime-edit-ampm-field, .setting-row input::-webkit-datetime-edit-text { color: var(--text); }
 .setting-row input::-webkit-datetime-edit-year-field:focus, .setting-row input::-webkit-datetime-edit-month-field:focus, .setting-row input::-webkit-datetime-edit-day-field:focus, .setting-row input::-webkit-datetime-edit-hour-field:focus, .setting-row input::-webkit-datetime-edit-minute-field:focus, .setting-row input::-webkit-datetime-edit-second-field:focus, .setting-row input::-webkit-datetime-edit-ampm-field:focus { background: var(--accent-soft); color: var(--text); border-radius: 4px; }
 .setting-pair { align-items: start; }
-.setting-fieldset { min-width: 0; margin: 0 0 var(--space-3); padding: 0; border: 0; }
-.setting-fieldset:disabled .setting-row { border-style: dashed; background: var(--subtle); }
-.setting-fieldset:disabled .setting-row:focus-within { border-color: var(--line-strong); box-shadow: none; }
 select:disabled, .setting-row select:disabled { background-image: none; }
 input[aria-invalid='true'], input[aria-invalid='true']:focus, input[aria-invalid='true']:focus-visible { border-color: var(--danger); }
 input[aria-invalid='true']:focus-visible { outline-color: var(--danger); }
