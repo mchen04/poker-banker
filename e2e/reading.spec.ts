@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { readdir } from 'node:fs/promises';
 import { build } from 'vite';
-import { typeInput } from './input';
+import { pressTab, typeInput } from './input';
 
 // The shared reading layout is opt-in. Mount its React controls against the production stylesheet without a public demo route.
 let example: string;
@@ -74,7 +74,7 @@ test('player detail and row actions activate separately before focus reaches the
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
   await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
   for (const [name, message] of [[/^Maya/, 'Player details · Maya'], ['Cash out Maya', 'Cash out · Maya'], ['Rebuy Maya', 'Rebuy · Maya']] as const) {
-    await page.keyboard.press('Tab');
+    await pressTab(page);
     const button = page.getByRole('button', { name });
     await expect(button).toBeFocused();
     await expect(button).toHaveCSS('outline-style', 'solid');
@@ -83,12 +83,12 @@ test('player detail and row actions activate separately before focus reaches the
     await expect(page.getByRole('status')).toHaveText(message);
     await page.screenshot({ path: info.outputPath(`focus-${message.split(' ')[0]}.png`), scale: 'css' });
   }
-  await page.keyboard.press('Tab');
+  await pressTab(page);
   const search = page.getByLabel('Player name');
   await expect(search).toBeFocused();
   await typeInput(search, 'Morgan');
   await expect(page.getByRole('heading', { name: 'No matches' })).toBeVisible();
-  await page.keyboard.press('Tab');
+  await pressTab(page);
   const amount = page.getByLabel('Amount · USD');
   await expect(amount).toBeFocused();
   await expect(amount).toBeInViewport({ ratio: 1 });
