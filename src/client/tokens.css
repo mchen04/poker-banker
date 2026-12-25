@@ -50,6 +50,8 @@
   --target-min: 44px;
   --primary-min: 48px;
   --field-min: 48px;
+  --field-pair-min: 10rem;
+  --field-trio-min: 6.5rem;
   --icon-size: 22px;
   --icon-stroke: 2;
   --chip-size: 28px;

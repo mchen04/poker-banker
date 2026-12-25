@@ -4,9 +4,10 @@ Each game has its own settings and drafts. A banker can create multiple games on
 
 ## Sub-features
 
-- `sessions-welcome-create` creates through the empty Table.
+- `sessions-welcome-create` creates through the empty Table; `SessionFormBody` (`src/client/views/SessionForm.tsx`) separates the form body from its `Sheet` wrapper so both `New session` / `Session settings` sheets and inline first-game setup share the same fields, roster and recovery logic.
 - `sessions-header-create` creates through the visible header + New; `sessions-picker-create` creates through Switch session → New session (on Sessions).
-- `sessions-settings` saves location, game and big blind with past-value suggestions.
+- `sessions-settings` saves location, game and big blind with past-value suggestions, keeps currency immutable after creation, validates currency precision and guards closed sessions.
+- `sessions-setup-roster` selects optional saved players (`Select all`/`Clear`, `Show all` past 12, same-name ID suffixes), adds new names with NFKC duplicate review (`Add as a different person`), retries remaining seats with the same per-seat `op_id` without creating a second session, opens partially seated, seats queued players after frozen create reconciliation and records zero money or timer start on creation (`e2e/session-form.spec.ts`).
 - `sessions-picker-history` switches through searchable month history and player history.
 - `sessions-pagination` loads another history page when more than 30 sessions exist.
 - `sessions-reuse-player` searches before adding, warns on exact matches and allows explicitly different people.
