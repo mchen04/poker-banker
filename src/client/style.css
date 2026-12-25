@@ -1093,15 +1093,15 @@ button.report-action.danger { color: var(--danger); }
 .notice-sep { flex: none; white-space: pre; }
 .notice button:focus { outline: var(--focus-width) solid var(--focus); outline-offset: var(--focus-offset); }
 .notice button { flex-shrink: 0; max-width: 48%; min-height: var(--target-min); padding: 0 var(--space-3); border: 0; background: transparent; color: var(--accent); font-weight: var(--weight-bold); }
-.confirmation-panel { display: grid; gap: var(--gap-controls); margin: var(--gap-fields) 0; padding: var(--inset-edge); border: var(--rule) solid var(--line); border-radius: var(--radius-card); background: var(--surface-2); }
+.confirmation-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap-controls); min-width: 0; margin: var(--gap-fields) 0; padding: var(--inset-edge); border: var(--rule) solid var(--line); border-radius: var(--radius-card); background: var(--surface-2); }
 .destructive-confirm:focus, .destructive-confirm:focus-visible, .confirmation-panel:focus, .confirmation-panel:focus-visible { outline: none; }
 .destructive-confirm .confirmation-panel { margin: 0; }
-.confirmation-panel > * { margin: 0; }
+.confirmation-panel > * { margin: 0; min-width: 0; }
 .confirmation-panel > button.wide { margin: var(--gap-controls) 0 0; }
-.confirmation-panel p:not(.error):not(.confirm-unsettled):not(.confirm-reason) { color: var(--muted); font-size: var(--text-callout); line-height: var(--leading-callout); }
+.confirmation-panel p:not(.error):not(.confirm-unsettled):not(.confirm-reason) { color: var(--muted); font-size: var(--text-callout); line-height: var(--leading-callout); overflow-wrap: anywhere; }
 .confirmation-panel p.warning { color: var(--warning); }
-.confirmation-panel h3, .sheet .confirmation-panel > h3 { margin: 0; overflow-wrap: break-word; color: var(--text); font-size: var(--text-headline); line-height: var(--leading-headline); font-weight: var(--weight-semibold); }
-.confirm-unsettled { margin: 0; padding: var(--gap-label) 0 var(--gap-label) var(--gap-fields); border-inline-start: var(--space-1) solid var(--warning); color: var(--warning); font-size: var(--text-subhead); line-height: var(--leading-subhead); font-weight: var(--weight-medium); overflow-wrap: break-word; }
+.confirmation-panel h3, .sheet .confirmation-panel > h3 { margin: 0; overflow-wrap: anywhere; color: var(--text); font-size: var(--text-headline); line-height: var(--leading-headline); font-weight: var(--weight-semibold); }
+.confirm-unsettled { margin: 0; padding: var(--gap-label) 0 var(--gap-label) var(--gap-fields); border-inline-start: var(--space-1) solid var(--warning); color: var(--warning); font-size: var(--text-subhead); line-height: var(--leading-subhead); font-weight: var(--weight-medium); overflow-wrap: anywhere; }
 .confirm-reason, .recover-reason { margin: 0; color: var(--muted); font-size: var(--text-footnote); line-height: var(--leading-footnote); font-weight: var(--weight-medium); }
 .form-actions .confirm-reason, .sticky-action .confirm-reason { margin-bottom: var(--gap-controls); }
 .confirmation-panel .confirm-actions { margin-top: var(--gap-controls); }
@@ -1119,7 +1119,7 @@ button.quiet-danger { display: block; width: 100%; min-height: var(--primary-min
 .recover-list .recover-reason { margin: 0 0 var(--gap-controls); }
 .recover-list ul { list-style: none; margin: 0; padding: 0; }
 .recover-list li { display: flex; align-items: center; gap: var(--gap-controls); min-height: var(--row-min); padding: var(--gap-label) 0; border-top: var(--rule) solid var(--line); }
-.recover-name { flex: 1; min-width: 0; overflow-wrap: break-word; font-size: var(--text-callout); line-height: var(--leading-callout); color: var(--text); }
+.recover-name { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: var(--text-callout); line-height: var(--leading-callout); color: var(--text); }
 .recover-list li button.recover-action { flex: none; min-width: var(--target-min); min-height: var(--target-min); padding: 0 var(--gap-controls); border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--accent); font-size: var(--text-subhead); font-weight: var(--weight-semibold); white-space: nowrap; transition: background-color var(--motion-press) var(--ease-standard); }
 .recover-list li button.recover-action:active:not(:disabled) { background: var(--pressed); }
 .recover-list li button.recover-action:disabled { color: var(--muted); }
