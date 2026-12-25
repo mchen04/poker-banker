@@ -156,7 +156,7 @@ export default async function tour({ page, evidence, step }: RecipeContext) {
   await dismiss(page);
   await page.getByRole('button', { name: 'Switch session', exact: true }).click();
   await shoot(page, dir, '11-sessions-picker');
-  await dismiss(page);
+  await page.getByRole('button', { name: 'Back to table', exact: true }).click();
   const link = await share(page);
   await page.getByRole('navigation', { name: 'Table navigation', exact: true }).getByRole('button', { name: 'Players', exact: true }).click();
   await page.waitForTimeout(800);

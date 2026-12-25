@@ -126,14 +126,66 @@ export async function openNewSession(page: Page) {
   }
   await expect(page.getByRole('dialog', { name: 'New session', exact: true })).toBeVisible();
 }
-export async function switchSession(page: Page, id: string) {
+export async function openSessions(page: Page, from?: 'table' | 'players' | 'nav') {
   const previous = await previousUpdateFixture(page);
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await page.getByRole('navigation', { name: previous ? 'Workspace navigation' : 'Table navigation', exact: true }).getByRole('button', { name: previous ? 'Workspace' : 'Table', exact: true }).click();
-  await workspaceReady(page);
-  await page.getByRole('button', { name: 'Switch session', exact: true }).click();
-  await page.getByRole('dialog', { name: previous ? 'History' : 'Sessions', exact: true }).getByTestId(`session-tab-${id}`).click();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  if (previous) {
+    await page.getByRole('navigation', { name: 'Workspace navigation', exact: true }).getByRole('button', { name: 'Workspace', exact: true }).click();
+    await workspaceReady(page);
+    await page.getByRole('button', { name: 'Switch session', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'History', exact: true });
+    await expect(dialog).toBeVisible();
+    return dialog;
+  }
+  const screen = page.getByTestId('sessions-screen');
+  const nav = page.getByRole('navigation', { name: 'Table navigation', exact: true });
+  const navSessions = nav.getByRole('button', { name: 'Sessions', exact: true });
+  if (from === 'nav') {
+    await navSessions.click();
+  } else if (from === 'players') {
+    await nav.getByRole('button', { name: 'Players', exact: true }).click();
+    const back = page.getByRole('button', { name: 'Back to players', exact: true });
+    if (await back.isVisible()) await back.click();
+    await (await navSessions.isVisible() ? navSessions : page.locator('.page-heading').getByRole('button', { name: 'Sessions', exact: true })).click();
+  } else if (from === 'table') {
+    await nav.getByRole('button', { name: 'Table', exact: true }).click();
+    await workspaceReady(page);
+    await page.getByRole('button', { name: 'Switch session', exact: true }).click();
+  } else if (!await screen.isVisible()) {
+    const title = page.getByRole('button', { name: 'Switch session', exact: true });
+    const playersLink = page.locator('.page-heading').getByRole('button', { name: 'Sessions', exact: true });
+    if (await navSessions.isVisible()) await navSessions.click();
+    else if (await title.isVisible()) await title.click();
+    else if (await playersLink.isVisible()) await playersLink.click();
+    else {
+      await nav.getByRole('button', { name: 'Table', exact: true }).click();
+      await workspaceReady(page);
+      await title.click();
+    }
+  }
+  await expect(screen).toBeVisible();
+  return screen;
+}
+export async function switchSession(page: Page, id: string, from?: 'table' | 'players' | 'nav') {
+  if (await liveLegacyUpdateFixture(page)) {
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await page.getByRole('navigation', { name: 'Workspace navigation', exact: true }).getByRole('button', { name: 'Workspace', exact: true }).click();
+    await workspaceReady(page);
+    const tab = page.getByTestId(`session-tab-${id}`);
+    await tab.click();
+    await expect(tab).toHaveAttribute('aria-selected', 'true');
+    await expect.poll(() => new URL(page.url()).searchParams.get('session')).toBe(id);
+    return;
+  }
+  const previous = await previousUpdateFixture(page);
+  const sessions = await openSessions(page, from);
+  if (!previous) {
+    const search = sessions.getByLabel('Search sessions', { exact: true });
+    if (await search.isVisible() && await search.inputValue()) await search.fill('');
+  }
+  await sessions.getByTestId(`session-tab-${id}`).click();
+  if (previous) await expect(page.getByRole('dialog')).toHaveCount(0);
+  else await expect(page.getByTestId('sessions-screen')).toBeHidden();
   await expect(page.getByRole('button', { name: 'Switch session', exact: true })).toHaveAttribute('data-testid', `session-tab-${id}`);
   await expect.poll(() => new URL(page.url()).searchParams.get('session')).toBe(id);
 }

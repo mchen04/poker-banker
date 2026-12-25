@@ -245,7 +245,7 @@ test.describe("Draft cancellation and remembered buy-ins", () => {
     const later = await newSession(page, 'A long later session name that keeps its complete selected border');
     await switchSession(page, early.session.id);
     await page.getByRole('button', { name: 'Switch session', exact: true }).click();
-    await page.getByRole('dialog').getByTestId(`session-tab-${later.session.id}`).click();
+    await page.getByTestId('sessions-screen').getByTestId(`session-tab-${later.session.id}`).click();
     const active = page.getByRole('button', { name: 'Switch session', exact: true });
     await expect(active).toHaveAttribute('data-testid', `session-tab-${later.session.id}`);
     expect(await active.evaluate(button => button.getBoundingClientRect().right <= innerWidth)).toBe(true);

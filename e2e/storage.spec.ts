@@ -90,7 +90,7 @@ test('the offline picker opens owned cached sessions with their separate drafts 
     await expect(page.getByRole('heading', { name: first.session.name, exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Not saved yet', exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: 'Switch session', exact: true }).click();
-    const picker = page.getByRole('dialog', { name: 'Sessions', exact: true });
+    const picker = page.getByTestId('sessions-screen');
     await expect(picker.getByTestId(`session-tab-${second.session.id}`)).toBeVisible();
     await expect(picker.getByRole('status')).toContainText('Offline');
     await expect(picker.getByTestId(`session-tab-${foreignId}`)).toHaveCount(0);
@@ -127,7 +127,7 @@ test('the online picker keeps old open sessions pinned and paginates closed hist
     await call(page, `/sessions/${state.session.id}/close`, 'POST', { op_id: randomUUID(), expected_revision: state.revision });
   }
   await page.getByRole('button', { name: 'Switch session', exact: true }).click();
-  const picker = page.getByRole('dialog', { name: 'Sessions', exact: true });
+  const picker = page.getByTestId('sessions-screen');
   const pinned = picker.getByRole('region', { name: 'Current and open sessions', exact: true });
   await expect(pinned.getByTestId(`session-tab-${oldOpen.session.id}`)).toBeVisible();
   await expect(pinned.getByTestId(`session-tab-${currentSession.session.id}`)).toHaveAttribute('aria-current', 'true');

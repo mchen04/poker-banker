@@ -94,9 +94,10 @@ test('same-day session picker and month history restore separate drafts after re
   await expect(page.getByTestId('money-amount')).toHaveValue('12.');
   await keepMoneyDraft(page);
   await page.getByRole('button', { name: 'Switch session', exact: true }).click();
-  await typeInput(page.getByLabel('Search sessions', { exact: true }), 'Late');
+  const sessions = page.getByTestId('sessions-screen');
+  await typeInput(sessions.getByLabel('Search sessions', { exact: true }), 'Late');
   await screen(page, testInfo, 'history');
-  await page.getByRole('dialog').getByRole('button', { name: /Late game/ }).click();
+  await sessions.getByRole('button', { name: /Late game/ }).click();
   expect(new URL(page.url()).searchParams.get('session')).toBe(second.session.id);
   await openMoney(page, justin.id);
   await expect(page.getByTestId('money-amount')).toHaveValue('34.');

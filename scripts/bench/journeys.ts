@@ -193,9 +193,9 @@ export async function benchmarkJourneys(args: { stack: Stack; browser: Browser; 
       if (metric === 'session.switch') {
         await page.getByRole('button', { name: 'Switch session', exact: true }).click();
         expect(switchTarget).toBeDefined(); await typeInput(page.getByLabel('Search sessions', { exact: true }), switchTarget!.name);
-        const button = page.getByRole('dialog', { name: 'Sessions', exact: true }).getByTestId(`session-tab-${switchTarget!.id}`);
+        const button = page.getByTestId('sessions-screen').getByTestId(`session-tab-${switchTarget!.id}`);
         await expect(button).toBeVisible(); const id = switchTarget!.id; const other = await state(id);
-        await budget.start(); await sample(metric, index, page, () => tap(page, button, { selector: `[data-testid="session-tab-${id}"]`, total: total(other), absent: '[role="dialog"]' })); await ready(page, other); return;
+        await budget.start(); await sample(metric, index, page, () => tap(page, button, { selector: `[data-testid="session-tab-${id}"]`, total: total(other), absent: '[data-testid="sessions-screen"]' })); await ready(page, other); return;
       }
       if (metric === 'session.close') {
         await budget.pause(); stack.proxy.enabled = false;

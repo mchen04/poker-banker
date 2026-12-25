@@ -1,15 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { parseMoney } from '../../domain/money';
-import { draftKey, enqueue, listDeletedSessions, listOutbox, listSnapshots, type DeletedSession } from '../data';
+import { draftKey, enqueue, listOutbox } from '../data';
 import type { SessionState } from '../../domain/session';
 import { localInputTime } from '../clock';
-import { decimal, DraftRecovery, ErrorText, money, sessionLabel, useClient, useDraft, useFormBusy } from './common';
+import { decimal, DraftRecovery, ErrorText, money, useClient, useDraft, useFormBusy } from './common';
 import { ChevronRightIcon, PlayerAvatar, PlusIcon } from './ui';
-
-export type SessionSummary = { id: string; name: string; played_on: string; currency: string; status: string; revision: string };
-function sessionDate(playedOn: string) {
-  return new Date(`${playedOn}T12:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
-}
 type SetupPlayer = { temp_id: string; name: string; op_id: string; selected: boolean };
 type SeatPlan = { session: SessionState | null; ids: string[]; ops: Record<string, string>; fresh: SetupPlayer[]; total: number };
 const rosterPreview = 12;
@@ -181,128 +176,6 @@ export function SessionForm({ creating, created }: { creating: boolean; created:
     <div className="setting-pair"><label className="setting-row"><span className="setting-label">Currency</span><select aria-label="Currency" value={draft.value.currency} disabled={!creating} onChange={event => draft.update({ ...draft.value, currency: event.target.value })}>{['USD', 'JPY', 'CAD', 'EUR', 'GBP', 'SGD', 'HKD', 'AUD'].map(currency => <option key={currency}>{currency}</option>)}</select>{!creating && <small>Currency is fixed after creation.</small>}</label><label className="setting-row"><span className="setting-label">Big blind</span><input ref={blindInput} aria-invalid={!!blindError} aria-describedby={blindError ? "big-blind-error" : undefined} inputMode="decimal" placeholder="Optional" value={draft.value.blind} onChange={event => { setBlindError(''); draft.update({ ...draft.value, blind: event.target.value }); }} /></label></div>
     <div className="setting-pair"><label className="setting-row"><span className="setting-label">Location</span><input list="past-locations" placeholder="Optional" value={draft.value.location} onChange={event => draft.update({ ...draft.value, location: event.target.value })} /></label><label className="setting-row"><span className="setting-label">Game</span><input list="past-games" placeholder="Optional" value={draft.value.game} onChange={event => draft.update({ ...draft.value, game: event.target.value })} /></label></div>
   </fieldset>{rosterSection}<datalist id="past-locations">{suggestions.locations.map(location => <option key={location}>{location}</option>)}</datalist><datalist id="past-games">{suggestions.games.map(game => <option key={game}>{game}</option>)}</datalist><ErrorText id="big-blind-error" text={blindError} />{closed && <p className="callout">Reopen this session to change its settings.</p>}</div><footer className="form-actions"><ErrorText text={draft.error || error} /><button className="primary wide" disabled={busy || !draft.ready || closed}>{creating ? 'Create session' : 'Save settings'}</button></footer></form>;
-}
-export function DeletedSessions({ choose }: { choose: (id: string | null, notice?: string) => void }) {
-  const { client, online, update } = useClient();
-  const [deleted, setDeleted] = useState<DeletedSession[]>([]);
-  const [next, setNext] = useState<string | null>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const loadingMoreRef = useRef(false);
-  const deletedGeneration = useRef(0);
-  const [restoring, setRestoring] = useState<string | null>(null);
-  const [error, setError] = useState('');
-  useFormBusy(restoring !== null);
-  useEffect(() => {
-    let active = true;
-    if (!online || !client) return;
-    const generation = ++deletedGeneration.current;
-    setError('');
-    void listDeletedSessions(client).then(result => { if (active && client.isCurrent() && generation === deletedGeneration.current) { setDeleted(result.sessions); setNext(result.next); } }).catch(() => {});
-    return () => { active = false; };
-  }, [online, client]);
-  async function more() {
-    if (!client || !next || loadingMoreRef.current) return;
-    loadingMoreRef.current = true;
-    const generation = deletedGeneration.current;
-    setLoadingMore(true); setError('');
-    try {
-      const result = await listDeletedSessions(client, next);
-      if (!client.isCurrent() || generation !== deletedGeneration.current) return;
-      setDeleted(current => { const seen = new Set(current.map(item => item.id)); return [...current, ...result.sessions.filter(item => !seen.has(item.id))]; });
-      setNext(result.next);
-    } catch (problem) { if (client.isCurrent() && generation === deletedGeneration.current) setError(problem instanceof Error ? problem.message : 'Could not load deleted sessions'); }
-    finally { loadingMoreRef.current = false; if (client.isCurrent()) setLoadingMore(false); }
-  }
-  async function restore(session: DeletedSession) {
-    if (restoring) return;
-    deletedGeneration.current++;
-    setRestoring(session.id); setError('');
-    try {
-      const result = await client!.api<SessionState>(`/api/sessions/${session.id}/restore`, 'POST', { op_id: crypto.randomUUID() });
-      if (!client!.isCurrent()) return;
-      setDeleted(current => current.filter(item => item.id !== session.id));
-      update(result); choose(session.id, `Restored ${session.name}`);
-    } catch (problem) { if (client!.isCurrent()) { setError(problem instanceof Error ? problem.message : 'Could not restore session'); setRestoring(null); } }
-  }
-  if (!deleted.length) return null;
-  return <details className="recover-list" data-testid="recently-deleted-sessions" onToggle={event => { const details = event.currentTarget; if (details.open) requestAnimationFrame(() => (details.querySelector('button') ?? details).scrollIntoView({ block: 'center' })); }}><summary>{next ? 'Recently deleted' : `Recently deleted (${deleted.length})`}</summary><ul>{deleted.map(session => <li key={session.id}><span className="recover-name" title={session.name}>{sessionLabel(session)}</span><button type="button" aria-label={`Restore ${session.name}`} disabled={restoring !== null || !online} onClick={() => { void restore(session); }}>{restoring === session.id ? 'Restoring…' : 'Restore'}</button></li>)}</ul>{next && <button type="button" className="text-button" disabled={loadingMore || !online} onClick={() => { void more(); }}>{loadingMore ? 'Loading…' : 'Load more deleted sessions'}</button>}<ErrorText text={error} /></details>;
-}
-export function HistorySheet({ choose }: { choose: (id: string | null, notice?: string) => void }) {
-  const { banker, client, open, state, online } = useClient();
-  const api = client!.api;
-  const [search, setSearch] = useState('');
-  const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [openSessions, setOpenSessions] = useState<SessionSummary[]>([]);
-  const [cache, setCache] = useState<{ bankerId: string; sessions: SessionSummary[] } | null>(null);
-  const [historyLoaded, setHistoryLoaded] = useState(false);
-  const [openLoaded, setOpenLoaded] = useState(false);
-  const [error, setError] = useState('');
-  const [before, setBefore] = useState<string | null>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const loadingMoreRef = useRef(false);
-  const sessionGeneration = useRef(0);
-  useEffect(() => {
-    let active = true;
-    void listSnapshots(banker!.id).then(saved => {
-      if (active && client!.isCurrent()) setCache({ bankerId: banker!.id, sessions: saved.map(value => ({ ...value.session, revision: value.revision })).sort((left, right) => right.played_on.localeCompare(left.played_on) || right.id.localeCompare(left.id)) });
-    }).catch(problem => { if (active && client!.isCurrent()) setError(problem.message); });
-    return () => { active = false; };
-  }, [banker!.id, client, online]);
-  useEffect(() => {
-    let active = true;
-    const generation = ++sessionGeneration.current;
-    const controller = new AbortController();
-    setHistoryLoaded(false); setBefore(null); setError(''); setLoadingMore(false); loadingMoreRef.current = false;
-    if (online) void api<{ sessions: SessionSummary[]; next: string | null }>(`/api/sessions?q=${encodeURIComponent(search)}`, 'GET', undefined, controller.signal).then(result => { if (active && client!.isCurrent() && generation === sessionGeneration.current) { setSessions(result.sessions); setBefore(result.next); setHistoryLoaded(true); } }).catch(error => { if (active && client!.isCurrent() && generation === sessionGeneration.current && !controller.signal.aborted) setError(error.message); });
-    return () => { active = false; controller.abort(); };
-  }, [search, online, client]);
-  useEffect(() => {
-    let active = true;
-    setOpenLoaded(false);
-    if (!online) return;
-    async function loadOpen() {
-      let cursor: string | null = null;
-      const all: SessionSummary[] = [];
-      do {
-        const result: { sessions: SessionSummary[]; next: string | null } = await api(`/api/sessions?status=open${cursor ? `&before=${encodeURIComponent(cursor)}` : ''}`);
-        if (!active || !client!.isCurrent()) return;
-        all.push(...result.sessions); setOpenSessions([...all]); cursor = result.next;
-      } while (cursor);
-      setOpenLoaded(true);
-    }
-    void loadOpen().catch(problem => { if (active && client!.isCurrent()) setError(problem.message); });
-    return () => { active = false; };
-  }, [online, client]);
-  const known = new Map<string, SessionSummary>();
-  const cached = (cache?.bankerId === banker!.id ? cache.sessions : []).filter(session => !online || (session.status === 'open' ? !openLoaded : !historyLoaded));
-  for (const session of [...cached, ...(online ? [...sessions, ...openSessions] : []), ...(state ? [{ ...state.session, revision: state.revision }] : [])]) {
-    const prior = known.get(session.id);
-    if (!prior || BigInt(session.revision) >= BigInt(prior.revision)) known.set(session.id, session);
-  }
-  const current = state?.session;
-  const choices = [...known.values()].filter(session => session.name.toLowerCase().includes(search.toLowerCase()));
-  const pinned = choices.filter(session => session.id === current?.id || session.status === 'open').sort((left, right) => Number(right.id === current?.id) - Number(left.id === current?.id));
-  const historical = choices.filter(session => !pinned.some(item => item.id === session.id));
-  const months = [...new Set(historical.map(session => session.played_on.slice(0, 7)))];
-  async function more() {
-    if (!before || loadingMoreRef.current) return;
-    loadingMoreRef.current = true;
-    const generation = sessionGeneration.current;
-    setLoadingMore(true); setError('');
-    try {
-      const result = await api<{ sessions: SessionSummary[]; next: string | null }>(`/api/sessions?q=${encodeURIComponent(search)}&before=${encodeURIComponent(before)}`);
-      if (!client!.isCurrent() || generation !== sessionGeneration.current) return;
-      setSessions(current => { const seen = new Set(current.map(session => session.id)); return [...current, ...result.sessions.filter(session => !seen.has(session.id))]; });
-      setBefore(result.next);
-    } catch (problem) { if (client!.isCurrent() && generation === sessionGeneration.current) setError(problem instanceof Error ? problem.message : 'Could not load more sessions'); }
-    finally { loadingMoreRef.current = false; setLoadingMore(false); }
-  }
-  function choice(session: SessionSummary) {
-    const isCurrent = state?.session.id === session.id;
-    return <li key={session.id}><button className="session-choice" data-testid={`session-tab-${session.id}`} aria-current={isCurrent ? 'true' : undefined} onClick={() => choose(session.id)}><span className="session-choice-text"><span className="session-choice-name">{session.name}</span><small>{isCurrent && <span className="session-current">Current · </span>}{sessionDate(session.played_on)} · {session.status === 'closed' ? 'Closed' : 'Open'} · {session.currency}</small></span><ChevronRightIcon /></button></li>;
-  }
-  return <><label className="picker-search"><span className="sr-only">Search sessions</span><input type="search" enterKeyHint="search" placeholder="Search sessions" data-autofocus="false" value={search} onChange={event => setSearch(event.target.value)} /></label>{!online && <p className="picker-status" role="status">Offline · saved sessions on this device</p>}{pinned.length > 0 && <section className="picker-section" aria-label="Current and open sessions"><h3>Current and open sessions</h3><ul className="choice-list session-list">{pinned.map(choice)}</ul></section>}{months.map(month => <section className="picker-section" key={month}><h3>{new Date(`${month}-01T12:00:00`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}</h3><ul className="choice-list session-list">{historical.filter(session => session.played_on.startsWith(month)).map(choice)}</ul></section>)}{!choices.length && <p className="picker-empty">No matching sessions.</p>}{online && before && <button className="wide" disabled={loadingMore} onClick={() => { setError(''); void more(); }}>Load more sessions</button>}<ErrorText text={error} /><DeletedSessions choose={choose} /><div className="sticky-action"><button className="primary wide" data-initial-focus onClick={() => open({ kind: 'new' })}>New session</button></div></>;
-
 }
 export function MenuSheet() {
   const { banker, state, pending, open, notify } = useClient();

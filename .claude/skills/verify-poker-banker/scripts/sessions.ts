@@ -35,7 +35,7 @@ export default async function ({ page, banker, runId, step, checkState }: Recipe
   await typeInput(page.getByTestId('money-amount'), '12.');
   await keepMoneyDraft(page);
   await page.getByRole('button', { name: 'Switch session', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Sessions', exact: true }).getByRole('button', { name: 'New session', exact: true }).click();
+  await page.getByTestId('sessions-screen').getByRole('button', { name: 'New session', exact: true }).click();
   await typeInput(page.getByLabel('Session name', { exact: true }), secondName);
   await page.getByRole('button', { name: 'Create session', exact: true }).click();
   await expect(page.getByRole('heading', { name: secondName, exact: true })).toBeVisible();
@@ -78,31 +78,32 @@ export default async function ({ page, banker, runId, step, checkState }: Recipe
   }
   const oldOpen = await call<SessionState>(page, '/sessions', 'POST', { op_id: randomUUID(), name: `${name} unfinished`, played_on: '2024-01-01', currency: 'USD' });
   await page.getByRole('button', { name: 'Switch session', exact: true }).click();
+  const sessionsScreen = page.getByTestId('sessions-screen');
   const matchingHistory = page.waitForResponse(response => {
     const url = new URL(response.url());
     return response.request().method() === 'GET' && url.pathname === '/api/sessions' && url.searchParams.get('q') === name && !url.searchParams.has('before');
   });
-  await typeInput(page.getByLabel('Search sessions', { exact: true }), name);
+  await typeInput(sessionsScreen.getByLabel('Search sessions', { exact: true }), name);
   const firstHistoryPage = await matchingHistory;
   expect(firstHistoryPage.status()).toBe(200);
   expect((await firstHistoryPage.json()).sessions.some((session: { id: string }) => session.id === oldOpen.session.id)).toBe(false);
-  await expect(page.getByRole('region', { name: 'Current and open sessions', exact: true }).getByTestId(`session-tab-${oldOpen.session.id}`)).toBeVisible();
-  await expect(page.getByRole('dialog').getByRole('button', { name: new RegExp(name) })).toHaveCount(31);
-  await expect(page.getByRole('heading', { name: 'November 2025', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Load more sessions', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Load more sessions', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Load more sessions', exact: true })).toHaveCount(0);
+  await expect(sessionsScreen.getByRole('region', { name: 'Current and open sessions', exact: true }).getByTestId(`session-tab-${oldOpen.session.id}`)).toBeVisible();
+  await expect(sessionsScreen.getByRole('button', { name: new RegExp(name) })).toHaveCount(31);
+  await expect(sessionsScreen.getByRole('heading', { name: 'November 2025', exact: true })).toBeVisible();
+  await expect(sessionsScreen.getByRole('button', { name: 'Load more sessions', exact: true })).toBeVisible();
+  await sessionsScreen.getByRole('button', { name: 'Load more sessions', exact: true }).click();
+  await expect(sessionsScreen.getByRole('button', { name: 'Load more sessions', exact: true })).toHaveCount(0);
   await step('sessions-closed-history-month-pagination');
   const lateHistory = page.waitForResponse(response => {
     const url = new URL(response.url());
     return response.request().method() === 'GET' && url.pathname === '/api/sessions' && url.searchParams.get('q') === secondName;
   });
-  await typeInput(page.getByLabel('Search sessions', { exact: true }), secondName);
+  await typeInput(sessionsScreen.getByLabel('Search sessions', { exact: true }), secondName);
   expect((await lateHistory).status()).toBe(200);
-  await expect(page.getByRole('dialog').getByRole('button', { name: new RegExp(name) })).toHaveCount(1);
-  await expect(page.getByRole('heading', { name: 'Current and open sessions', exact: true })).toBeVisible();
+  await expect(sessionsScreen.getByRole('button', { name: new RegExp(name) })).toHaveCount(1);
+  await expect(sessionsScreen.getByRole('heading', { name: 'Current and open sessions', exact: true })).toBeVisible();
   await step('sessions-pinned-open-search');
-  await page.getByRole('dialog').getByRole('button', { name: new RegExp(secondName) }).click();
+  await sessionsScreen.getByRole('button', { name: new RegExp(secondName) }).click();
   await expect(page.getByRole('heading', { name: secondName, exact: true })).toBeVisible();
   expect(new URL(page.url()).searchParams.get('session')).toBe(second.session.id);
   await openMoney(page, player.id);

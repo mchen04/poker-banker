@@ -193,11 +193,11 @@ test('deleting a session moves to the next session, kills its viewer link and re
   await page.getByRole('button', { name: 'Confirm delete', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Older game', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Switch session', exact: true }).click();
-  const picker = page.getByRole('dialog', { name: 'Sessions', exact: true });
+  const picker = page.getByTestId('sessions-screen');
   await picker.getByText('Recently deleted (1)', { exact: true }).click();
   await screen(page, info, 'recently-deleted-sessions');
   await picker.getByRole('button', { name: 'Restore Friday home game', exact: true }).click();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(picker).toBeHidden();
   await expect(page.getByRole('heading', { name: 'Friday home game', exact: true })).toBeVisible();
   await expect(toast(page)).toContainText('Restored Friday home game');
   state = await current(page);
@@ -216,7 +216,7 @@ test('restores a deleted session from the second page of Recently deleted', asyn
     await call(page, `/sessions/${created.session.id}/delete`, 'POST', { op_id: randomUUID() });
   }
   await page.getByRole('button', { name: 'Switch session', exact: true }).click();
-  const picker = page.getByRole('dialog', { name: 'Sessions', exact: true });
+  const picker = page.getByTestId('sessions-screen');
   await picker.getByText('Recently deleted', { exact: true }).click();
   await expect(picker.getByRole('button', { name: 'Restore Oldest deleted', exact: true })).toHaveCount(0);
   await picker.getByRole('button', { name: 'Load more deleted sessions', exact: true }).click();
@@ -307,7 +307,7 @@ test.describe('session-list paging with routed responses', () => {
     await newSession(page, 'Friday current');
     await friSessions(page, 40);
     await page.getByRole('button', { name: 'Switch session', exact: true }).click();
-    const picker = page.getByRole('dialog', { name: 'Sessions', exact: true });
+    const picker = page.getByTestId('sessions-screen');
     let release!: () => void;
     const stale = new Promise<void>(resolve => { release = resolve; });
     await page.route(url => url.pathname === '/api/sessions' && url.searchParams.get('q') === '' && url.searchParams.has('before'), async route => {
@@ -327,7 +327,7 @@ test.describe('session-list paging with routed responses', () => {
     await newSession(page, 'Friday current');
     await friSessions(page, 40);
     await page.getByRole('button', { name: 'Switch session', exact: true }).click();
-    const picker = page.getByRole('dialog', { name: 'Sessions', exact: true });
+    const picker = page.getByTestId('sessions-screen');
     let release!: () => void;
     const stale = new Promise<void>(resolve => { release = resolve; });
     await page.route(url => url.pathname === '/api/sessions' && url.searchParams.get('q') === '' && url.searchParams.has('before'), async route => {

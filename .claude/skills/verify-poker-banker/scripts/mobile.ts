@@ -579,8 +579,8 @@ export default async function mobileUx({ browser, baseURL, evidence }: RecipeCon
   await run(page, 'sheet-share', false);
   await close();
   await page.getByRole('button', { name: 'Switch session', exact: true }).click();
-  await run(page, 'sheet-picker', false);
-  await close();
+  await run(page, 'sessions', false);
+  await page.getByRole('button', { name: 'Back to table', exact: true }).click();
   await page.getByRole('navigation', { name: 'Table navigation', exact: true }).getByRole('button', { name: 'Players', exact: true }).click();
   await page.waitForTimeout(500);
   await run(page, 'players', true);
