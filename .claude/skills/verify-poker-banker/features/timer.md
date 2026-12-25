@@ -16,7 +16,7 @@ Session time is server state. A timer can start manually or with the first buy-i
 
 - Choose `Start timer` beside the session status in a new game.
 - Alternatively record the game's first buy-in.
-- Tap elapsed time or choose `Session menu` → `Correct times`, edit `Started at` and `Ended at`, then `Save timing`.
+- Tap elapsed time or choose `Session menu` → `Correct times`, edit `Started at` and `Ended at`, then `Save timing`. Closed sessions keep `Timing history` readable while disabling `Started at`, `Ended at` and `Save timing` until reopened.
 - After Undo leaves no buy-ins, use the lasting `Correct times` line below the timer, even after the toast disappears or the page reloads. The focused follow-up recipe in [the feature map](README.md#ready-to-close-and-lasting-timer-follow-ups) proves this path.
 - Close through the ready-to-close card or `Session menu` → `Close session`.
 

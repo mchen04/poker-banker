@@ -14,10 +14,10 @@ The banker closes only after everyone with entries has cashed out. A mismatch ne
 
 ## How to get to it (user POV)
 
-- After everyone has cashed out, choose `Everyone has cashed out · Close session`, then confirm. The card also names outstanding settlements; it does not bypass the existing blockers or discrepancy acceptance.
+- After everyone has cashed out, choose `Everyone has cashed out · Close session`, then confirm. The flat ready row also names outstanding settlements; it does not bypass the existing blockers or discrepancy acceptance.
 - In an open session, choose `Session menu` → `Close session`. The centre action remains Buy-in on Table and Players; closing never replaces it.
-- Tap a full-width blocker row to open that player’s cash-out. Save or discard Not saved yet entries before closing.
-- If chip totals differ, check `Accept $X short` (or `over`), then choose `Close session`.
+- Tap a flat blocker row to open that player’s cash-out. Save or discard Not saved yet entries before closing.
+- Review the flat `Bought in` and `Cashed out` rows. If chip totals differ, check `Accept $X short` (or `over`), then choose `Close session`. Open balances appear separately under `Payments still open`, where tapping a player opens settlement prefilled with their remaining balance.
 - In a closed game, choose `Session menu` → `Reopen session`, enter `Reason`, then choose `Reopen session`.
 - Choose `Players` and a player to inspect finalized and outstanding amounts and Past sessions.
 

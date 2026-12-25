@@ -3,8 +3,9 @@ import { parseMoney } from '../../domain/money';
 import { draftKey, enqueue, listOutbox } from '../data';
 import type { SessionState } from '../../domain/session';
 import { localInputTime } from '../clock';
-import { decimal, DraftRecovery, ErrorText, money, useClient, useDraft, useFormBusy } from './common';
-import { ChevronRightIcon, PlayerAvatar, PlusIcon } from './ui';
+import { decimal, DraftRecovery, ErrorText, money, useClient, useDraft, useFormBusy, useRevealError } from './common';
+import { playerLabels } from './Seats';
+import { Amount, ChevronRightIcon, FieldGroup, FlatList, FlatRow, PlayerAvatar, PlusIcon, ReadingField, ReadingSection, ReadingSurface, StatusText } from './ui';
 type SetupPlayer = { temp_id: string; name: string; op_id: string; selected: boolean };
 type SeatPlan = { session: SessionState | null; ids: string[]; ops: Record<string, string>; fresh: SetupPlayer[]; total: number };
 const rosterPreview = 12;
@@ -201,7 +202,28 @@ export function MenuSheet() {
   const discrepancy = readiness.discrepancy ?? '0';
   const closeHint = readiness.waiting.length ? 'Close is blocked: save or discard unsaved entries first.' : readiness.blockers.length ? `Close is blocked: cash out ${readiness.blockers.length} ${readiness.blockers.length === 1 ? 'player' : 'players'} first.` : discrepancy !== '0' ? `Close will ask you to accept ${money(String(BigInt(discrepancy) < 0n ? -BigInt(discrepancy) : BigInt(discrepancy)), session.currency)} ${BigInt(discrepancy) < 0n ? 'short' : 'over'}.` : '';
   const closeHintWarns = readiness.waiting.length > 0 || (!readiness.blockers.length && discrepancy !== '0');
-  return <><div className="menu-list"><button onClick={() => open({ kind: 'settings' })}><span>Session settings</span><ChevronRightIcon /></button><button onClick={() => open({ kind: 'timing' })}><span>Correct times</span><ChevronRightIcon /></button><button onClick={() => open({ kind: 'share' })}><span>Share session</span><ChevronRightIcon /></button>{session.status === 'open' ? <><button data-testid="session-close" onClick={() => open({ kind: 'close' })}><span>Close session</span><ChevronRightIcon /></button>{closeHint && <p className={`hint menu-hint${closeHintWarns ? ' warning-text' : ''}`}>{closeHint}</p>}</> : <button onClick={() => open({ kind: 'reopen' })}><span>Reopen session</span><ChevronRightIcon /></button>}</div><div className="menu-list menu-danger">{pending.some(item => item.path === path) ? <p className="hint">Delete not saved yet</p> : <button className="danger" onClick={() => setConfirming(true)}>Delete session</button>}</div></>;
+  return <ReadingSurface>
+    <FlatList>
+      <FlatRow label="Session settings" value={<ChevronRightIcon />} onOpen={() => open({ kind: 'settings' })} />
+      <FlatRow label="Correct times" value={<ChevronRightIcon />} onOpen={() => open({ kind: 'timing' })} />
+      <FlatRow label="Share session" value={<ChevronRightIcon />} onOpen={() => open({ kind: 'share' })} />
+      {session.status === 'open'
+        ? <FlatRow
+            label="Close session"
+            accessibleName="Close session"
+            testId="session-close"
+            detail={closeHint ? <StatusText tone={closeHintWarns ? 'warning' : 'muted'}>{closeHint}</StatusText> : undefined}
+            value={<ChevronRightIcon />}
+            onOpen={() => open({ kind: 'close' })}
+          />
+        : <FlatRow label="Reopen session" value={<ChevronRightIcon />} onOpen={() => open({ kind: 'reopen' })} />}
+    </FlatList>
+    <div className="menu-danger">
+      {pending.some(item => item.path === path)
+        ? <StatusText tone="warning" role="status">Delete not saved yet</StatusText>
+        : <button type="button" className="quiet-danger" onClick={() => setConfirming(true)}>Delete session</button>}
+    </div>
+  </ReadingSurface>;
 }
 function closeReadiness(state: SessionState, pending: { session_id: string | null }[]) {
   const waiting = pending.filter(item => item.session_id === state.session.id);
@@ -232,12 +254,76 @@ export function CloseSheet() {
       await mutate(`/api/sessions/${state!.session.id}/close`, { op_id: crypto.randomUUID(), expected_revision: state!.revision, ...(discrepancy && discrepancy !== '0' ? { accept_discrepancy_minor: discrepancy } : {}) }); notify('Session closed'); open(null); }
     catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not close session'); setBusy(false); }
   }
+  const currency = state!.session.currency;
+  const label = playerLabels(state!.players);
+  const unsettledPlayers = state!.players.filter(player => BigInt(player.balance_minor) !== 0n);
   const discrepancyMinor = BigInt(discrepancy ?? '0');
   const discrepancyUnder = discrepancyMinor < 0n;
-  const discrepancyMagnitude = money(String(discrepancyUnder ? -discrepancyMinor : discrepancyMinor), state!.session.currency);
+  const discrepancyMagnitude = money(String(discrepancyUnder ? -discrepancyMinor : discrepancyMinor), currency);
   const reason = waiting.length > 0 ? 'Save or discard unsaved entries first' : blockers.length > 0 ? `Cash out ${blockers.length} ${blockers.length === 1 ? 'player' : 'players'} first` : discrepancy !== '0' && !accepted ? 'Accept the discrepancy first' : '';
-  const outstanding = BigInt(state!.totals.owed_to_banker_minor) !== 0n || BigInt(state!.totals.owed_by_banker_minor) !== 0n ? `Outstanding payments stay open after closing: ${[BigInt(state!.totals.owed_to_banker_minor) !== 0n && `players owe ${money(state!.totals.owed_to_banker_minor, state!.session.currency)}`, BigInt(state!.totals.owed_by_banker_minor) !== 0n && `bank owes ${money(state!.totals.owed_by_banker_minor, state!.session.currency)}`].filter(Boolean).join(', ')}.` : '';
-  return <>{waiting.length > 0 && <p className="warning">{waiting.length} {waiting.length === 1 ? 'entry is' : 'entries are'} not saved yet. Save or discard them before closing. They are excluded from these totals.</p>}{blockers.length ? <><p className="close-lead">Cash out everyone with entries before closing.</p><ul className="close-blockers">{blockers.map(player => <li key={player.id}><button className="close-blocker" aria-label={`Cash out ${player.display_name}`} onClick={() => open({ kind: 'cash_out', player: player.id })}><span><strong>{player.display_name}</strong><small>{player.state === 'playing' ? 'Still playing' : 'Not cashed out'}</small></span><span className="close-blocker-action">Cash out</span></button></li>)}</ul></> : discrepancy === '0' ? <div className="callout callout-ok"><p>Everyone has cashed out and the chip totals match. Close as balanced.</p></div> : <div className="callout callout-warning"><p>Chips returned and chips bought differ: <strong><span className="money-value">{discrepancyMagnitude}</span> {discrepancyUnder ? 'short' : 'over'}</strong>. This chip discrepancy stays in the closed recap. Payments do not change it.</p><label className="check"><input type="checkbox" checked={accepted} onChange={event => setAcceptedRevision(event.target.checked ? state!.revision : null)} /><span>Accept <span className="money-value">{discrepancyMagnitude}</span> {discrepancyUnder ? 'short' : 'over'}</span></label></div>}<div className="sticky-action" ref={setBar}><ErrorText text={error} />{reason && <p className="hint close-reason" id="close-reason">{reason}</p>}{outstanding && <p className="hint close-outstanding warning-text">{outstanding}</p>}<button className="primary wide" aria-describedby={reason ? 'close-reason' : undefined} disabled={busy || waiting.length > 0 || blockers.length > 0 || (discrepancy !== '0' && !accepted)} onClick={() => { void close(); }}>Close session</button></div></>;
+  return <>
+    <ReadingSurface>
+      {waiting.length > 0 && <div className="close-aside" role="status">
+        <p>{waiting.length} {waiting.length === 1 ? 'entry is' : 'entries are'} not saved yet. Save or discard them before closing. They are excluded from these totals.</p>
+      </div>}
+      {blockers.length > 0 ? <div className="close-section" data-testid="close-blockers">
+        <p className="sheet-copy">Cash out everyone with entries before closing.</p>
+        <FlatList>
+          {blockers.map(player => <FlatRow
+            key={player.id}
+            label={label(player)}
+            accessibleName={`Cash out ${label(player)}`}
+            detail={player.state === 'playing' ? 'Still playing' : 'Not cashed out'}
+            value={<span className="close-row-action">Cash out</span>}
+            onOpen={() => open({ kind: 'cash_out', player: player.id })}
+          />)}
+        </FlatList>
+      </div> : <>
+        <FlatList>
+          <FlatRow label="Bought in" value={<Amount text={money(state!.totals.total_in_minor, currency)} />} />
+          <FlatRow label="Cashed out" value={<Amount text={money(state!.totals.total_out_minor, currency)} />} />
+        </FlatList>
+        {discrepancy === '0'
+          ? <div className="close-balanced">
+              <h3>All chips accounted for</h3>
+              <p className="sheet-copy">Everyone has cashed out and the chip totals match. Close as balanced.</p>
+            </div>
+          : <div className="close-mismatch">
+              <div className="close-aside">
+                <p><strong className="close-diff"><span className="money-value">{discrepancyMagnitude}</span> {discrepancyUnder ? 'short' : 'over'}</strong>. Chips returned and chips bought differ. This chip discrepancy stays in the closed recap. Payments do not change it.</p>
+              </div>
+              <label className="check close-accept">
+                <input type="checkbox" checked={accepted} onChange={event => setAcceptedRevision(event.target.checked ? state!.revision : null)} />
+                <span>Accept <span className="money-value">{discrepancyMagnitude}</span> {discrepancyUnder ? 'short' : 'over'}</span>
+              </label>
+            </div>}
+      </>}
+      {unsettledPlayers.length > 0 && <ReadingSection heading="Payments still open" level="h3" label="Payments still open">
+        <FlatList>
+          {unsettledPlayers.map(player => {
+            const balance = BigInt(player.balance_minor);
+            const amount = money(String(balance > 0n ? balance : -balance), currency);
+            const direction = balance > 0n ? 'Owes bank' : 'Bank owes';
+            const tone = balance > 0n ? 'collect' : 'pay';
+            return <FlatRow
+              key={player.id}
+              label={label(player)}
+              accessibleName={`Settle ${label(player)}, ${direction} ${amount}`}
+              detail={<StatusText tone={tone}>{direction}</StatusText>}
+              value={<Amount text={amount} tone={tone} />}
+              onOpen={() => open({ kind: balance < 0n ? 'payment_out' : 'payment_in', player: player.id, amount: String(balance < 0n ? -balance : balance) })}
+            />;
+          })}
+        </FlatList>
+        <p className="sheet-copy">Closing does not settle these payments. They stay open after closing.</p>
+      </ReadingSection>}
+    </ReadingSurface>
+    <div className="sticky-action" ref={setBar}>
+      <ErrorText text={error} />
+      {reason && <p className="hint" id="close-reason">{reason}</p>}
+      <button type="button" className="primary wide" aria-describedby={reason ? 'close-reason' : undefined} disabled={busy || waiting.length > 0 || blockers.length > 0 || (discrepancy !== '0' && !accepted)} onClick={() => { void close(); }}>Close session</button>
+    </div>
+  </>;
 }
 export function ReopenSheet() {
   const { banker, state, open } = useClient();
@@ -247,9 +333,39 @@ export function ReopenSheet() {
   const [busy, setBusy] = useState(false);
   useFormBusy(busy);
   const [error, setError] = useState('');
+  const [reasonError, setReasonError] = useState('');
+  const reasonInput = useRef<HTMLInputElement>(null);
+  useRevealError('reopen-reason-error', reasonError);
   if (!draft.ready) return draft.error ? <ErrorText text={draft.error} /> : <p>Restoring draft…</p>;
   if (draft.submitted) return <DraftRecovery pending={busy} notice={draft.error} recover={() => draft.reconcile()} recovered={() => open(null)} />;
-  return <form className="sheet-form" onSubmit={event => { event.preventDefault(); if (busy) return; setBusy(true); void draft.submit(`/api/sessions/${state!.session.id}/reopen`, { op_id: draft.value.op_id, reason }, 'POST').then(async () => { open(null); }).catch(problem => { setError(problem.message); setBusy(false); }); }}><div className="form-body"><div className="callout"><p>Reopening removes this session from cumulative results until you close it again. The timer's end stays recorded; correct timing if play resumes.</p></div><label>Reason<input value={reason} onChange={event => setReason(event.target.value)} required /></label><ErrorText text={draft.error || error} /></div><footer className="form-actions"><button className="primary wide" disabled={busy}>Reopen session</button></footer></form>;
+  function submit(event: FormEvent) {
+    event.preventDefault(); if (busy) return;
+    setError(''); setReasonError('');
+    if (!reason.trim()) {
+      setReasonError('Enter a reason to reopen.');
+      reasonInput.current?.focus();
+      return;
+    }
+    setBusy(true);
+    void draft.submit(`/api/sessions/${state!.session.id}/reopen`, { op_id: draft.value.op_id, reason: reason.trim() }, 'POST').then(() => { open(null); }).catch(problem => { setError(problem.message); setBusy(false); });
+  }
+  return <form className="sheet-form" onSubmit={submit}>
+    <div className="form-body">
+      <ReadingSurface>
+        <p className="sheet-copy">Reopening removes this session from finalized reports until you close it again. The timer’s end stays recorded; correct timing if play resumes.</p>
+        <FieldGroup>
+          <ReadingField label="Reason">
+            <input ref={reasonInput} value={reason} placeholder="Correct an entry" maxLength={500} aria-invalid={!!reasonError} aria-describedby={reasonError ? 'reopen-reason-error' : undefined} onChange={event => { setReasonError(''); setReason(event.target.value); }} required />
+          </ReadingField>
+          <ErrorText id="reopen-reason-error" text={reasonError} />
+        </FieldGroup>
+      </ReadingSurface>
+    </div>
+    <footer className="form-actions">
+      <ErrorText text={draft.error || error} />
+      <button className="primary wide" disabled={busy}>Reopen session</button>
+    </footer>
+  </form>;
 }
 export function TimingSheet() {
   const { banker, state, open } = useClient();
@@ -262,6 +378,7 @@ export function TimingSheet() {
   const endInput = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   useFormBusy(busy);
+  useRevealError('timing-end-error', timeError);
   function submit(event: FormEvent) {
     event.preventDefault(); if (busy) return;
     setError(''); setTimeError('');
@@ -274,8 +391,43 @@ export function TimingSheet() {
   }
   if (!draft.ready) return draft.error ? <ErrorText text={draft.error} /> : <p>Restoring draft…</p>;
   if (draft.submitted) return <DraftRecovery pending={busy} notice={draft.error} recover={() => draft.reconcile()} recovered={() => open(null)} />;
+  const closed = state!.session.status === 'closed';
   const timingEvents = state!.events.filter(event => event.kind === 'timer_started' || event.kind === 'timing_corrected' || event.kind === 'closed');
-  return <form className="sheet-form" onSubmit={submit}><div className="form-body"><div className="setting-rows"><label className="setting-row"><span className="setting-label">Started at</span><input type="datetime-local" step="1" value={start} onChange={event => setStart(event.target.value)} required /></label><label className="setting-row"><span className="setting-label">Ended at</span><input ref={endInput} aria-invalid={!!timeError} aria-describedby={timeError ? "timing-end-error" : undefined} type="datetime-local" step="1" value={end} onChange={event => { setTimeError(''); setEnd(event.target.value); }} /></label></div><ErrorText id="timing-end-error" text={timeError} /><p className="hint">Leave Ended at blank to keep timing. Corrections must include the recorded entry times.</p>{state!.session.status === 'closed' && <p className="callout">Reopen this session before correcting its timing.</p>}<h3 className="form-group-label">Timing history</h3>{timingEvents.length ? <ul className="event-list timing-history">{timingEvents.map(event => <li key={event.id}><strong>{event.kind === 'timer_started' ? 'Timer started' : event.kind === 'closed' ? 'Timer stopped at close' : 'Timing corrected'}</strong><small>{new Date(event.created_at).toLocaleString()}</small><TimingEvent detail={event.detail} /></li>)}</ul> : <p className="hint">No timing recorded yet.</p>}</div><footer className="form-actions"><ErrorText text={draft.error || error} /><button className="primary wide" disabled={busy || state!.session.status === 'closed'}>Save timing</button></footer></form>;
+  return <form className="sheet-form" onSubmit={submit}>
+    <div className="form-body">
+      <ReadingSurface>
+        {closed && <p className="sheet-copy">Reopen this session before correcting its timing.</p>}
+        <fieldset className="timing-fieldset" disabled={closed}>
+          <FieldGroup>
+            <ReadingField label="Started at">
+              <input type="datetime-local" step="1" value={start} onChange={event => { setTimeError(''); setStart(event.target.value); }} required />
+            </ReadingField>
+            <ReadingField label="Ended at">
+              <input ref={endInput} aria-invalid={!!timeError} aria-describedby={timeError ? 'timing-end-error' : undefined} type="datetime-local" step="1" value={end} onChange={event => { setTimeError(''); setEnd(event.target.value); }} />
+            </ReadingField>
+            <ErrorText id="timing-end-error" text={timeError} />
+          </FieldGroup>
+        </fieldset>
+        <p className="sheet-copy">Leave Ended at blank to keep timing. Corrections must include the recorded entry times.</p>
+        <ReadingSection heading="Timing history" level="h3">
+          {timingEvents.length
+            ? <FlatList>
+                {timingEvents.map(event => <FlatRow
+                  key={event.id}
+                  label={event.kind === 'timer_started' ? 'Timer started' : event.kind === 'closed' ? 'Timer stopped at close' : 'Timing corrected'}
+                  value={<StatusText>{new Date(event.created_at).toLocaleString()}</StatusText>}
+                  detail={<TimingEvent detail={event.detail} />}
+                />)}
+              </FlatList>
+            : <StatusText>No timing recorded yet.</StatusText>}
+        </ReadingSection>
+      </ReadingSurface>
+    </div>
+    <footer className="form-actions">
+      <ErrorText text={draft.error || error} />
+      <button className="primary wide" disabled={busy || closed}>Save timing</button>
+    </footer>
+  </form>;
 }
 export function ShareSheet() {
   const { state, mutate } = useClient();
@@ -338,5 +490,10 @@ function TimingEvent({ detail }: { detail: Record<string, unknown> }) {
   const old = (detail.old ?? {}) as { started_at?: string | null; ended_at?: string | null };
   const next = (detail.new ?? {}) as { started_at?: string | null; ended_at?: string | null };
   const readable = (value: string | null | undefined) => value ? new Date(value).toLocaleString() : 'Not recorded';
-  return <>{next.started_at !== undefined && <p className="hint">Start {readable(next.started_at)}. Previously {readable(old.started_at)}.</p>}{next.ended_at !== undefined && <p className="hint">End {readable(next.ended_at)}. Previously {readable(old.ended_at)}.</p>}</>;
+  const lines = [
+    next.started_at !== undefined ? `Start ${readable(next.started_at)}. Previously ${readable(old.started_at)}.` : '',
+    next.ended_at !== undefined ? `End ${readable(next.ended_at)}. Previously ${readable(old.ended_at)}.` : '',
+  ].filter(Boolean);
+  if (!lines.length) return null;
+  return <span className="timing-changes">{lines.map((line, index) => <span key={index} className="timing-change">{line}</span>)}</span>;
 }

@@ -192,7 +192,7 @@ export const SessionView = memo(function SessionView({ state, viewer = false, ta
   }
   return <div className="session-board">
     <SessionOverview state={state} viewer={viewer} />
-    <div className="session-table">{readyToClose && <button className="ready-to-close" data-testid="ready-to-close" onClick={() => open({ kind: 'close' })}><span>Everyone has cashed out · Close session{unsettled > 0 ? ` · ${unsettled} unsettled` : ''}</span><ChevronRightIcon /></button>}
+    <div className="session-table">{readyToClose && <button type="button" className="ready-to-close" data-testid="ready-to-close" onClick={() => open({ kind: 'close' })}><span>Everyone has cashed out · Close session{unsettled > 0 ? ` · ${unsettled} unsettled` : ''}</span><ChevronRightIcon /></button>}
       {!state.players.length ? viewer ? <EmptyState title="Waiting for players">Players appear when the banker seats them.</EmptyState>
         : !actions ? <EmptyState title="No players in this game">Reopen to make changes.</EmptyState>
         : tableVisible && <SavedSeats key={settings.id} /> : <>

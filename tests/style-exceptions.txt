@@ -36,12 +36,6 @@ style.css .chip-line.is-danger { box-shadow: inset 3px 0 0 var(--danger) }
 style.css .chip-line.needs-verification { box-shadow: inset 3px 0 0 var(--warning) }
 style.css .chip-lines { border: 1px solid var(--line) }
 style.css .chip-lines-head { padding: 0 calc(var(--chip-pad) + 1px); font-weight: 600 }
-style.css .close-blocker strong { font-weight: 600 }
-style.css .close-blocker { font-weight: 400 }
-style.css .close-blocker-action { min-height: 40px; font-weight: 650 }
-style.css .close-blockers li + li { border-top: 1px solid var(--line) }
-style.css .close-blockers { border: 1px solid var(--line) }
-style.css .close-lead { font-weight: 600 }
 style.css .confirm-lines li { gap: 2px var(--space-2); padding: 6px var(--space-3) }
 style.css .confirm-lines { gap: 1px; border: 1px solid var(--line) }
 style.css .confirmation-panel h3, .sheet .confirmation-panel > h3 { font-weight: 600 }
@@ -67,8 +61,6 @@ style.css .entry-player { font-weight: 600 }
 style.css .entry-row { font-weight: 400 }
 style.css .entry-side .entry-tag { margin: 2px 0 0 }
 style.css .entry-tag { font-weight: 650; letter-spacing: .01em }
-style.css .event-list li { border-bottom: 1px solid var(--line) }
-style.css .event-list.timing-history { border: 1px solid var(--line) }
 style.css .eyebrow { font-weight: 600 }
 style.css .field-currency { font-weight: 400 }
 style.css .filter-trigger { font-weight: 600 }
@@ -86,12 +78,6 @@ style.css .line-total { height: 44px; line-height: 44px; font-weight: 650 }
 style.css .line-total.is-incomplete { font-weight: 600 }
 style.css .line-total.is-long { letter-spacing: -.02em }
 style.css .line-total.is-too-large { font-weight: 600 }
-style.css .menu-danger .hint { min-height: 56px; font-weight: 600 }
-style.css .menu-list .menu-hint.warning-text { font-weight: 600 }
-style.css .menu-list > * + * { border-top: 1px solid var(--line) }
-style.css .menu-list button .icon { width: 18px; height: 18px }
-style.css .menu-list button { min-height: 56px; font-weight: 500 }
-style.css .menu-list { border: 1px solid var(--line) }
 style.css .metric-list > div { border-bottom: 1px solid var(--line) }
 style.css .metric-list dd { font-weight: 650 }
 style.css .metric-list dd.unavailable { font-weight: 400 }
@@ -162,7 +148,6 @@ style.css .player-time dd { font-weight: 600 }
 style.css .quick-amounts button .money-value { margin-left: 2px }
 style.css .quick-amounts button { box-shadow: inset 0 0 0 1px var(--control-border); font-weight: 600 }
 style.css .quick-amounts button.is-active { box-shadow: inset 0 0 0 1px var(--accent-border) }
-style.css .ready-to-close { min-height: 52px }
 style.css .recover-list li + li { border-top: 1px solid var(--line) }
 style.css .recover-list li { min-height: 56px; padding: 6px var(--space-3) 6px var(--space-4) }
 style.css .recover-list summary { font-weight: 600 }
@@ -260,12 +245,9 @@ style.css .stack-tag-rail.is-flow { gap: 3px; min-height: 26px }
 style.css .stack-tag.is-removed { opacity: .45 }
 style.css .stack-tag.is-selected, .stack-badge.is-selected { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--selected-ring) }
 style.css .status-pill { min-height: 32px; font-weight: 650 }
-style.css .sticky-action > p.warning-text { font-weight: 600 }
 style.css .summary-card { border: 1px solid var(--line) }
 style.css .summary-label { margin-bottom: 2px; font-weight: 600 }
 style.css .summary-value { font-weight: 700; letter-spacing: -.02em }
-style.css .timing-history li { gap: 2px; border-bottom: 1px solid var(--line) }
-style.css .timing-history strong { font-weight: 600 }
 style.css .uncertain-note { gap: 2px }
 style.css .update-banner { font-weight: 600 }
 style.css .viewer-label { padding: 2px var(--space-3); box-shadow: inset 0 0 0 1px var(--line); font-weight: 600 }
