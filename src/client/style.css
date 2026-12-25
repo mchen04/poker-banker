@@ -1036,7 +1036,7 @@ button.report-action.danger { color: var(--danger); }
   align-items: start;
 }
 .filter-clear { justify-self: start; min-width: var(--target-min); padding: 0; white-space: nowrap; }
-.reading-field input[type='date'], .reading-field input[type='month'] { display: inline-flex; align-items: center; }
+/* Keep date/month inputs block-level so Chromium anchors the calendar picker at the trailing edge rather than mid-field. */
 .reading-field input::-webkit-datetime-edit { display: inline-flex; align-items: center; padding: 0; }
 .reading-field input::-webkit-datetime-edit-fields-wrapper { padding: 0; }
 .reading-field input::-webkit-datetime-edit-year-field,
