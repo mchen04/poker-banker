@@ -854,7 +854,7 @@ test.describe('stale state and lost-reply recovery across destructive paths', ()
     await page.evaluate(() => window.dispatchEvent(new Event('pb-session-stale')));
     await activityRow(page, latestBuy.id).getByRole('button', { name: /^Deleted Buy-in \$50\.00 · Sam · / }).click();
     // Hold background revision polls during the two-click lost-reply check so polling cannot auto-reconcile before the manual retry.
-    const holdPolls = (url: URL) => url.pathname === `/api/sessions/${sessionId}` && url.searchParams.has('revision');
+    const holdPolls = (url: URL) => url.pathname === `/api/sessions/${sessionId}` && url.searchParams.has('since');
     await page.route(holdPolls, route => route.fulfill({ status: 304 }));
     const restoreEntry = await dropFirstCommittedPost(page, `/api/sessions/${sessionId}/entries/${latestBuy.id}/restore`);
     await page.getByRole('button', { name: 'Restore entry', exact: true }).click();
