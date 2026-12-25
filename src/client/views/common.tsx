@@ -600,7 +600,7 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
       sheetCloseCleanup?.();
       sheetCloseCleanup = null;
       const epoch = ++sheetCloseEpoch;
-      const fallback = document.querySelector<HTMLElement>('.notice button') ?? document.querySelector<HTMLElement>('main');
+      const fallback = document.querySelector<HTMLElement>('.notice button') ?? [...document.querySelectorAll('main')].find(main => main.getClientRects().length);
       const candidates = [previous, fallback].filter((element): element is HTMLElement => Boolean(element && element !== document.body && element !== document.documentElement && element.isConnected));
       const maxScroll = () => Math.max(0, Math.max(document.documentElement.scrollHeight, document.body.scrollHeight) - window.innerHeight);
       let cancelled = false;
@@ -674,6 +674,8 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
       };
       const restore = (force: boolean, sync: boolean) => {
         if (stale()) return;
+        // A fresh scroll can land before its event reaches the first focus frame.
+        if (movedAway()) { cancel(); return; }
         if (sync) settleScroll();
         const active = document.activeElement;
         if (!force && active && active !== document.body && active !== document.documentElement) return;
@@ -713,6 +715,9 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
       function movedAway() {
         if (Math.abs(window.scrollY - settledY) <= 1) return false;
         const offset = window.visualViewport?.offsetTop ?? 0;
+        // WebKit can scroll after focus returns even with preventScroll. While an editor
+        // closes, the gesture listeners, not the distance of that jump, identify fresh input.
+        if (hadInputFocus && savedScrollY > 0 && !document.querySelector('.notice')) return false;
         return !(offset > 0 || (startedWithViewport && Math.abs(window.scrollY - savedScrollY) <= 120));
       }
       function onScroll() {
@@ -730,7 +735,7 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
       window.addEventListener('scroll', onScroll, true);
       viewport?.addEventListener('resize', onViewportChange);
       viewport?.addEventListener('scroll', onViewportChange);
-      if (startedWithViewport || Math.abs(window.scrollY - savedScrollY) > 1) settleViewport();
+      if (viewportNudge.current || unsettled()) settleViewport();
       else settleScroll();
       viewportNudge.current = false;
       const settleLater = () => {

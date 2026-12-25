@@ -152,6 +152,7 @@ export default async function deletions({ page, context, browser, baseURL, runId
   await expect(page.getByRole('dialog', { name: 'Delete player', exact: true })).toContainText('Remove them from their games first');
   await step('delete-seated-player-refused');
   await page.getByRole('button', { name: 'Close sheet', exact: true }).click();
+  await page.getByRole('button', { name: 'Back to players', exact: true }).click();
   await nav(page, 'Table');
   await page.getByTestId(`player-${jordan.id}`).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Remove from game', exact: true }).click();

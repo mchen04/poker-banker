@@ -378,6 +378,7 @@ test('a roster player can be deleted only once out of every game, with Undo and 
   await expect(blocked.getByRole('button', { name: 'Confirm delete', exact: true })).toHaveCount(0);
   await blocked.getByRole('button', { name: 'Close sheet', exact: true }).click();
 
+  await page.getByRole('button', { name: 'Back to players', exact: true }).click();
   await table(page);
   await page.getByTestId(`player-${jordan.id}`).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Remove from game', exact: true }).click();
