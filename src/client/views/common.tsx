@@ -477,6 +477,7 @@ export function DraftSaveStatus() {
     <ErrorText text={recoveryError} />{failed && <div className="warning" role="status" aria-live="polite"><p>Not saved on this device. Keep this page open until your draft is saved or explicitly discarded.</p><button type="button" disabled={busy} onClick={() => { setBusy(true); void flushDraftWrites().then(() => window.dispatchEvent(new Event('pb-storage-saved'))).catch(storageFailure).finally(() => setBusy(false)); }}>{busy ? 'Saving draft…' : 'Retry saving draft'}</button></div>}</>;
 }
 export function ErrorText({ text, id }: { text: string; id?: string }) { return text ? <p id={id} role="alert" aria-live="polite" className="error" tabIndex={-1}>{text}</p> : null; }
+const externalTriggerSelector = 'button,a[href],summary,input,select,textarea,[tabindex]:not([tabindex^="-"])';
 let externalFocus: HTMLElement | null = null;
 let sheetCloseEpoch = 0;
 let sheetCloseCleanup: (() => void) | null = null;
@@ -484,10 +485,20 @@ export function cancelSheetCloseRestore() {
   sheetCloseCleanup?.();
   sheetCloseCleanup = null;
 }
-if (typeof document !== 'undefined') document.addEventListener('focusin', event => {
-  const target = event.target as HTMLElement | null;
-  if (target && !target.closest('[role="dialog"]')) externalFocus = target;
-}, true);
+if (typeof document !== 'undefined') {
+  document.addEventListener('focusin', event => {
+    const target = event.target instanceof HTMLElement ? event.target : null;
+    if (target && target !== document.body && target !== document.documentElement && !target.closest('[role="dialog"]')) externalFocus = target;
+  }, true);
+  // macOS WebKit leaves activeElement off pointer-clicked buttons without Full Keyboard Access
+  // and can focus an ancestor <main tabindex="-1"> on mousedown before click runs.
+  document.addEventListener('click', event => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target || target.closest('[role="dialog"]')) return;
+    const trigger = target.closest<HTMLElement>(externalTriggerSelector);
+    if (trigger && !trigger.matches(':disabled') && trigger.getAttribute('aria-disabled') !== 'true' && !trigger.closest('[role="dialog"]')) externalFocus = trigger;
+  }, true);
+}
 
 const lockedStyles = ['position', 'top', 'right', 'bottom', 'left', 'width', 'overflow'] as const;
 let openSheets = 0;
@@ -579,9 +590,14 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
     const joinedSession = !otherDialog();
     if (joinedSession) beginSheetSession(window.scrollY);
     const savedScrollY = tableScroll();
-    const active = document.activeElement as HTMLElement | null;
-    const previous = active && active !== document.body && active !== document.documentElement ? active : externalFocus;
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const panel = ref.current;
+    const activeExternal = active && active !== document.body && active !== document.documentElement && !panel?.contains(active) ? active : null;
+    const previous = activeExternal?.closest('[role="dialog"]')
+      ? activeExternal
+      : externalFocus?.isConnected
+        ? externalFocus
+        : activeExternal;
     let focused = false;
     let hadInputFocus = false;
     const closedDetailsSummary = (element: HTMLElement) => {

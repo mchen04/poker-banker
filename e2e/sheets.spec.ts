@@ -123,3 +123,31 @@ test('a table scroll on the first frame after Escape outlives queued keyboard re
   expect(requested).toBeGreaterThan(0);
   expect(settled).toBe(requested);
 });
+
+// macOS WebKit leaves activeElement off pointer-clicked buttons, so Escape must still return to the trigger.
+test('closing a pointer-opened Session menu returns focus to the menu button instead of prior focus or main', async ({ page }) => {
+  await createAccount(page);
+  await newSession(page, 'Friday night');
+  const sessionMenu = page.getByRole('button', { name: 'Session menu', exact: true });
+  await page.getByRole('button', { name: 'Switch session', exact: true }).focus();
+  await sessionMenu.click();
+  await expect(page.getByRole('dialog', { name: 'Session menu' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(sessionMenu).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog', { name: 'Session menu' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(sessionMenu).toBeFocused();
+
+  await page.evaluate(() => {
+    const main = document.querySelector<HTMLElement>('main.workspace');
+    if (main) { main.tabIndex = -1; main.focus(); }
+  });
+  await sessionMenu.click();
+  await expect(page.getByRole('dialog', { name: 'Session menu' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(sessionMenu).toBeFocused();
+});
