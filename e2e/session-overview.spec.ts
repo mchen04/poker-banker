@@ -35,8 +35,12 @@ test.describe('Table design: confirmed balances first and banker-only shortcuts'
     const title = page.getByRole('button', { name: 'Switch session' });
     const totals = page.getByRole('region', { name: 'Session totals' });
     await expect(totals).toContainText('$100.00');
-    const heading = await title.evaluate(el => el.getBoundingClientRect().toJSON());
-    const summary = await totals.evaluate(el => el.getBoundingClientRect().toJSON());
+    // Saving can reveal the player between browser calls. Compare both boxes in one frame.
+    const { heading, summary } = await page.locator('.session-overview').evaluate(view => {
+      const { width, right, bottom } = view.querySelector('.session-title')!.getBoundingClientRect();
+      const totals = view.querySelector('.totals')!.getBoundingClientRect();
+      return { heading: { width, right, bottom }, summary: { left: totals.left, right: totals.right, top: totals.top } };
+    });
     expect(heading.width).toBeGreaterThanOrEqual(44);
     expect(heading.bottom <= summary.top || heading.right <= summary.left).toBe(true);
     expect(summary.right).toBeLessThanOrEqual(768);
