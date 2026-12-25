@@ -219,6 +219,9 @@ async function http<T>(path: string, method: string, body: unknown, consume: (re
       const unchanged = response.status === 304 && unchangedPoll && method === 'GET' && body === undefined;
       if (!owner && response.status === 401) {
         controller.abort();
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+          window.dispatchEvent(Object.assign(new Event('pb-unauthorized'), { detail: { bankerId: banker } }));
+        }
         throw new ApiError('Sign in to continue', 401, 'unauthorized');
       }
       if ((!owner && !unchanged) || (response.status === 304 && !unchanged) || [204, 205].includes(response.status) || method === 'HEAD') {
@@ -1297,7 +1300,7 @@ async function settleClaim(item: OutboxItem, isCurrent: () => boolean, error?: u
   }
   if (sameClaim(current, item)) {
     const valid = isCurrent();
-    const rejected = valid && error instanceof ApiError && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status);
+    const rejected = valid && error instanceof ApiError && error.status >= 400 && error.status < 500 && ![401, 408, 429].includes(error.status);
     store.put({
       ...current, status: rejected ? 'rejected' : 'uncertain', delivery: valid && isProvenNotApplied(error) ? 'not_applied' : 'uncertain',
       next_attempt_at: valid ? Date.now() + Math.min(30000, 1000 * 2 ** Math.min(current.attempts, 5)) : 0,

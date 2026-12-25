@@ -123,6 +123,8 @@ export function App() {
   const current = useRef(state);
   const chosen = useRef(sessionId);
   const activeBanker = useRef(banker);
+  const checkingRef = useRef(checking);
+  const restoringBanker = useRef<string | null>(null);
   const stopSync = useRef<(() => void) | null>(null);
   const epoch = useRef(0);
   const hydrated = useRef<string | null>(null);
@@ -130,7 +132,7 @@ export function App() {
   const initialSession = useRef(new URLSearchParams(location.search).get('session'));
   const renderEpoch = epoch.current;
   const client = useMemo(() => banker ? bankerClient(banker.id) : null, [banker, renderEpoch]);
-  current.current = state; chosen.current = sessionId; activeBanker.current = banker;
+  current.current = state; chosen.current = sessionId; activeBanker.current = banker; checkingRef.current = checking;
   const pwa = usePwaUpdate({ sheetOpen: sheet !== null || childDialog || checking || loggingOut || formBusy || recovery !== null || authCodesVisible || accountChanged || checkingForm || (!banker && !viewerToken), outboxCount: pending.length, busy: checking || loggingOut || formBusy || undoBusy || reloadingAccount || checkingForm });
   const dialogChange = useCallback((open: boolean) => { if (epoch.current === renderEpoch) setChildDialog(open); }, [renderEpoch]);
   const notify = useCallback((text: string, target?: { playerId?: string; entryId?: string }, scrollY = currentTableScroll()) => { setNotice(text); setNoticeSequence(value => value + 1); setUndoSave(null); setRestoreUndo(null); setNoticeTiming(false); noticeTarget.current = target ? { ...target, scrollY } : null; }, []);
@@ -197,7 +199,7 @@ export function App() {
     if (previousBanker) invalidateBankerWork(previousBanker);
     if (options.clearIdentity !== false && targetBanker && targetBanker !== previousBanker) invalidateBankerWork(targetBanker);
     stopSync.current?.(); stopSync.current = null;
-    activeBanker.current = null; current.current = null; chosen.current = null; initialSession.current = null;
+    activeBanker.current = null; restoringBanker.current = null; current.current = null; chosen.current = null; initialSession.current = null;
     hydrated.current = null; seededSessions.current = false;
     tabScroll.current = { workspace: 0, sessions: 0, players: 0 }; setVisitedSessions(false); setVisitedPlayers(false); setSessionsReturn('workspace');
     setBanker(null); setState(null); setSessionId(null); setSessionsResolved(false); remembered.current = null; setPending([]); setSubmittedForms([]); setCheckingForm(false);
@@ -222,10 +224,27 @@ export function App() {
     return () => window.removeEventListener('pb-account-changed', changed);
   }, []);
   useEffect(() => {
+    const unauthorized = (event: Event) => {
+      if ((event as CustomEvent<{ bankerId: string }>).detail.bankerId !== activeBanker.current?.id) return;
+      void resetAuth();
+    };
+    window.addEventListener('pb-unauthorized', unauthorized);
+    return () => window.removeEventListener('pb-unauthorized', unauthorized);
+  }, [resetAuth]);
+  useEffect(() => {
     const changedAccount = (event: StorageEvent) => {
-      if (event.key !== 'pb-banker' || !activeBanker.current) return;
+      if (event.key !== 'pb-banker') return;
       let account: Banker | null = null;
+      let previous: Banker | null = null;
       try { account = event.newValue ? JSON.parse(event.newValue) as Banker : null; } catch {}
+      try { previous = event.oldValue ? JSON.parse(event.oldValue) as Banker : null; } catch {}
+      if (!activeBanker.current) {
+        if (checkingRef.current || (restoringBanker.current && account?.id !== restoringBanker.current && (!previous?.id || previous.id === restoringBanker.current))) {
+          resetAuth({ clearIdentity: false });
+          setChecking(false);
+        }
+        return;
+      }
       if (account?.id !== activeBanker.current.id) {
         if (account) blockBankerWork(activeBanker.current.id);
         else resetAuth({ clearIdentity: false });
@@ -258,6 +277,7 @@ export function App() {
     setChecking(false); void requestPersistence();
   }, [resetAuth]);
   const restoreAccount = useCallback(async (account: Banker, isCurrent: () => boolean, bootstrap?: Partial<AccountSessions>) => {
+    restoringBanker.current = account.id;
     try {
       const cursor: DraftCursor = {};
       const pending = await readDraft<PendingRecoveryCodes>(draftKey(account.id, 'account', 'recovery-codes'), cursor);
@@ -270,22 +290,32 @@ export function App() {
       if (!isCurrent()) return;
       resetAuth({ clearIdentity: false });
       setRecovery({ kind: 'unresolved', banker: account, error: problem instanceof Error ? problem.message : 'Could not restore your recovery codes' }); setChecking(false);
+    } finally {
+      if (restoringBanker.current === account.id) restoringBanker.current = null;
     }
   }, [resetAuth, signedIn]);
   useEffect(() => {
     if (viewerToken) return;
     let active = true;
     const generation = epoch.current;
-    const isCurrent = () => active && epoch.current === generation;
     const savedAtStart = storedBankerId();
+    const isCurrent = () => active && epoch.current === generation;
+    const identityStillCurrent = (accountId: string) => isCurrent() && (!savedAtStart || storedBankerId() === savedAtStart || storedBankerId() === accountId);
     void warmStorage();
     void discoverAccount({ bootstrap: true, session: initialSession.current }).then(async result => {
-      await restoreAccount(result.banker, isCurrent, result);
+      if (!identityStillCurrent(result.banker.id)) return;
+      await restoreAccount(result.banker, () => identityStillCurrent(result.banker.id), result);
     }).catch(async problem => {
       if (!isCurrent()) return;
       if ((problem as { status?: number })?.status === 401) await resetAuth({ bankerId: savedAtStart });
       else {
-        try { const saved = localStorage.getItem('pb-banker'); if (saved) return await restoreAccount(JSON.parse(saved) as Banker, isCurrent); }
+        try {
+          const saved = localStorage.getItem('pb-banker');
+          if (saved) {
+            const parsed = JSON.parse(saved) as Banker;
+            return await restoreAccount(parsed, () => isCurrent() && storedBankerId() === parsed.id);
+          }
+        }
         catch {}
         resetAuth({ clearIdentity: false });
       }

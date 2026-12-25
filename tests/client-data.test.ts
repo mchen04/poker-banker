@@ -282,6 +282,12 @@ function multiStoreIndexedDb(seed: {
               }
               return reqObj;
             },
+            get: (key: string) => makeRequest(map.get(key)),
+            put: (value: Record<string, unknown>) => {
+              const id = name === 'outbox' ? String(value.op_id) : String(value.key);
+              map.set(id, structuredClone(value));
+              return makeRequest(undefined);
+            },
             delete: (key: string) => {
               map.delete(key);
               return makeRequest(undefined);
@@ -395,5 +401,69 @@ describe('revocation storage cleanup', () => {
     idb.releaseSnapshotGetAll();
     await clearing;
     expect([...idb.stores.snapshots.keys()]).toEqual(['banker-a/s1']);
+  });
+
+  it('dispatches pb-unauthorized only on headerless 401 responses, never on owned 401 credential checks', async () => {
+    vi.resetModules();
+    const events: string[] = [];
+    const win = {
+      setTimeout,
+      clearTimeout,
+      dispatchEvent(event: Event) {
+        if (event.type === 'pb-unauthorized') events.push((event as CustomEvent<{ bankerId: string }>).detail.bankerId);
+        return true;
+      },
+    };
+    vi.stubGlobal('window', win);
+    const data = await import('../src/client/data');
+    const ownedClient = data.bankerClient('banker-a');
+
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(
+      { error: { code: 'invalid_credentials', message: 'Credentials are invalid' } },
+      { status: 401, headers: { 'X-PB-Banker-ID': 'banker-a' } },
+    )));
+    await expect(ownedClient.api('/api/auth/password', 'POST', {})).rejects.toMatchObject({ status: 401, code: 'invalid_credentials' });
+    expect(events).toEqual([]);
+
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(
+      { error: { code: 'unauthorized', message: 'Sign in to continue' } },
+      { status: 401 },
+    )));
+    await expect(ownedClient.api('/api/players')).rejects.toMatchObject({ status: 401, code: 'unauthorized' });
+    expect(events).toEqual(['banker-a']);
+  });
+
+  it('keeps a 401 outbox entry retryable as uncertain instead of permanent rejected', async () => {
+    vi.resetModules();
+    const item = {
+      op_id: 'op-401',
+      banker_id: 'banker-a',
+      session_id: 's1',
+      path: '/api/sessions/s1/entries',
+      method: 'POST',
+      body: { op_id: 'op-401', amount_minor: '2500' },
+      label: 'Buy-in',
+      order: 1,
+      status: 'pending',
+      delivery: 'not_sent',
+      attempts: 0,
+      next_attempt_at: 0,
+    };
+    const idb = multiStoreIndexedDb({ outbox: [item] });
+    vi.stubGlobal('indexedDB', idb.factory);
+    vi.stubGlobal('navigator', { onLine: true });
+    vi.stubGlobal('window', dataWindow());
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(
+      { error: { code: 'unauthorized', message: 'Sign in to continue' } },
+      { status: 401 },
+    )));
+    const data = await import('../src/client/data');
+    const stop = data.syncOutbox('banker-a', () => {}, () => {});
+    await new Promise(resolve => setTimeout(resolve, 40));
+    stop();
+    const settled = idb.stores.outbox.get('op-401') as { status: string; delivery: string; lease_until: number };
+    expect(settled.status).toBe('uncertain');
+    expect(settled.delivery).toBe('uncertain');
+    expect(settled.lease_until).toBe(0);
   });
 });
