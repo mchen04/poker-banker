@@ -158,6 +158,8 @@ GET  /api/players/:id            -> {player, cumulative[], outstanding[], sessio
 GET  /api/players/:id/report     ?group=&location=&game=&weekday=&month=&from=&to= -> {groups[]}
 GET  /api/suggestions            -> {locations[], games[]}
 
+POST /api/ops/:op                {op_id?, ...input} -> op result (shared banker domain registry: sessions, seats, entries, players, suggestions; keyset paging via limit/page_token with total, has_more, next_page_token; source='assistant' refuses mutations, runs reads in REPEATABLE READ READ ONLY, and replaces share_token with sharing_enabled)
+
 GET  /api/view/:token            ?since=<revision> -> ViewerState | 304 | 404
 ```
 

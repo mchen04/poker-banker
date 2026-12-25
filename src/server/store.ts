@@ -6,9 +6,16 @@ import { effectiveEntries } from '../domain/timing.js';
 import { deriveSession, type LedgerEntry, type PaymentMethod, type RemovedPlayer, type SessionEvent, type SessionSettings } from '../domain/session.js';
 
 type SessionRow = SessionSettings & { banker_id: string; revision: string; server_now: string };
-type Queryable = Pick<Transaction, 'query'>;
+export type Queryable = Pick<Transaction, 'query'>;
+export type PlayerRecord = { id: string; display_name: string; created_at: string; deleted_at: string | null };
+export type PlayerRosterSummary = PlayerRecord & {
+  cumulative: { currency: string; result_minor: string }[];
+  outstanding: { currency: string; owed_to_banker_minor: string; owed_by_banker_minor: string }[];
+};
 
-const isoTime = (column: string) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+export const recordName = (name: string) => name.normalize('NFKC').toLowerCase();
+export const isoTime = (column: string) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+export const isoTimeMicro = (column: string) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 const sessionColumns = `s.id, s.banker_id, s.name, to_char(s.played_on, 'YYYY-MM-DD') AS played_on, s.currency, s.status,
   s.location, s.game, s.big_blind_minor::text, ${isoTime('s.started_at')} AS started_at, ${isoTime('s.ended_at')} AS ended_at,
   s.closed_balanced, s.closed_at::text, s.share_token, s.deleted_at::text, s.revision::text, s.created_at::text, s.updated_at::text`;
@@ -194,10 +201,8 @@ export async function playerHistory(db: Queryable, banker: string, player: strin
   return { player: record, ...summarizeHistory(history), sessions: history };
 }
 
-export async function playerRoster(db: Queryable, banker: string, search: string) {
-  const players = await db.query<{ id: string; display_name: string; created_at: string; deleted_at: string | null }>(
-    'SELECT id,display_name,created_at::text,deleted_at::text FROM players WHERE banker_id=$1 AND deleted_at IS NULL AND position($2 in name_key)>0 ORDER BY name_key,id', [banker, search]);
-  if (!players.rows.length) return [];
+export async function playerRosterSummaries(db: Queryable, banker: string, players: PlayerRecord[]): Promise<PlayerRosterSummary[]> {
+  if (!players.length) return [];
   const summaries = await db.query<{
     player_id: string; currency: string; result_minor: string | null;
     owed_to_banker_minor: string; owed_by_banker_minor: string;
@@ -269,14 +274,20 @@ export async function playerRoster(db: Queryable, banker: string, search: string
     LEFT JOIN amounts a ON a.session_id = sp.session_id AND a.player_id = sp.player_id
     LEFT JOIN last_chip chip ON chip.session_id = sp.session_id AND chip.player_id = sp.player_id
   WHERE sp.banker_id = $1 AND sp.player_id = ANY($2::uuid[]) AND sp.removed_at IS NULL AND s.deleted_at IS NULL
-  GROUP BY sp.player_id, s.currency`, [banker, players.rows.map(player => player.id)]);
-  const byPlayer = new Map(players.rows.map(player => [player.id, [] as typeof summaries.rows]));
+  GROUP BY sp.player_id, s.currency`, [banker, players.map(player => player.id)]);
+  const byPlayer = new Map(players.map(player => [player.id, [] as typeof summaries.rows]));
   for (const summary of summaries.rows) byPlayer.get(summary.player_id)!.push(summary);
-  return players.rows.map(player => {
+  return players.map(player => {
     const currencies = byPlayer.get(player.id)!.sort((a, b) => a.currency.localeCompare(b.currency));
     return { ...player,
       cumulative: currencies.filter(row => row.result_minor !== null).map(row => ({ currency: row.currency, result_minor: row.result_minor! })),
       outstanding: currencies.map(row => ({ currency: row.currency, owed_to_banker_minor: row.owed_to_banker_minor, owed_by_banker_minor: row.owed_by_banker_minor })),
     };
   });
+}
+
+export async function playerRoster(db: Queryable, banker: string, search: string) {
+  const players = await db.query<PlayerRecord>(
+    'SELECT id,display_name,created_at::text,deleted_at::text FROM players WHERE banker_id=$1 AND deleted_at IS NULL AND position($2 in name_key)>0 ORDER BY name_key,id', [banker, search]);
+  return playerRosterSummaries(db, banker, players.rows);
 }

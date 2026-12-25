@@ -34,17 +34,22 @@ export const seatPlayer = z.union([
   z.strictObject({ op_id: opId, new_player_name: name }),
 ]);
 export const method = z.enum(['cash', 'venmo', 'zelle']);
-export const entryCreate = z.strictObject({
-  op_id: opId, player_id: id, kind: z.enum(['buy_in', 'cash_out', 'payment_in', 'payment_out', 'expense']),
-  amount_minor: nonnegativeMinor, note: z.string().trim().max(500).optional(), paid_now: z.boolean().optional(),
-  method: method.optional(), occurred_at: timestamp.nullable().optional(),
-}).superRefine((value, context) => {
+export const entryKind = z.enum(['buy_in', 'cash_out', 'payment_in', 'payment_out', 'expense']);
+export function refineEntryFields(
+  value: { kind: z.infer<typeof entryKind>; amount_minor: string; paid_now?: boolean; method?: z.infer<typeof method> },
+  context: z.RefinementCtx,
+) {
   if (value.amount_minor === '0' && value.kind !== 'cash_out') context.addIssue({ code: 'custom', message: 'Only a cash-out may be zero' });
   const payment = value.kind === 'payment_in' || value.kind === 'payment_out';
   const paidChip = (value.kind === 'buy_in' && value.paid_now !== false) || (value.kind === 'cash_out' && value.paid_now === true);
   if (value.paid_now !== undefined && value.kind !== 'buy_in' && value.kind !== 'cash_out') context.addIssue({ code: 'custom', message: 'Paid now applies to chip entries' });
   if (((payment || paidChip) && value.amount_minor !== '0' && value.method === undefined) || (!(payment || paidChip) && value.method !== undefined)) context.addIssue({ code: 'custom', message: 'A payment requires a method; other entries have none' });
-});
+}
+export const entryCreate = z.strictObject({
+  op_id: opId, player_id: id, kind: entryKind,
+  amount_minor: nonnegativeMinor, note: z.string().trim().max(500).optional(), paid_now: z.boolean().optional(),
+  method: method.optional(), occurred_at: timestamp.nullable().optional(),
+}).superRefine(refineEntryFields);
 export const voidEntry = z.strictObject({
   op_id: opId, replacement_amount_minor: nonnegativeMinor.optional(),
   replacement_method: method.optional(), replacement_occurred_at: timestamp.nullable().optional(),
@@ -59,9 +64,21 @@ export const reportQuery = z.strictObject({
 export const closeSession = z.strictObject({ op_id: opId, expected_revision: revision, accept_discrepancy_minor: signedMinor.optional() });
 export const reopenSession = z.strictObject({ op_id: opId, reason: z.string().trim().min(1).max(500) });
 export const shareSession = z.strictObject({ op_id: opId, action: z.enum(['enable', 'rotate', 'disable']) });
+const queryLimit = z.string().regex(/^[1-9]\d{0,2}$/).transform(Number).refine(value => value >= 1 && value <= 100, 'Limit must be 1 to 100');
+const queryPageToken = z.string().min(1).max(512);
 export const sinceQuery = z.strictObject({ since: revision.optional() });
-export const searchQuery = z.strictObject({ q: z.string().max(100).optional(), minimal: z.literal('1').optional() });
-export const listQuery = z.strictObject({ q: z.string().max(100).optional(), before: z.string().max(100).optional(), status: z.enum(['open', 'closed']).optional() });
+export const searchQuery = z.strictObject({
+  q: z.string().max(100).optional(), minimal: z.literal('1').optional(),
+  outstanding_only: z.enum(['1', 'true', '0', 'false']).optional(),
+  limit: queryLimit.optional(), page_token: queryPageToken.optional(),
+});
+export const listQuery = z.strictObject({
+  q: z.string().max(100).optional(), before: z.string().max(100).optional(),
+  status: z.enum(['open', 'closed']).optional(),
+  limit: queryLimit.optional(), page_token: queryPageToken.optional(),
+}).refine(value => !(value.before && value.page_token), 'Use either before or page_token');
 export const cursor = z.tuple([date, id]);
-export const deletedQuery = z.strictObject({ before: z.string().max(100).optional() });
+export const deletedQuery = z.strictObject({
+  before: z.string().max(100).optional(), limit: queryLimit.optional(), page_token: queryPageToken.optional(),
+}).refine(value => !(value.before && value.page_token), 'Use either before or page_token');
 export const deletedCursor = z.tuple([z.iso.datetime({ precision: 6 }).refine(value => !value.startsWith('0000-'), 'Use a UTC year from 0001 through 9999'), id]);
