@@ -8,7 +8,7 @@ import { closeOwnedServer } from './close-server';
 import { runOwned } from './owned-command';
 import type { ProcessOwner } from './owned-process';
 
-export type ForwardedRequest = { id: number; path: string; method: string; navigation: boolean; startedAt: number; status?: number; contentType?: string; contentEncoding?: string; bodySha256?: string; bodyBytes?: number; decodedBodySha256?: string; decodedBodyBytes?: number; bodyDecodingError?: string; upstreamFinishedAt?: number; releasedAt?: number; disconnectedAt?: number };
+export type ForwardedRequest = { id: number; path: string; method: string; navigation: boolean; startedAt: number; status?: number; contentType?: string; contentEncoding?: string; bodySha256?: string; bodyBytes?: number; decodedBodySha256?: string; decodedBodyBytes?: number; bodyDecodingError?: string; upstreamFinishedAt?: number; releasedAt?: number; deliveredAt?: number; disconnectedAt?: number };
 type Match = { path?: string; method?: string; navigation?: boolean; phase?: 'headers' | 'body' | 'request'; limit?: number };
 type Gate = { match: Match; records: ForwardedRequest[]; release: () => void; released: Promise<void>; timer: ReturnType<typeof setTimeout> };
 
@@ -38,6 +38,7 @@ export async function createUpdateProofProxy(owner: ProcessOwner, baseURL: strin
     if (headers.referer?.startsWith(`${origin}/`)) headers.referer = `${upstream.origin}${headers.referer.slice(origin.length)}`;
     const forward = () => {
     if (response.destroyed) return;
+    let closed = false;
     const forwarded = upstreamRequest(new URL(path, upstream), { method: record.method, headers, rejectUnauthorized: false, agent: false }, result => {
       const chunks: Buffer[] = [];
       result.on('data', chunk => chunks.push(Buffer.from(chunk)));
@@ -61,22 +62,22 @@ export async function createUpdateProofProxy(owner: ProcessOwner, baseURL: strin
           record.decodedBodySha256 = createHash('sha256').update(decoded).digest('hex');
         } catch (error) { record.bodyDecodingError = error instanceof Error ? error.message : String(error); }
         record.upstreamFinishedAt = Date.now();
-        const sendHeaders = () => { if (!response.destroyed && !response.headersSent) response.writeHead(record.status!, result.headers); };
-        if (gate?.match.phase === 'body') { sendHeaders(); if (!response.destroyed) response.flushHeaders(); }
+        const sendHeaders = () => { if (!closed && !response.destroyed && !response.headersSent) response.writeHead(record.status!, result.headers); };
+        if (gate?.match.phase === 'body') { sendHeaders(); if (!closed && !response.destroyed) response.flushHeaders(); }
         void (async () => {
           if (gate && gate.match.phase !== 'request') await gate.released;
           record.releasedAt = Date.now();
-          if (response.destroyed || response.writableEnded) return;
+          if (closed || response.destroyed || response.writableEnded) return;
           sendHeaders();
-          response.end(body);
+          response.end(body, () => { if (response.writableFinished) record.deliveredAt = Date.now(); });
         })().catch(() => response.destroy());
       });
       result.on('error', () => response.destroy());
     });
     forwarded.on('socket', socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
     forwarded.setTimeout(180000, () => forwarded.destroy(new Error('Owned update forwarding deadline')));
-    forwarded.on('error', () => { if (!response.destroyed) { if (!response.headersSent) response.writeHead(502); response.end(); } });
-    response.once('close', () => { record.disconnectedAt = Date.now(); forwarded.destroy(); });
+    forwarded.on('error', () => { if (!closed && !response.destroyed) { if (!response.headersSent) response.writeHead(502); response.end(); } });
+    response.once('close', () => { closed = true; record.disconnectedAt = Date.now(); forwarded.destroy(); });
     request.pipe(forwarded);
     };
     if (gate?.match.phase === 'request') void gate.released.then(forward).catch(() => response.destroy());
