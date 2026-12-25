@@ -1,7 +1,7 @@
 import { Activity, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { currentTableScroll, rememberTableScroll, setAppSheetOpen } from './scroll';
 import type { SessionState } from '../domain/session';
-import { bankerClient, blockBankerWork, clearBankerData, discoverAccount, discardItem, draftKey, enqueuedAt, outboxUncertain, invalidateBankerWork, listOutbox, listSubmittedDrafts, listSnapshots, pollSession, readBankerWork, readDraft, readSnapshot, replaySubmittedDraft, requestPersistence, resumeBankerWork, retryItem, storeSnapshot, syncOutbox, verifyBankerWork, warmStorage, type AccountSessions, type Banker, type BankerWork, type DraftCursor, type OutboxItem, type SubmittedDraft } from './data';
+import { bankerClient, blockBankerWork, clearBankerData, clearBankerSnapshots, clearStoredBanker, discoverAccount, discardItem, draftKey, enqueuedAt, outboxUncertain, invalidateBankerWork, listOutbox, listSubmittedDrafts, listSnapshots, pollSession, readBankerWork, readDraft, readSnapshot, replaySubmittedDraft, requestPersistence, resumeBankerWork, retryItem, storeSnapshot, storedBankerId, syncOutbox, verifyBankerWork, warmStorage, type AccountSessions, type Banker, type BankerWork, type DraftCursor, type OutboxItem, type SubmittedDraft } from './data';
 import { TableNavigation, useShellClearance } from './views/Navigation';
 import { usePwaUpdate } from './pwa';
 import { autoStartedTimer, retainedTimerAfterUndo } from './undo-timing';
@@ -190,10 +190,12 @@ export function App() {
     window.addEventListener('online', connection); window.addEventListener('offline', connection); window.addEventListener('pb-storage-error', storageError); window.addEventListener('pb-storage-saved', storageSaved);
     return () => { epoch.current++; window.removeEventListener('online', connection); window.removeEventListener('offline', connection); window.removeEventListener('pb-storage-error', storageError); window.removeEventListener('pb-storage-saved', storageSaved); };
   }, []);
-  const resetAuth = useCallback((options: { clearIdentity?: boolean } = {}) => {
+  const resetAuth = useCallback((options: { clearIdentity?: boolean; bankerId?: string } = {}): Promise<void> => {
     const previousBanker = activeBanker.current?.id;
+    const targetBanker = 'bankerId' in options ? options.bankerId : previousBanker;
     epoch.current++;
     if (previousBanker) invalidateBankerWork(previousBanker);
+    if (options.clearIdentity !== false && targetBanker && targetBanker !== previousBanker) invalidateBankerWork(targetBanker);
     stopSync.current?.(); stopSync.current = null;
     activeBanker.current = null; current.current = null; chosen.current = null; initialSession.current = null;
     hydrated.current = null; seededSessions.current = false;
@@ -202,15 +204,13 @@ export function App() {
     setSheet(null); setChildDialog(false); setFormBusy(false); setNotice(''); setUndoSave(null); setRestoreUndo(null); setNoticeTiming(false); setUndoBusy(false); setError(''); setScreen('workspace'); setLastUpdated(null);
     setAccountChanged(false);
     setRecovery(null); setAuthCodesVisible(false);
+    let cleared = Promise.resolve();
     if (options.clearIdentity !== false) {
-      let stored: Banker | null = null;
-      try {
-        stored = JSON.parse(localStorage.getItem('pb-banker') ?? 'null') as Banker | null;
-        if (previousBanker && stored?.id === previousBanker) localStorage.removeItem('pb-banker');
-        if (previousBanker && localStorage.getItem('pb-pending-codes') === draftKey(previousBanker, 'account', 'recovery-codes')) localStorage.removeItem('pb-pending-codes');
-      } catch {}
+      clearStoredBanker(targetBanker);
+      if (targetBanker) cleared = clearBankerSnapshots(targetBanker).catch(() => {});
     }
     if (!viewerToken) history.replaceState(null, '', '/');
+    return cleared;
   }, []);
   useEffect(() => {
     const changed = (event: Event) => {
@@ -277,14 +277,15 @@ export function App() {
     let active = true;
     const generation = epoch.current;
     const isCurrent = () => active && epoch.current === generation;
+    const savedAtStart = storedBankerId();
     void warmStorage();
     void discoverAccount({ bootstrap: true, session: initialSession.current }).then(async result => {
       await restoreAccount(result.banker, isCurrent, result);
-    }).catch(problem => {
+    }).catch(async problem => {
       if (!isCurrent()) return;
-      if (problem.status === 401) resetAuth();
+      if ((problem as { status?: number })?.status === 401) await resetAuth({ bankerId: savedAtStart });
       else {
-        try { const saved = localStorage.getItem('pb-banker'); if (saved) return restoreAccount(JSON.parse(saved) as Banker, isCurrent); }
+        try { const saved = localStorage.getItem('pb-banker'); if (saved) return await restoreAccount(JSON.parse(saved) as Banker, isCurrent); }
         catch {}
         resetAuth({ clearIdentity: false });
       }
@@ -510,16 +511,15 @@ export function App() {
       enqueuedAt.clear();
       await clearBankerData(account, consent);
       if (epoch.current !== generation || activeBanker.current?.id !== account) return;
-      let stored: Banker | null = null;
-      try { stored = JSON.parse(localStorage.getItem('pb-banker') ?? 'null') as Banker | null; } catch {}
-      if (stored?.id === account) localStorage.removeItem('pb-banker');
-      if (localStorage.getItem('pb-pending-codes')?.startsWith(`${account}/`)) localStorage.removeItem('pb-pending-codes');
-      localStorage.removeItem(`pb-session-${account}`);
+      clearStoredBanker(account);
       resetAuth({ clearIdentity: false });
     } catch (problem) {
       if (activeBanker.current?.id === account) {
-        if (loggedOut) resetAuth({ clearIdentity: false });
-        setError(loggedOut ? 'Signed out. New local work was retained. Sign in again to review your saved drafts and entries.' : problem instanceof Error ? problem.message : 'Could not sign out. Reconnect and try again.');
+        if (loggedOut) {
+          const cleared = resetAuth();
+          setError('Signed out. New local work was retained. Sign in again to review your saved drafts and entries.');
+          await cleared;
+        } else setError(problem instanceof Error ? problem.message : 'Could not sign out. Reconnect and try again.');
       }
     }
     finally { setLoggingOut(false); }
@@ -528,11 +528,12 @@ export function App() {
     if (reloadingAccount) return;
     setReloadingAccount(true); setError('');
     const generation = epoch.current;
+    const savedAtStart = storedBankerId();
     try {
       const result = await discoverAccount();
       await restoreAccount(result.banker, () => epoch.current === generation);
     }
-    catch (problem) { if (epoch.current === generation) { if ((problem as { status?: number }).status === 401) resetAuth({ clearIdentity: false }); else setError(problem instanceof Error ? problem.message : 'Could not reload account state'); } }
+    catch (problem) { if (epoch.current === generation) { if ((problem as { status?: number })?.status === 401) await resetAuth({ bankerId: savedAtStart }); else setError(problem instanceof Error ? problem.message : 'Could not reload account state'); } }
     finally { setReloadingAccount(false); }
   }
   const sameAccount = () => !loggingOut && !accountChanged && epoch.current === renderEpoch && (!!viewerToken || (activeBanker.current?.id === banker?.id && !!client?.isCurrent()));

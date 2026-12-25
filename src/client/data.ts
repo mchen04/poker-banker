@@ -88,7 +88,8 @@ export function invalidateBankerWork(banker: string): void {
   for (const controller of ownerRequests.get(banker) ?? []) controller.abort();
 }
 export function resumeBankerWork(banker: string): void {
-  if (blockedOwners.has(banker)) invalidateBankerWork(banker);
+  // Always advance generation so any in-flight snapshot clear from a prior reset aborts before deleting new sign-in data.
+  invalidateBankerWork(banker);
   blockedOwners.delete(banker);
 }
 export function blockBankerWork(banker: string): void {
@@ -1018,6 +1019,48 @@ export async function listSnapshots(banker: string): Promise<SessionState[]> {
     if (state && !state.session.deleted_at) states.push(state);
   }
   return states;
+}
+export async function clearBankerSnapshots(banker: string): Promise<void> {
+  if (!banker) return;
+  const epoch = generation(banker);
+  const db = await storage();
+  if (generation(banker) !== epoch) return;
+  const transaction = db.transaction('snapshots', 'readwrite');
+  const done = complete(transaction);
+  const store = transaction.objectStore('snapshots');
+  const records = await req(store.getAll()) as SnapshotRecord[];
+  if (generation(banker) !== epoch) { await done; return; }
+  for (const record of records) {
+    if (record?.banker_id === banker || (typeof record?.key === 'string' && record.key.startsWith(`${banker}/`))) store.delete(record.key);
+  }
+  await done;
+}
+export function storedBankerId(): string | undefined {
+  try {
+    const stored = JSON.parse(localStorage.getItem('pb-banker') ?? 'null') as { id?: unknown } | null;
+    return typeof stored?.id === 'string' && stored.id ? stored.id : undefined;
+  } catch { return undefined; }
+}
+export function clearStoredBanker(bankerId?: string): void {
+  let storedId: string | undefined;
+  let corrupt = false;
+  try {
+    const raw = localStorage.getItem('pb-banker');
+    if (raw !== null) {
+      const parsed = JSON.parse(raw) as { id?: unknown } | null;
+      storedId = typeof parsed?.id === 'string' && parsed.id ? parsed.id : undefined;
+      if (!storedId) corrupt = true;
+    }
+  } catch { corrupt = true; }
+  try {
+    if (corrupt || (bankerId && storedId === bankerId)) localStorage.removeItem('pb-banker');
+    if (bankerId) {
+      if (localStorage.getItem('pb-pending-codes')?.startsWith(`${bankerId}/`)) localStorage.removeItem('pb-pending-codes');
+      localStorage.removeItem(`pb-session-${bankerId}`);
+      localStorage.removeItem(`pb-display-${bankerId}`);
+    }
+    if (corrupt || (bankerId && (!storedId || storedId === bankerId))) localStorage.removeItem('pb-display');
+  } catch {}
 }
 export type DeletedSession = { id: string; name: string; played_on: string; currency: string; status: 'open' | 'closed'; revision: string; deleted_at: string };
 export type DeletedPlayer = { id: string; display_name: string; deleted_at: string };

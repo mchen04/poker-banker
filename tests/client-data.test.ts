@@ -223,3 +223,177 @@ describe('outbox sync scheduling', () => {
     expect(onChange).toHaveBeenCalledTimes(2);
   });
 });
+
+function memoryLocalStorage(initial: Record<string, string> = {}) {
+  const map = new Map(Object.entries(initial));
+  return {
+    map,
+    storage: {
+      getItem: (key: string) => map.get(key) ?? null,
+      setItem: (key: string, value: string) => { map.set(key, value); },
+      removeItem: (key: string) => { map.delete(key); },
+    },
+  };
+}
+
+function multiStoreIndexedDb(seed: {
+  drafts?: Record<string, unknown>[];
+  outbox?: Record<string, unknown>[];
+  snapshots?: Record<string, unknown>[];
+}) {
+  const stores = {
+    drafts: new Map((seed.drafts ?? []).map(row => [String(row.key), row])),
+    outbox: new Map((seed.outbox ?? []).map(row => [String(row.op_id), row])),
+    snapshots: new Map((seed.snapshots ?? []).map(row => [String(row.key), row])),
+  };
+  let releaseGetAll: (() => void) | undefined;
+  let holdGetAll = false;
+  const openedStores: string[] = [];
+  const makeRequest = <T>(result: T) => {
+    const reqObj: { result?: T; error?: DOMException; onsuccess?: (() => void) | null; onerror?: (() => void) | null } = { result };
+    queueMicrotask(() => reqObj.onsuccess?.());
+    return reqObj;
+  };
+  const db: Record<string, any> = {
+    transaction(names: string | string[]) {
+      const list = Array.isArray(names) ? names : [names];
+      openedStores.push(...list);
+      const tx: Record<string, any> = {
+        error: undefined as DOMException | undefined,
+        oncomplete: undefined as (() => void) | undefined,
+        onabort: undefined as (() => void) | undefined,
+        onerror: undefined as (() => void) | undefined,
+        abort() { tx.onabort?.(); },
+        objectStore(name: keyof typeof stores) {
+          const map = stores[name];
+          return {
+            getAll: () => {
+              const shouldHold = holdGetAll && name === 'snapshots';
+              holdGetAll = false;
+              const reqObj: { result?: unknown[]; error?: DOMException; onsuccess?: (() => void) | null; onerror?: (() => void) | null } = { result: [...map.values()] };
+              if (shouldHold) {
+                releaseGetAll = () => {
+                  reqObj.onsuccess?.();
+                  setTimeout(() => tx.oncomplete?.(), 0);
+                };
+              } else {
+                queueMicrotask(() => reqObj.onsuccess?.());
+                setTimeout(() => tx.oncomplete?.(), 0);
+              }
+              return reqObj;
+            },
+            delete: (key: string) => {
+              map.delete(key);
+              return makeRequest(undefined);
+            },
+          };
+        },
+      };
+      return tx;
+    },
+  };
+  const factory = {
+    open() {
+      const opening: Record<string, any> = { result: db };
+      queueMicrotask(() => opening.onsuccess?.());
+      return opening;
+    },
+  };
+  return {
+    stores,
+    openedStores,
+    factory,
+    holdNextSnapshotGetAll() { holdGetAll = true; },
+    releaseSnapshotGetAll() {
+      const cb = releaseGetAll;
+      releaseGetAll = undefined;
+      cb?.();
+    },
+  };
+}
+
+describe('revocation storage cleanup', () => {
+  it('reads stored banker id and clears only the revoked banker keys without clobbering another banker', async () => {
+    vi.resetModules();
+    const { map, storage } = memoryLocalStorage({
+      'pb-banker': JSON.stringify({ id: 'banker-a', username: 'alice' }),
+      'pb-session-banker-a': 'sess-a',
+      'pb-display-banker-a': 'hourly',
+      'pb-display': 'hourly',
+      'pb-pending-codes': 'banker-a/account/recovery-codes/',
+      'pb-session-banker-b': 'sess-b',
+      'pb-display-banker-b': 'blinds',
+    });
+    vi.stubGlobal('localStorage', storage);
+    const data = await import('../src/client/data');
+    expect(data.storedBankerId()).toBe('banker-a');
+
+    data.clearStoredBanker('banker-a');
+    expect([...map.keys()].sort()).toEqual(['pb-display-banker-b', 'pb-session-banker-b']);
+    expect(data.storedBankerId()).toBeUndefined();
+  });
+
+  it('preserves a newer banker identity when a stale tab clears an older revoked banker, and removes corrupt pb-banker JSON', async () => {
+    vi.resetModules();
+    const { map, storage } = memoryLocalStorage({
+      'pb-banker': JSON.stringify({ id: 'banker-b', username: 'bob' }),
+      'pb-session-banker-a': 'sess-a',
+      'pb-display-banker-a': 'hourly',
+      'pb-display': 'hourly',
+      'pb-pending-codes': 'banker-b/account/recovery-codes/',
+    });
+    vi.stubGlobal('localStorage', storage);
+    const data = await import('../src/client/data');
+
+    data.clearStoredBanker('banker-a');
+    expect(JSON.parse(map.get('pb-banker')!).id).toBe('banker-b');
+    expect(map.get('pb-pending-codes')).toBe('banker-b/account/recovery-codes/');
+    expect(map.get('pb-display')).toBe('hourly');
+    expect(map.has('pb-session-banker-a')).toBe(false);
+    expect(map.has('pb-display-banker-a')).toBe(false);
+
+    map.set('pb-banker', '{not-json');
+    expect(data.storedBankerId()).toBeUndefined();
+    data.clearStoredBanker(undefined);
+    expect(map.has('pb-banker')).toBe(false);
+    expect(map.has('pb-display')).toBe(false);
+  });
+
+  it('clears only the revoked banker snapshots while preserving drafts, outbox, and other bankers snapshots', async () => {
+    vi.resetModules();
+    const idb = multiStoreIndexedDb({
+      drafts: [{ key: 'banker-a/s1/buy_in/p1', banker_id: 'banker-a', value: { amount: '42.' } }],
+      outbox: [{ op_id: 'op-1', banker_id: 'banker-a', session_id: 's1' }],
+      snapshots: [
+        { key: 'banker-a/s1', banker_id: 'banker-a', state: snapshot('1', '2026-11-10T01:00:00.000Z') },
+        { key: 'banker-a/s2', state: snapshot('2', '2026-11-10T02:00:00.000Z') },
+        { key: 'banker-b/s3', banker_id: 'banker-b', state: snapshot('1', '2026-11-10T01:00:00.000Z') },
+      ],
+    });
+    vi.stubGlobal('indexedDB', idb.factory);
+    const data = await import('../src/client/data');
+
+    await data.clearBankerSnapshots('banker-a');
+    expect(idb.openedStores).toEqual(['snapshots']);
+    expect([...idb.stores.snapshots.keys()]).toEqual(['banker-b/s3']);
+    expect([...idb.stores.drafts.keys()]).toEqual(['banker-a/s1/buy_in/p1']);
+    expect([...idb.stores.outbox.keys()]).toEqual(['op-1']);
+  });
+
+  it('aborts an in-flight snapshot clear when resumeBankerWork starts a newer sign-in for that banker', async () => {
+    vi.resetModules();
+    const idb = multiStoreIndexedDb({
+      snapshots: [{ key: 'banker-a/s1', banker_id: 'banker-a', state: snapshot('1', '2026-11-10T01:00:00.000Z') }],
+    });
+    vi.stubGlobal('indexedDB', idb.factory);
+    const data = await import('../src/client/data');
+
+    idb.holdNextSnapshotGetAll();
+    const clearing = data.clearBankerSnapshots('banker-a');
+    await new Promise(resolve => setTimeout(resolve, 10));
+    data.resumeBankerWork('banker-a');
+    idb.releaseSnapshotGetAll();
+    await clearing;
+    expect([...idb.stores.snapshots.keys()]).toEqual(['banker-a/s1']);
+  });
+});
