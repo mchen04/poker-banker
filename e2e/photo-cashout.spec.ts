@@ -389,6 +389,13 @@ async function seatOverflowingTable(page: Page) {
   }
 }
 
+// Start phone contexts at 393×852 instead of resizing after creation; WebKit keeps the initial IntersectionObserver root height across setViewportSize.
+const phoneViewportTest = test.extend({
+  viewport: async ({ viewport }, use, info) => {
+    await use(info.project.name.includes('desktop') ? viewport : { width: 393, height: 852 });
+  },
+});
+
 test.describe('Photo cash out', () => {
   test('opens from the cash out sheet, annotates stacks and cancelling writes nothing', async ({ page }) => {
     const { player, other } = await startTable(page, 'Photo cancel');
@@ -3138,9 +3145,9 @@ test.describe('Photo cash out', () => {
     expect(state.entries.filter(entry => entry.player_id === other.id && entry.kind === 'cash_out')).toHaveLength(0);
   });
 
-  test('returns to the table without a scroll jump after saving and correcting a cash-out', async ({ page }, info) => {
+  phoneViewportTest('returns to the table without a scroll jump after saving and correcting a cash-out', async ({ page }, info) => {
     const { player } = await startTable(page, 'Photo scroll restore');
-    if (!info.project.name.includes('desktop')) await page.setViewportSize({ width: 393, height: 852 });
+    if (!info.project.name.includes('desktop')) expect(page.viewportSize()).toEqual({ width: 393, height: 852 });
     const tableClean = async (label: string) => {
       await page.waitForTimeout(300);
       expect(await page.evaluate(() => window.scrollY), `${label} scrollY`).toBe(0);
