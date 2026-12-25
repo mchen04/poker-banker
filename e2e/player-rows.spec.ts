@@ -139,6 +139,7 @@ test('narrow phones put row buttons below the amount, keep one amount edge and k
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
 
+  await page.setViewportSize({ width: 320, height: 380 });
   await menu(page, 'Close session');
   const sheet = page.locator('.sheet-fields');
   const close = page.getByRole('dialog').getByRole('button', { name: 'Close session', exact: true });
@@ -147,7 +148,7 @@ test('narrow phones put row buttons below the amount, keep one amount edge and k
   await expect(close).toBeInViewport({ ratio: 1 });
   await expect(close).toHaveAccessibleDescription('Cash out 3 players first');
   await expect.poll(() => sheet.evaluate(element => element.style.scrollPaddingBottom === `${element.querySelector<HTMLElement>('.sticky-action')!.offsetHeight + 16}px`)).toBe(true);
-  const blockers = page.getByRole('dialog').locator('.close-blocker');
+  const blockers = page.getByRole('dialog').getByTestId('close-blockers').locator('button');
   for (let index = 0; index < 3; index += 1) {
     await blockers.nth(index).focus();
     await expect(blockers.nth(index)).toBeFocused();

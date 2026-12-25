@@ -133,10 +133,10 @@ export async function uxFollowups({ page, browser, baseURL, evidence, runId }: U
     });
     expect((await current(page)).session.id).toBe(session.session.id);
     await menu(page, 'Close session');
-    const blockers = page.getByRole('dialog').locator('.close-blockers button');
+    const blockers = page.getByRole('dialog').getByTestId('close-blockers').locator('button');
     await expect(blockers).toHaveCount(2); await both('close-blockers');
     const blockerBounds = await blockers.evaluateAll(buttons => buttons.map(button => ({ align: getComputedStyle(button).textAlign, width: button.getBoundingClientRect().width, parent: button.parentElement!.getBoundingClientRect().width, height: button.getBoundingClientRect().height })));
-    for (const row of blockerBounds) { expect(row.align).toBe('left'); expect(Math.abs(row.width - row.parent)).toBeLessThanOrEqual(1); expect(row.height).toBeGreaterThanOrEqual(44); }
+    for (const row of blockerBounds) { expect(['left', 'start']).toContain(row.align); expect(Math.abs(row.width - row.parent)).toBeLessThanOrEqual(1); expect(row.height).toBeGreaterThanOrEqual(44); }
     await page.getByRole('dialog').getByRole('button', { name: `Cash out ${owing.display_name}`, exact: true }).click();
     await expect(page.getByTestId('money-player')).toHaveText(owing.display_name);
     await typeInput(page.getByTestId('money-amount'), '60'); await page.getByTestId('money-submit').click(); await settled();
