@@ -5,6 +5,9 @@ declare const __APP_RELEASE__: string;
 
 type Holds = { sheetOpen: boolean; outboxCount: number; busy: boolean };
 const ASSET_CHECK_COOLDOWN_MS = 2000;
+// Brief quiet window after posting ACTIVATE so background polling does not restart an
+// outgoing controller while Chromium is stopping it for skipWaiting.
+const ACTIVATION_QUIET_MS = 1500;
 let navigationStarted = false;
 
 function hasVisibleInput() {
@@ -14,13 +17,17 @@ function hasVisibleInput() {
 }
 
 export function usePwaUpdate(holds: Holds) {
+  const workerEnabled = typeof navigator !== 'undefined' && 'serviceWorker' in navigator && !import.meta.env.DEV;
   const [waiting, setWaiting] = useState(false);
+  const [updatePending, setUpdatePending] = useState(workerEnabled);
   const current = useRef(holds);
   current.current = holds;
   const registration = useRef<ServiceWorkerRegistration | null>(null);
   const activating = useRef(false);
+  const activationQuietUntil = useRef(0);
   const pendingReload = useRef(false);
   const manualReload = useRef(false);
+  const isActivating = useCallback(() => activating.current || Date.now() < activationQuietUntil.current, []);
 
   const canReload = useCallback((manual: boolean, preparingManual = false) => !navigationStarted && document.visibilityState === 'visible' && !current.current.busy && (preparingManual || !hasInFlightRequests()) && current.current.outboxCount === 0 && (manual || manualReload.current || (!current.current.sheetOpen && !hasVisibleInput())), []);
   const reload = useCallback(async (manual: boolean) => {
@@ -45,6 +52,7 @@ export function usePwaUpdate(holds: Holds) {
       if (pendingReload.current) { await reload(manual); return; }
       const worker = registration.current?.waiting;
       if (!worker) return;
+      activationQuietUntil.current = Date.now() + ACTIVATION_QUIET_MS;
       worker.postMessage({ type: 'ACTIVATE', updateProtocol: 1 });
     } finally {
       activating.current = false;
@@ -52,22 +60,34 @@ export function usePwaUpdate(holds: Holds) {
   }, [canReload, reload]);
 
   useEffect(() => {
-    if (!('serviceWorker' in navigator) || import.meta.env.DEV) return;
+    if (!workerEnabled) {
+      setUpdatePending(false);
+      return;
+    }
     let stopped = false;
+    let initialCheckPending = true;
     let checking = false;
     let lastCheck = -Infinity;
     let hadController = !!navigator.serviceWorker.controller;
     const workerListeners = new Map<ServiceWorker, () => void>();
-    const waitingChanged = () => {
-      if (!stopped) setWaiting((!!registration.current?.active && !!registration.current.waiting) || pendingReload.current);
+    const syncUpdateState = () => {
+      if (stopped) return;
+      const hasWaiting = (!!registration.current?.active && !!registration.current.waiting) || pendingReload.current;
+      setWaiting(hasWaiting);
+      setUpdatePending(initialCheckPending || hasWaiting || !!registration.current?.installing);
     };
     const watchWorker = (worker: ServiceWorker | null) => {
       if (!worker || workerListeners.has(worker)) return;
-      const changed = () => { if (worker.state === 'installed') waitingChanged(); };
+      const changed = () => {
+        if (worker.state === 'installed' || worker.state === 'activated' || worker.state === 'redundant') syncUpdateState();
+      };
       workerListeners.set(worker, changed);
       worker.addEventListener('statechange', changed);
     };
-    const updateFound = () => watchWorker(registration.current?.installing ?? null);
+    const updateFound = () => {
+      watchWorker(registration.current?.installing ?? null);
+      syncUpdateState();
+    };
     const check = async () => {
       if (stopped || checking || !registration.current || document.visibilityState !== 'visible') return;
       checking = true;
@@ -79,14 +99,16 @@ export function usePwaUpdate(holds: Holds) {
       if (!stopped) {
         // Avoid messaging the outgoing controller while a waiting worker is activating, which can restart it mid-skipWaiting in Chromium.
         if (!registration.current?.waiting && !pendingReload.current) announceRelease();
-        waitingChanged();
+        syncUpdateState();
       }
     };
     const announceRelease = () => navigator.serviceWorker.controller?.postMessage({ type: 'CLIENT_RELEASE', release: __APP_RELEASE__, updateProtocol: 1 });
     const controllerChanged = () => {
+      activationQuietUntil.current = 0;
       if (hadController) {
         pendingReload.current = true;
         setWaiting(true);
+        setUpdatePending(true);
         const manual = manualReload.current;
         void reload(manual).catch(() => {});
       }
@@ -123,10 +145,16 @@ export function usePwaUpdate(holds: Holds) {
       registration.current = result;
       result.addEventListener('updatefound', updateFound);
       watchWorker(result.installing);
-      waitingChanged();
+      syncUpdateState();
       if (!result.waiting || !canReload(false)) announceRelease();
-      void check();
-    }).catch(() => {});
+      void check().finally(() => {
+        initialCheckPending = false;
+        syncUpdateState();
+      });
+    }).catch(() => {
+      initialCheckPending = false;
+      syncUpdateState();
+    });
     const timer = window.setInterval(() => {
       if (pendingReload.current) void reload(false).catch(() => {});
       else if (registration.current?.waiting) void activateWorker(false).catch(() => {});
@@ -147,11 +175,11 @@ export function usePwaUpdate(holds: Holds) {
       window.removeEventListener('vite:preloadError', preloadFailed);
       window.removeEventListener('unhandledrejection', rejected);
     };
-  }, [activateWorker, canReload, reload]);
+  }, [activateWorker, canReload, reload, workerEnabled]);
 
   useEffect(() => {
     if (waiting) void activateWorker(false).catch(() => {});
   }, [activateWorker, holds.sheetOpen, holds.outboxCount, holds.busy, waiting]);
 
-  return { waiting, release: __APP_RELEASE__, activate: () => activateWorker(true) };
+  return { waiting, updatePending, isActivating, release: __APP_RELEASE__, activate: () => activateWorker(true) };
 }

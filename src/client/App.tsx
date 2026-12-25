@@ -91,17 +91,6 @@ export function App() {
   sheetOpen.current = sheet !== null;
   useEffect(() => { setAppSheetOpen(sheet !== null); }, [sheet]);
   useEffect(() => { if (sheet?.kind === 'cash_out') void loadPhotoCashout(); }, [sheet?.kind]);
-  useEffect(() => {
-    if (!banker || viewerToken) return;
-    const preload = () => { void loadPhotoCashout(); };
-    const scheduler = window as Window & { requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number; cancelIdleCallback?: (handle: number) => void };
-    if (typeof scheduler.requestIdleCallback === 'function') {
-      const handle = scheduler.requestIdleCallback(preload, { timeout: 2000 });
-      return () => scheduler.cancelIdleCallback?.(handle);
-    }
-    const timer = window.setTimeout(preload, 0);
-    return () => window.clearTimeout(timer);
-  }, [banker]);
   const noticeBudget = useRef({ sequence: 0, remaining: 8000 });
   const noticeParts = notice.split(' · ');
   const noticeSplit = noticeParts.length === 3 && /^(Saved|Deleted|Restored) /.test(notice);
@@ -132,6 +121,21 @@ export function App() {
   const client = useMemo(() => banker ? bankerClient(banker.id) : null, [banker, renderEpoch]);
   current.current = state; chosen.current = sessionId; activeBanker.current = banker;
   const pwa = usePwaUpdate({ sheetOpen: sheet !== null || childDialog || checking || loggingOut || formBusy || recovery !== null || authCodesVisible || accountChanged || checkingForm || (!banker && !viewerToken), outboxCount: pending.length, busy: checking || loggingOut || formBusy || undoBusy || reloadingAccount || checkingForm });
+  const pwaActivating = useRef(pwa.isActivating);
+  pwaActivating.current = pwa.isActivating;
+  // Defer speculative idle chunk preloading while a service worker update is pending,
+  // because fetching an asset from an outgoing controller mid-skipWaiting can restart it in Chromium.
+  useEffect(() => {
+    if (!banker || viewerToken || pwa.updatePending || loadedPhotoCashout) return;
+    const preload = () => { void loadPhotoCashout(); };
+    const scheduler = window as Window & { requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number; cancelIdleCallback?: (handle: number) => void };
+    if (typeof scheduler.requestIdleCallback === 'function') {
+      const handle = scheduler.requestIdleCallback(preload, { timeout: 2000 });
+      return () => scheduler.cancelIdleCallback?.(handle);
+    }
+    const timer = window.setTimeout(preload, 0);
+    return () => window.clearTimeout(timer);
+  }, [banker, pwa.updatePending]);
   const dialogChange = useCallback((open: boolean) => { if (epoch.current === renderEpoch) setChildDialog(open); }, [renderEpoch]);
   const notify = useCallback((text: string, target?: { playerId?: string; entryId?: string }, scrollY = currentTableScroll()) => { setNotice(text); setNoticeSequence(value => value + 1); setUndoSave(null); setRestoreUndo(null); setNoticeTiming(false); noticeTarget.current = target ? { ...target, scrollY } : null; }, []);
   const offerUndo = useCallback((text: string, undo: RestoreUndo, target?: { playerId?: string; entryId?: string; selector?: string }, scrollY?: number) => { const account = activeBanker.current; notify(text, target, scrollY); if (account) setRestoreUndo({ ...undo, bankerId: account.id, opId: crypto.randomUUID() }); }, [notify]);
@@ -372,7 +376,7 @@ export function App() {
     async function refresh(event?: Event) {
       if (!isCurrent()) return;
       if (event) pendingForce = true;
-      if (requestRunning || !visible()) return;
+      if (requestRunning || !visible() || (current.current && pwaActivating.current())) return;
       const force = pendingForce; pendingForce = false;
       requestRunning = true;
       try { const revision = !force && (current.current?.session.id === sessionId || viewerToken) ? current.current?.revision : undefined; const result = viewerToken ? await pollSession(path, revision) : await client!.pollSession(path, revision); if (isCurrent() && result) update(result); if (isCurrent()) setLastUpdated(new Date().toISOString()); }

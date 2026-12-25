@@ -11,6 +11,7 @@ const releaseRequests = new Map();
 let releaseRequest = 0;
 let cleaning = Promise.resolve();
 let checking;
+let skipping;
 let lastUpdateCheck = -Infinity;
 let policyDatabase;
 
@@ -137,9 +138,36 @@ function cleanCaches() {
 
 async function activate(data) {
   if (data.updateProtocol !== UPDATE_PROTOCOL) return;
-  const state = await cleanCaches();
-  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  if (clients.every(client => state.clients[client.id]?.updateProtocol === UPDATE_PROTOCOL)) await self.skipWaiting();
+  if (skipping) return skipping;
+  // Verify live window protocols under the policy lock without messaging registration.active;
+  // poking an outgoing controller right before or during skipWaiting can wake/restart it in
+  // Chromium and drop its ASAP idle-termination state.
+  const ready = await self.navigator.locks.request('poker-banker-updates', async () => {
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const replies = await Promise.all(clients.map(clientRelease));
+    let live = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const newcomers = live.filter(client => !clients.some(queried => queried.id === client.id));
+    const newcomerReplies = await Promise.all(newcomers.map(clientRelease));
+    clients.push(...newcomers);
+    replies.push(...newcomerReplies);
+    if (newcomers.length) live = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const state = await policy(state => {
+      for (const id of Object.keys(state.clients)) if (!live.some(client => client.id === id)) delete state.clients[id];
+      for (const client of live) {
+        const reply = replies[clients.findIndex(queried => queried.id === client.id)];
+        const record = state.clients[client.id] ||= {};
+        if (typeof reply?.release === 'string' && reply.release) record.release = reply.release;
+        if (reply?.updateProtocol === UPDATE_PROTOCOL) record.updateProtocol = UPDATE_PROTOCOL;
+      }
+      return state;
+    });
+    const current = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    return current.every(client => state.clients[client.id]?.updateProtocol === UPDATE_PROTOCOL);
+  });
+  if (ready) {
+    skipping ||= Promise.resolve(self.skipWaiting()).catch(error => { skipping = undefined; throw error; });
+    await skipping;
+  }
 }
 
 function checkUpdate(clientId, options = {}) {
