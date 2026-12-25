@@ -103,10 +103,8 @@ async function ensureEntryRestored(db: Transaction, bankerId: string, sessionId:
 
 export async function lockAndVerifyUndoTargets(db: Transaction, bankerId: string, snapshot: ProposalUndoSnapshot): Promise<void> {
   const playerIds = snapshot.touched_players.map(p => p.id).sort();
-  if (playerIds.length) {
-    await lockPlayers(db, bankerId, playerIds);
-    await db.query('SELECT id FROM players WHERE banker_id = $1 AND id = ANY($2::uuid[]) ORDER BY id FOR UPDATE', [bankerId, playerIds]);
-  }
+  // Use advisory player locks (never players FOR UPDATE) to avoid 40P01 deadlocks with concurrent ledger_entries FOR KEY SHARE locks.
+  if (playerIds.length) await lockPlayers(db, bankerId, playerIds);
   const sessionIdSet = new Set(snapshot.touched_sessions.map(s => s.id));
   const renamedPlayerIds = [...new Set(snapshot.steps.filter(s => s.op === 'players.rename').map(s => s.player_id))];
   if (renamedPlayerIds.length) {

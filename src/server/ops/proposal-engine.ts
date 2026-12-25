@@ -341,7 +341,9 @@ export async function runProposalSteps(
       if (step.op === 'sessions.delete' || step.op === 'sessions.restore') {
         beforeSession = await loadSession(db, bankerId, parsedInput.id as string, true);
         capturePreSession(beforeSession);
-        if (step.op === 'sessions.restore') {
+        if (step.op === 'sessions.delete') {
+          for (const seated of beforeSession.players) captureUndoPlayer(await playerRecord(db, bankerId, seated.id, true));
+        } else {
           restoreSeatedIds = beforeSession.players.map(p => p.id);
           for (const pid of restoreSeatedIds) {
             const pRec = await playerRecord(db, bankerId, pid, true);

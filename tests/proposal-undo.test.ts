@@ -94,7 +94,6 @@ async function rowSnapshot(pool: pg.Pool, bankerId: string) {
   )).rows[0]!;
 }
 
-// Intent (POB-25 / POB-30): every single one of the 20 proposable mutating ops applies and undoes to identical derived state, balances, intervals, and reports with ledger_entries strictly append-only.
 describe('every mutating op applies and undoes to identical derived state', () => {
   it('verifies all 20 proposable mutating ops, --dry-run (0 writes), and append-only trigger enforcement', async () => {
     const banker = await signup();
@@ -309,7 +308,6 @@ describe('every mutating op applies and undoes to identical derived state', () =
   });
 });
 
-// Intent (POB-25 / POB-30): mixed 10-step job (including edit, player removal, session delete) and multi-step chains undo atomically and bump revisions for live viewers.
 describe('mixed 10-step job, multi-step entry chains, and live viewer updates', () => {
   it('undoes a mixed 10-step job atomically in one transaction and wakes live viewers on bumped revisions', async () => {
     const banker = await signup();
@@ -367,7 +365,7 @@ describe('mixed 10-step job, multi-step entry chains, and live viewer updates', 
     await assertAppendOnlyIntact(database.pool, banker.id);
   });
 
-  it('undoes multi-step chains touching the same entry (add->edit, delete->restore->delete, edit->remove, seats.restore->edit->seats.remove)', async () => {
+  it('undoes multi-step chains touching the same entry (add->edit, delete->restore->edit->delete, seats.restore->add->seats.remove, and edit->remove)', async () => {
     const banker = await signup();
     let game = await opOk<SessionState>(banker, 'sessions.create', { name: 'Chain Game', played_on: '2026-11-10', currency: 'USD' });
     game = await opOk<SessionState>(banker, 'seats.add', { session_id: game.session.id, new_player_name: 'Maya' });
@@ -385,13 +383,15 @@ describe('mixed 10-step job, multi-step entry chains, and live viewer updates', 
       { op: 'entries.edit', input: { session_id: game.session.id, entry_id: { step: 'added' }, replacement_amount_minor: '1200' } },
       { op: 'entries.delete', input: { session_id: game.session.id, entry_id: origMayaBuyIn } },
       { name: 'restored_maya', op: 'entries.restore', input: { session_id: game.session.id, entry_id: origMayaBuyIn } },
-      { op: 'entries.delete', input: { session_id: game.session.id, entry_id: { step: 'restored_maya' } } },
+      { name: 'edited_maya', op: 'entries.edit', input: { session_id: game.session.id, entry_id: { step: 'restored_maya' }, replacement_amount_minor: '11000' } },
+      { op: 'entries.delete', input: { session_id: game.session.id, entry_id: { step: 'edited_maya' } } },
       { op: 'seats.restore', input: { session_id: game.session.id, player_id: leoId } },
+      { op: 'entries.add', input: { session_id: game.session.id, player_id: leoId, kind: 'buy_in', amount_minor: '2500', paid_now: false } },
       { op: 'seats.remove', input: { session_id: game.session.id, player_id: leoId } },
     ]);
     await opOk(banker, 'proposals.undo', { id: approved.proposal.id });
     expect(derivedSession(await opOk<SessionState>(banker, 'sessions.get', { id: game.session.id }))).toEqual(derivedSession(before));
-    // Verify seats.restore -> entries.edit -> seats.remove also preserves original $50 for a later manual seats.restore.
+    // Manual seats.restore after undoing seats.restore -> entries.add -> seats.remove brings back only the original $50 buy-in.
     const leoRestored = await opOk<SessionState>(banker, 'seats.restore', { session_id: game.session.id, player_id: leoId });
     expect(leoRestored.players.find(p => p.id === leoId)!.bought_in_minor).toBe('5000');
     const leoLiveBuyIn = leoRestored.entries.find(e => e.player_id === leoId && e.voids_entry_id === null && !leoRestored.entries.some(v => v.voids_entry_id === e.id))!.id;
@@ -405,9 +405,8 @@ describe('mixed 10-step job, multi-step entry chains, and live viewer updates', 
   });
 });
 
-// Intent (POB-25 / POB-30): intervening session or player changes refuse Undo with 409 and details.changed_since (0 writes).
 describe('intervening edits block Undo and name what changed', () => {
-  it('refuses Undo (real and --dry-run) with 409 details.changed_since and 0 writes on session advance, player edit/delete, or new active seat', async () => {
+  it('refuses Undo (real and --dry-run) with 409 details.changed_since and 0 writes on session advance, player edit/delete, deleted-session player change, or new active seat', async () => {
     const banker = await signup();
     let game = await opOk<SessionState>(banker, 'sessions.create', { name: 'Conflict Game', played_on: '2026-11-10', currency: 'USD' });
     game = await opOk<SessionState>(banker, 'seats.add', { session_id: game.session.id, new_player_name: 'Maya' });
@@ -446,10 +445,31 @@ describe('intervening edits block Undo and name what changed', () => {
     const err3 = await opFail(await callOp(banker, 'proposals.undo', { id: pApp2.proposal.id }), 409, 'proposal_undo_conflict');
     expect(err3.error.message).toContain('Other Table');
     expect(err3.error.details?.changed_since).toEqual([expect.objectContaining({ kind: 'player', id: kaiId, blocking_session_ids: [otherGame.session.id] })]);
+
+    // Deleting or renaming a seated player after sessions.delete must block Undo so an active session never reappears with a soft-deleted player.
+    let delGame = await opOk<SessionState>(banker, 'sessions.create', { name: 'Del Conflict', played_on: '2026-11-10', currency: 'USD' });
+    delGame = await opOk<SessionState>(banker, 'seats.add', { session_id: delGame.session.id, new_player_name: 'Zara' });
+    const zaraId = delGame.players[0]!.id;
+    const delSessApp = await stageAndApprove(banker, 'Delete Del Conflict', [{ op: 'sessions.delete', input: { id: delGame.session.id } }]);
+    await opOk(banker, 'players.delete', { id: zaraId });
+    const countsDelSess = await rowSnapshot(database.pool, banker.id);
+    for (const dry_run of [true, false]) {
+      const errDelSess = await opFail(await callOp(banker, 'proposals.undo', { id: delSessApp.proposal.id, dry_run }), 409, 'proposal_undo_conflict');
+      expect(errDelSess.error.details?.changed_since).toEqual([expect.objectContaining({ kind: 'player', id: zaraId, expected_deleted: false, current_deleted: true })]);
+    }
+    expect(await rowSnapshot(database.pool, banker.id)).toEqual(countsDelSess);
+    await opFail(await callOp(banker, 'sessions.get', { id: delGame.session.id }), 404, 'not_found');
+
+    let renGame = await opOk<SessionState>(banker, 'sessions.create', { name: 'Ren Conflict', played_on: '2026-11-10', currency: 'USD' });
+    renGame = await opOk<SessionState>(banker, 'seats.add', { session_id: renGame.session.id, new_player_name: 'Omar' });
+    const omarId = renGame.players[0]!.id;
+    const renSessApp = await stageAndApprove(banker, 'Delete Ren Conflict', [{ op: 'sessions.delete', input: { id: renGame.session.id } }]);
+    await opOk(banker, 'players.rename', { id: omarId, display_name: 'Omar B' });
+    const errRenSess = await opFail(await callOp(banker, 'proposals.undo', { id: renSessApp.proposal.id }), 409, 'proposal_undo_conflict');
+    expect(errRenSess.error.details?.changed_since).toEqual([expect.objectContaining({ kind: 'player', id: omarId, expected_display_name: 'Omar', display_name: 'Omar B' })]);
   });
 });
 
-// Intent (POB-25 / POB-30): repeat and concurrent Undo safely return the exact first result with zero duplicate writes.
 describe('concurrent and sequential repeat Undo safety', () => {
   it('returns the exact first result on 4 concurrent calls and sequential repeats with once-only writes', async () => {
     const banker = await signup();
@@ -478,7 +498,6 @@ describe('concurrent and sequential repeat Undo safety', () => {
   });
 });
 
-// Intent (POB-25 / POB-30): 7-day expiry enforced and expired proposal_undo_records purged on later writes scoped by banker_id.
 describe('7-day expiry and banker-scoped purge of expired undo records', () => {
   it('allows Undo before 7 days, refuses at 7 days, purges expired records on later writes per banker, and keeps repeat Undo intact', async () => {
     const a = await signup(), b = await signup();
@@ -506,7 +525,6 @@ describe('7-day expiry and banker-scoped purge of expired undo records', () => {
   });
 });
 
-// Intent (POB-25 / POB-30): enforce banker-only auth, assistant block, cross-banker isolation, composite FK, and pre/post-0005 additive compatibility.
 describe('security boundaries and additive migration 0005 compatibility', () => {
   it('refuses unauthenticated, assistant, cross-banker, account-mismatch, and non-approved Undo plus cross-banker FK inserts', async () => {
     const a = await signup(), b = await signup();
