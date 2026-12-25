@@ -8,7 +8,7 @@ import { createSessionRefresh } from './session-refresh';
 import { autoStartedTimer, retainedTimerAfterUndo } from './undo-timing';
 import { Auth, type PendingRecoveryCodes } from './views/Auth';
 import { PlayersScreen } from './views/Players';
-import { AddPlayerSheet, ChoosePlayerSheet } from './views/Seats';
+import { AddPlayerSheet, ChoosePlayerSheet, playerLabels } from './views/Seats';
 import { CorrectionSheet, MoneySheet, PlayerSheet, RestoreEntrySheet, SessionView } from './views/Session';
 import { DeletedSessions, SessionsScreen, type SessionSummary } from './views/Sessions';
 import { SessionFormBody, type SessionFormStatus } from './views/SessionForm';
@@ -713,8 +713,10 @@ export function App() {
     content = <MoneySheet key={`${state?.session.id}/${sheet.player}/${sheet.kind}`} title={title} playerId={sheet.player!} kind={sheet.kind === 'money' ? 'buy_in' : sheet.kind} initialAmount={sheet.amount} />;
   } else if (sheet?.kind === 'photo_cash_out') {
     title = 'Cash out';
+    const photoPlayer = state?.players.find(player => player.id === sheet.player);
+    const loadingTitle = photoPlayer ? `${title} · ${playerLabels(state!.players)(photoPlayer)}` : title;
     const LoadedPhotoCashout = loadedPhotoCashout;
-    content = LoadedPhotoCashout ? <LoadedPhotoCashout key={`${state?.session.id}/${sheet.player}`} title={title} playerId={sheet.player!} /> : <Suspense fallback={<Sheet title={title} close={() => setSheet(null)} leadingClose className="photo-cashout"><div className="photo-loading" role="status" aria-busy="true">Loading photo cash-out…</div></Sheet>}><LazyPhotoCashout key={`${state?.session.id}/${sheet.player}`} title={title} playerId={sheet.player!} /></Suspense>;
+    content = LoadedPhotoCashout ? <LoadedPhotoCashout key={`${state?.session.id}/${sheet.player}`} title={title} playerId={sheet.player!} /> : <Suspense fallback={<Sheet title={loadingTitle} close={() => setSheet(null)} leadingClose className="photo-cashout"><div className="photo-loading" role="status" aria-busy="true">Loading photo cash-out…</div></Sheet>}><LazyPhotoCashout key={`${state?.session.id}/${sheet.player}`} title={title} playerId={sheet.player!} /></Suspense>;
   } else if (sheet?.kind === 'player') { title = state?.players.find(player => player.id === sheet.player)?.display_name ?? 'Player'; content = <PlayerSheet playerId={sheet.player!} />; }
   else if (sheet?.kind === 'choose-player') { title = 'Choose player'; content = <ChoosePlayerSheet />; }
   else if (sheet?.kind === 'add') { title = 'Add player'; content = <AddPlayerSheet suggestion={sheet.suggestion} />; }

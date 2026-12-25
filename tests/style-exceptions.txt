@@ -5,84 +5,16 @@ style.css .auth label { font-weight: 500 }
 style.css .auth { max-width: 26rem; min-height: 100dvh }
 style.css .avatar-sm .player-avatar-badge svg { width: 10px; height: 10px }
 style.css .avatar-sm .player-avatar-badge { width: 14px; height: 14px; right: -3px }
-style.css .button-like { box-shadow: inset 0 0 0 1px var(--control-border); font-weight: 600 }
-style.css .button-like.primary { font-weight: 650 }
-style.css .button-like[aria-disabled='true'] { opacity: .5 }
 style.css .callout label.check { font-weight: 600 }
 style.css .callout strong { font-weight: 600 }
 style.css .callout { border: 1px solid var(--line) }
-style.css .chip-line button.chip-remove svg { width: 20px; height: 20px }
-style.css .chip-line { border-top: 1px solid var(--line) }
-style.css .chip-line-main > .count-field { gap: 2px }
-style.css .chip-line-op { line-height: 44px }
-style.css .chip-line.is-danger { box-shadow: inset 3px 0 0 var(--danger) }
-style.css .chip-line.needs-verification { box-shadow: inset 3px 0 0 var(--warning) }
-style.css .chip-lines { border: 1px solid var(--line) }
-style.css .chip-lines-head { padding: 0 calc(var(--chip-pad) + 1px); font-weight: 600 }
-style.css .confirm-lines li { gap: 2px var(--space-2); padding: 6px var(--space-3) }
-style.css .confirm-lines { gap: 1px; border: 1px solid var(--line) }
 style.css .confirmation-panel h3, .sheet .confirmation-panel > h3 { font-weight: 600 }
 style.css .confirmation-panel { border: 1px solid var(--line) }
-style.css .count-caption { margin-top: 2px }
-style.css .count-caption.has-error .count-state { margin-right: 4px }
-style.css .count-state { font-weight: 600 }
-style.css .count-stepper button { font-size: 1.25rem }
-style.css .count-stepper input { padding: 0 2px; border-inline: 1px solid var(--line); font-size: 1rem }
-style.css .count-stepper { border: 1px solid var(--line-strong) }
-style.css .denomination-field input { padding: 8px var(--space-2); border: 1px solid var(--line-strong); font-size: 1rem }
 style.css .eyebrow { font-weight: 600 }
 style.css .fit-text { padding-block-end: .1em }
-style.css .flag-jump-mark { width: 24px; height: 24px; line-height: 1 }
-style.css .flag-jump-reason, .flag-jump-more { font-weight: 600 }
 style.css .form-body .setting-pair .setting-row input:not([type='checkbox']), .form-body .setting-pair .setting-row select, .setting-pair .setting-row input:not([type='checkbox']), .setting-pair .setting-row select, .form-body .setting-stack .setting-row input:not([type='checkbox']), .form-body .setting-stack .setting-row select { padding: 0 var(--space-3) 2px }
 style.css .form-body .setting-row input:not([type='checkbox']), .form-body .setting-row select, .setting-row input:not([type='checkbox']), .setting-row select { flex: 1 1 9rem; min-height: 50px; font-weight: 500 }
-style.css .line-flags strong { font-weight: 600 }
-style.css .line-reason { margin-top: 2px; font-weight: 600 }
-style.css .line-source { font-weight: 600 }
-style.css .line-total { height: 44px; line-height: 44px; font-weight: 650 }
-style.css .line-total.is-incomplete { font-weight: 600 }
-style.css .line-total.is-long { letter-spacing: -.02em }
-style.css .line-total.is-too-large { font-weight: 600 }
 style.css .money-fields, .form-body, .close-blockers { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent) }
-style.css .money-player { font-weight: 650 }
-style.css .payment-methods .paid-toggle { gap: 2px; padding: 2px; box-shadow: inset 0 0 0 1px var(--control-border) }
-style.css .payment-methods button { font-weight: 500 }
-style.css .payment-methods button[aria-pressed='true'], .payment-methods .paid-toggle button[aria-pressed='true'] { font-weight: 700; outline: 1.5px solid var(--selected-ring); outline-offset: -1.5px }
-style.css .payment-methods legend { font-weight: 600 }
-style.css .photo-actions-footer { z-index: 1 }
-style.css .photo-blocker.error { border: 1px solid color-mix(in srgb, currentColor 32%, transparent) }
-style.css .photo-cashout .payment-methods .paid-toggle { box-shadow: inset 0 0 0 1px var(--line-strong) }
-style.css .photo-cashout .photo-fields.photo-review { scroll-padding-bottom: calc(var(--space-3) + 18px) }
-style.css .photo-cashout .sheet-header { z-index: 2 }
-style.css .photo-cashout [data-head-stuck='true'] .chip-lines-head { box-shadow: 0 1px 0 var(--line-strong) }
-style.css .photo-cashout [data-head-stuck='true'] .chip-lines-head::after { top: calc(100% + 1px); opacity: 1 }
-style.css .photo-cashout button.wide:not(.primary):not(.danger), .photo-cashout .button-like:not(.primary), .photo-cashout .payment-methods .method-pills button:not([aria-pressed='true']) { box-shadow: inset 0 0 0 1px var(--line-strong) }
-style.css .photo-cashout { --photo-stage-height: clamp(176px, 26vh, 220px) }
-style.css .photo-completeness input { width: 24px; height: 24px }
-style.css .photo-completeness span { gap: 2px }
-style.css .photo-completeness { border: 1px solid var(--control-border) }
-style.css .photo-confirm-actions { z-index: 1 }
-style.css .photo-fields.photo-review[data-scrolled='true'][data-at-bottom='false'] { -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent) }
-style.css .photo-inspect { z-index: 5 }
-style.css .photo-inspect-figure { width: min(100cqw, (100cqh - var(--inspect-rail, 0px)) * var(--photo-ratio, 1)) }
-style.css .photo-inspect-figure::after { z-index: 2; box-shadow: inset 0 0 0 1px var(--photo-frame) }
-style.css .photo-inspect-scroll { max-width: 100cqw; max-height: 100cqh; box-shadow: inset 0 0 0 1px var(--photo-frame) }
-style.css .photo-inspect-scroll.is-zoomed .photo-inspect-figure { width: calc(min(100cqw, (100cqh - var(--inspect-rail, 0px)) * var(--photo-ratio, 1)) * 2) }
-style.css .photo-inspect-scroll.is-zoomed { width: 100cqw; height: 100cqh }
-style.css .photo-inspect-tools button { flex: 1 1 8rem; box-shadow: inset 0 0 0 1px var(--line-strong) }
-style.css .photo-inspect-tools button.inspect-action, .photo-inspect-tools button.inspect-action[aria-pressed='true'] { box-shadow: inset 0 0 0 1px var(--line-strong); font-weight: 600 }
-style.css .photo-loading { min-height: 40vh }
-style.css .photo-note input { border: 1px solid var(--line-strong); font-size: 1rem }
-style.css .photo-note input[aria-invalid='true'], .photo-note input[aria-invalid='true']:focus { box-shadow: 0 0 0 1px var(--danger) }
-style.css .photo-note { gap: 2px; font-weight: 600 }
-style.css .photo-preview { max-height: min(14vh, 96px); box-shadow: inset 0 0 0 1px var(--line) }
-style.css .photo-review .chip-lines-head { z-index: 3; margin-bottom: calc(var(--space-2) * -1 - 2px); padding-bottom: 2px }
-style.css .photo-review .chip-lines-head::after { background: linear-gradient(to bottom, color-mix(in srgb, #000 30%, transparent), transparent 6px), linear-gradient(to bottom, var(--surface) 0, var(--surface) 6px, color-mix(in srgb, var(--surface) 0%, transparent)) }
-style.css .photo-review { --chip-mark: 26px; --chip-columns: var(--chip-mark) minmax(48px, 2fr) 10px 134px 10px minmax(72px, 3fr) }
-style.css .photo-review-bar .money-who { flex: 1 1 7.5rem }
-style.css .photo-secondary-actions > .button-like, .photo-secondary-actions > button { font-weight: 600 }
-style.css .photo-stage-figure { --photo-image-width: min(100%, calc(var(--photo-stage-height, clamp(176px, 26vh, 220px)) * var(--photo-ratio, 1))) }
-style.css .photo-stage::after { z-index: 2; box-shadow: inset 0 0 0 1px var(--photo-frame) }
 style.css .player-avatar { width: 44px; height: 44px; box-shadow: inset 0 0 0 1px var(--control-border); line-height: 1; font-weight: 600 }
 style.css .player-avatar-badge svg { width: 12px; height: 12px; stroke-width: 3 }
 style.css .player-avatar-badge { top: -2px; right: -4px; width: 18px; height: 18px; box-shadow: 0 0 0 2px var(--surface) }
@@ -99,11 +31,6 @@ style.css .recovery-codes + .error { border: 1px solid color-mix(in srgb, var(--
 style.css .recovery-codes code { font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: clamp(11px, 3.4vw, var(--text-footnote)) }
 style.css .recovery-codes { border: 1px solid var(--line) }
 style.css .section-heading .count, .activity h2 .count { font-weight: 500 }
-style.css .segmented button { min-width: 44px }
-style.css .segmented button:focus-visible { z-index: 1 }
-style.css .segmented button[aria-pressed='true'], .segmented button[aria-checked='true'] { font-weight: 700 }
-style.css .segmented { gap: 2px }
-style.css .segmented { padding: 3px; box-shadow: inset 0 0 0 1px var(--control-border) }
 style.css .segments button { border-radius: 8px; font-weight: 600 }
 style.css .segments { gap: 2px; padding: 3px; box-shadow: inset 0 0 0 1px var(--control-border) }
 style.css .setting-pair .setting-label, .setting-stack .setting-label { font-weight: 600 }
@@ -115,10 +42,6 @@ style.css .setting-row { border: 1px solid var(--line-strong); font-weight: 500 
 style.css .setting-row:focus-within { box-shadow: 0 0 0 1px var(--focus) }
 style.css .setting-row:has(input[aria-invalid='true']), .setting-row:has(input[aria-invalid='true']):focus-within { box-shadow: 0 0 0 1px var(--danger) }
 style.css .sheet section > h3 { font-weight: 600 }
-style.css .sheet-backdrop[data-compact='true'] .money-player { margin-bottom: 2px }
-style.css .sheet-backdrop[data-compact='true'] .money-who { margin-bottom: 2px }
-style.css .sheet-backdrop[data-compact='true'] .payment-choice .paid-toggle button:not([aria-pressed='true']) { box-shadow: inset 0 0 0 1px var(--control-border) }
-style.css .sheet-backdrop[data-compact='true'] .photo-cashout { --photo-stage-height: min(24vh, 120px) }
 style.css .sheet-fields:has(.sticky-action)[data-scrolled='true'][data-at-bottom] { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 100%) }
 style.css .skeleton-amount { height: 20px; margin: 6px 0 4px }
 style.css .skeleton-amount-small { width: 64px; height: 14px }
@@ -129,29 +52,6 @@ style.css .skeleton-name { height: 14px; margin: 4px 0 }
 style.css .skeleton-small { height: 12px; margin: 4px 0 }
 style.css .skeleton-title { height: 24px; margin: 10px 0 }
 style.css .sr-only { width: 1px; height: 1px; margin: -1px }
-style.css .stack-badge { z-index: 1; width: 44px; height: 44px; min-width: 44px; box-shadow: 0 0 0 2px var(--surface), var(--elevation-1); font-weight: 700; line-height: 1 }
-style.css .stack-badge.is-removed { opacity: .45 }
-style.css .stack-box { stroke-width: 2 }
-style.css .stack-box-casing { stroke-width: 4 }
-style.css .stack-box-casing.is-removed { opacity: .25 }
-style.css .stack-box-casing.is-selected { stroke-width: 5.5 }
-style.css .stack-box.is-removed { opacity: .35 }
-style.css .stack-box.is-selected { stroke-width: 3.5 }
-style.css .stack-boxes.has-selection .stack-box.is-dimmed { opacity: .95 }
-style.css .stack-index { margin-top: calc((44px - var(--chip-mark)) / 2); border: 3px solid transparent; line-height: 1; font-weight: 700 }
-style.css .stack-index.color-white { box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 62%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--text) 40%, transparent) }
-style.css .stack-jump { padding-inline: 4px }
-style.css .stack-jump-bar .stack-badge { min-width: 44px; border: 2px solid var(--tag-edge) }
-style.css .stack-jump-bar .stack-badge.is-selected { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--selected-ring) }
-style.css .stack-jump-bar .stack-badge:focus-visible:not(.is-selected) { outline: 2px dashed var(--muted) }
-style.css .stack-jump-bar { padding: 4px; margin: -4px }
-style.css .stack-jump-label { font-weight: 700 }
-style.css .stack-tag { top: 2px; z-index: 1; min-width: 22px; height: 22px; min-height: 22px; padding: 0 5px; border: 2px solid var(--tag-edge); font-weight: 700; line-height: 1 }
-style.css .stack-tag-rail { height: 26px; margin: 0 0 2px }
-style.css .stack-tag-rail.is-flow { gap: 3px; min-height: 26px }
-style.css .stack-tag.is-removed { opacity: .45 }
-style.css .stack-tag.is-selected, .stack-badge.is-selected { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--selected-ring) }
-style.css .uncertain-note { gap: 2px }
 style.css .welcome button { min-height: 48px }
 style.css .welcome h1 { font-weight: 600 }
 style.css .welcome { border: 1px solid var(--line) }
@@ -161,49 +61,15 @@ style.css :is(.money-fields, .form-body, .photo-fields, .sheet-fields)[data-scro
 style.css :is(.money-fields, .form-body, .photo-fields, .sheet-fields)[data-scrolled='true'][data-at-bottom='false'] { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 calc(100% - 18px), transparent) }
 style.css :is(.money-fields, .form-body, .photo-fields, .sheet-fields)[data-scrolled='true'][data-at-bottom='true'] { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 100%) }
 style.css @keyframes skeleton-pulse 50% { opacity: .55 }
-style.css @media (max-height: 520px) .photo-actions-footer > button { min-width: 128px }
-style.css @media (max-height: 520px) and (max-width: 859px) .sheet-backdrop[data-compact='true'] .photo-cashout { --photo-stage-height: min(calc(24vh - 10px), 110px) }
-style.css @media (max-width: 360px) .photo-cashout { --photo-stage-height: max(100px, min(calc(22vh - 22px), 140px)) }
-style.css @media (max-width: 374px) .photo-review .denomination-field input { padding-inline: 2px }
-style.css @media (max-width: 374px) .photo-review .line-total { letter-spacing: -.02em }
-style.css @media (max-width: 374px) .photo-review .stack-index { border-width: 2px }
-style.css @media (max-width: 374px) .photo-review { --chip-mark: 20px; --chip-columns: var(--chip-mark) minmax(44px, 1fr) 134px 64px; --chip-gap: 2px }
-style.css @media (max-width: 430px) .photo-cashout { --photo-stage-height: clamp(108px, calc(30vh - 148px), 168px) }
-style.css @media (max-width: 430px) .photo-review .denomination-field input { padding-inline: 2px }
-style.css @media (max-width: 430px) .photo-review { --chip-columns: var(--chip-mark) minmax(48px, 1fr) 10px 134px 10px minmax(72px, 1fr) }
-style.css @media (max-width: 430px) .photo-review-caption button.photo-inspect-open { width: 44px }
-style.css @media (max-width: 699px) .sheet.photo-cashout { max-height: calc(var(--sheet-viewport-height, 100dvh) - max(var(--space-2), var(--safe-top))) }
-style.css @media (min-width: 380px) .photo-extra .photo-note { grid-template-columns: 5.5rem minmax(0, 1fr) }
-style.css @media (min-width: 700px) .money-sheet .money-fields > .money-who, .photo-cashout .photo-fields:not(.photo-review) > .money-who { z-index: 3 }
-style.css @media (min-width: 700px) .money-sheet .money-fields:has(> .money-who), .photo-cashout .photo-fields:not(.photo-review):has(> .money-who) { scroll-padding-top: 80px }
-style.css @media (min-width: 700px) .photo-cashout { --photo-stage-height: min(34vh, 340px) }
 style.css @media (min-width: 700px) .session-board { grid-template-columns: minmax(0, 1.7fr) minmax(24rem, 1fr) }
 style.css @media (min-width: 700px) .session-overview { grid-template-columns: minmax(0, 1fr) minmax(24rem, 1fr) }
-style.css @media (min-width: 700px) :is(.money-sheet .money-fields, .photo-cashout .photo-fields:not(.photo-review)):has(> .money-who)[data-scrolled='true'][data-at-bottom='false'] { -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent) }
-style.css @media (min-width: 860px) .photo-cashout .photo-review-lines[data-at-bottom='false'] { -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent) }
-style.css @media (min-width: 860px) .photo-cashout { --photo-stage-height: clamp(140px, calc(100vh - 670px), 460px) }
-style.css @media (min-width: 860px) .photo-review .chip-lines-head { margin-bottom: calc(var(--space-1) * -1 - 2px) }
-style.css @media (min-width: 860px) .photo-review .denomination-field input { padding-inline: 2px; font-size: clamp(.75rem, calc((100cqi - 6px) / (var(--value-chars, 6) * .62)), 1rem); letter-spacing: -.02em }
-style.css @media (min-width: 860px) .photo-review { --chip-columns: var(--chip-mark) minmax(140px, 3fr) 10px 134px 10px minmax(64px, 2fr) }
-style.css @media (min-width: 860px) .photo-review-caption button.flag-jump { margin-right: 100% }
-style.css @media (min-width: 860px) .photo-review-lines { margin-inline: -8px; padding: 0 8px var(--space-3); scroll-padding-top: 16px; scroll-padding-bottom: calc(var(--space-3) + 18px) }
-style.css @media (min-width: 860px) .photo-review-media { max-height: calc(100% + 8px); margin: -4px; padding: 4px }
-style.css @media (min-width: 860px) .sheet.photo-cashout { max-width: min(92vw, 1000px) }
-style.css @media (prefers-contrast: more) .stack-box { stroke-width: 3.5 }
-style.css @media (prefers-contrast: more) .stack-box-casing { stroke-width: 6 }
 style.css @media (prefers-reduced-motion: reduce) *, *::before, *::after, button, button.text-button { animation-duration: 0s; animation-delay: 0s; transition-duration: 0s; transition-delay: 0s }
 style.css body { line-height: 1.5 }
 style.css body::before { z-index: 30; top: var(--viewport-top, 0px) }
 style.css button { box-shadow: inset 0 0 0 1px var(--control-border); font-weight: 600 }
-style.css button.flag-jump { border: 1px solid var(--warning); font-weight: 700 }
-style.css button.photo-inspect-close { box-shadow: inset 0 0 0 1px var(--line-strong) }
-style.css button.photo-inspect-open .icon { width: 18px; height: 18px }
-style.css button.photo-inspect-open { min-width: 44px; box-shadow: inset 0 0 0 1px var(--line-strong) }
 style.css button.primary { letter-spacing: .005em }
 style.css button.primary:disabled { opacity: 1; box-shadow: inset 0 0 0 1px var(--control-border) }
 style.css button.quiet-danger { min-height: 48px; font-weight: 500 }
-style.css button.verify-count { box-shadow: inset 0 0 0 1px var(--line-strong) }
-style.css button.verify-count.is-verified, button.verify-count.is-verified:disabled { opacity: 1; box-shadow: inset 0 0 0 1px var(--accent-border) }
 style.css button.wide { min-height: 52px }
 style.css details[open] > summary::after { margin-top: 3px }
 style.css details[open].recover-list.deleted-card > summary { border-bottom: 1px solid var(--line) }
@@ -217,6 +83,4 @@ style.css label.check { font-weight: 400 }
 style.css select { padding-right: 40px; icon.svg width: 16; icon.svg height: 16; icon.svg stroke: #9aa79f; icon.svg stroke-width: 2 }
 style.css select:disabled { opacity: 1 }
 style.css summary::after { width: 6px; height: 6px; margin: -3px 0 0 var(--space-2); border-right: 2px solid currentColor; border-bottom: 2px solid currentColor }
-views/PhotoCashout.tsx --inspect-rail: 0px
-views/PhotoCashout.tsx --inspect-rail: 28px
 views/common.tsx minHeight: calc(100vh + 2px)

@@ -35,7 +35,9 @@ import { draftKey } from '../data';
 import { effectiveEntries } from '../../domain/timing';
 import { MAX_MINOR } from '../../domain/money';
 import { amountPlaceholder, decimal, entryLabels, ErrorText, methodLabel, money, revealField, Sheet, useClient, useDraft, useEntryTime, useRevealError } from './common';
-import { PlayerAvatar, SearchIcon, TrashIcon } from './ui';
+import { PaymentChoice } from './PaymentChoice';
+import { playerLabels } from './Seats';
+import { SearchIcon, TrashIcon } from './ui';
 
 type PhotoDraft = { op_id: string; amount_minor: string; paid_now: boolean; method: string | null; note: string; occurred_at: string; lines_sig: string; completeness: boolean };
 const COLOR_LABELS: Record<ColorFamily, string> = { white: 'White', red: 'Red', green: 'Green', blue: 'Blue', black: 'Black', yellow: 'Yellow', mixed: 'Mixed colors', unknown: 'Unclear color' };
@@ -317,7 +319,7 @@ function PhotoInspector({ src, stacks, photo, active, linesByStackId, selectedId
       <button type="button" className="inspect-action" data-testid="photo-inspect-zoom" onClick={() => setZoomed(value => !value)}>{zoomed ? 'Fit to screen' : 'Zoom 2×'}</button>
     </div>
     {stacks.length > 0 && <div className="inspect-stack-slot" ref={slotRef} style={showMarkers ? undefined : { minHeight: `${slotHeight}px` }}>{showMarkers && <StackJumpBar stacks={stacks} active={active} linesByStackId={linesByStackId} selectedId={selectedId} onSelect={onSelect} prefix="inspect" label="Select stack" />}</div>}
-    <div className="photo-inspect-pane" style={{ '--photo-ratio': String(photo.width / Math.max(1, photo.height)), '--inspect-rail': stacks.length > 0 ? '28px' : '0px' } as CSSProperties}>
+    <div className="photo-inspect-pane" data-has-rail={stacks.length > 0 || undefined} style={{ '--photo-ratio': String(photo.width / Math.max(1, photo.height)) } as CSSProperties}>
       <div className={`photo-inspect-scroll${zoomed ? ' is-zoomed' : ''}`} ref={scrollRef} tabIndex={0} aria-label="Enlarged chip stack photo, scrollable" data-testid="photo-inspect-scroll">
         <div className="photo-inspect-frame">
           {stacks.length > 0 && <StackTagRail stacks={stacks} photo={photo} stage={figure} active={active} linesByStackId={linesByStackId} prefix="inspect" selectedId={selectedId} hidden={!showMarkers} />}
@@ -421,6 +423,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   const { banker, state, notify, open } = useClient();
   const currency = state!.session.currency;
   const player = state!.players.find(candidate => candidate.id === playerId);
+  const who = useMemo(() => player ? playerLabels(state!.players)(player) : '', [state!.players, player]);
   const starting = useMemo(() => initialPhotoCashout({ sessionId: state!.session.id, playerId, playerName: player?.display_name ?? '', opId: crypto.randomUUID() }, currency), []);
   const [photo, dispatch] = useReducer(photoCashoutReducer, starting);
   const [imageUrl, setImageUrl] = useState('');
@@ -732,12 +735,15 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   }, [inspecting, photo.phase]);
 
   if (!player) return <Sheet title={title} close={close} leadingClose><p>The selected player is no longer at this table.</p></Sheet>;
+  const sheetTitle = `${title} · ${who}`;
+  const sheetHeading = <>{title} · <span data-testid="photo-player">{who}</span></>;
+  const confirmTitle = `Confirm · ${who}`;
+  const confirmHeading = <>Confirm · <span data-testid="photo-player">{who}</span></>;
 
   if (photo.phase === 'capture') {
-    return <Sheet title={title} close={close} leadingClose className="photo-cashout">
+    return <Sheet title={sheetTitle} heading={sheetHeading} close={close} leadingClose className="photo-cashout">
       <div className="photo-form money-form">
         <div className="photo-fields money-fields">
-          <div className="money-who"><PlayerAvatar name={player.display_name} /><p className="money-player" data-testid="photo-player">{player.display_name}</p></div>
           <p className="hint">Photos stay on this device and are never uploaded. Nothing is saved until you confirm.</p>
           <div className="photo-actions">
             <label className={`button-like primary${photo.loadingPhoto ? ' is-busy' : ''}`} aria-busy={photo.loadingPhoto}>{captureLabel}{captureInput}</label>
@@ -759,11 +765,10 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   }
 
   if (photo.phase === 'review') {
-    return <Sheet title={title} close={close} leadingClose className="photo-cashout">
+    return <Sheet title={sheetTitle} heading={sheetHeading} close={close} leadingClose className="photo-cashout">
       <form className="photo-form money-form" noValidate onSubmit={event => { event.preventDefault(); setReviewAttempted(true); if (conflict) return; dispatch({ type: 'review' }); }} onKeyDown={event => { if (event.key === 'Enter' && event.target instanceof HTMLInputElement) setReviewAttempted(true); }}>
         <div className="photo-fields money-fields photo-review" ref={fieldsRef}>
           <div className="photo-review-bar">
-            <div className="money-who"><PlayerAvatar name={player.display_name} size="sm" /><p className="money-player" data-testid="photo-player" title={player.display_name}>{player.display_name}</p></div>
             <div className="photo-mode segmented" role="radiogroup" aria-label="Denomination assignment">
               <button type="button" role="radio" aria-checked={photo.mode === 'stack'} tabIndex={photo.mode === 'stack' ? 0 : -1} ref={element => { modeRefs.current.stack = element; }} data-testid="photo-mode-stack" onClick={() => dispatch({ type: 'mode', mode: 'stack' })} onKeyDown={event => moveMode(event, 'stack')}>By stack</button>
               <button type="button" role="radio" aria-checked={photo.mode === 'color'} tabIndex={photo.mode === 'color' ? 0 : -1} ref={element => { modeRefs.current.color = element; }} data-testid="photo-mode-color" onClick={() => dispatch({ type: 'mode', mode: 'color' })} onKeyDown={event => moveMode(event, 'color')}>By color</button>
@@ -817,14 +822,13 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
     </Sheet>;
   }
 
-  return <Sheet title={title} close={close} leadingClose className="photo-cashout">
+  return <Sheet title={confirmTitle} heading={confirmHeading} close={close} leadingClose className="photo-cashout">
     <div className="photo-form money-form">
       <div className="photo-fields money-fields photo-confirm" data-testid="photo-confirm-step" ref={fieldsRef}>
-        <div className="money-who"><PlayerAvatar name={player.display_name} size="sm" /><p className="money-player" data-testid="photo-player">{player.display_name}</p></div>
-        <p className="hint">Review the chips counted for {player.display_name} and confirm the {confirmedTotalText} cash-out payout. Nothing has been saved yet.</p>
-        <p className="confirm-total" data-testid="photo-total">Cash-out total <strong>{confirmedTotalText}</strong></p>
+        <p className="confirm-total" data-testid="photo-total"><span>Cash-out total</span><strong>{confirmedTotalText}</strong></p>
+        <p className="hint">Review the chips counted for {who} and confirm the {confirmedTotalText} cash-out payout. Nothing has been saved yet.</p>
         {unverifiedCount > 0 && <div className="uncertain-note warning" role="alert" data-testid="photo-confirm-unverified"><strong>{unverifiedCount === 1 ? '1 stack is' : `${unverifiedCount} stacks are`} still unconfirmed</strong><span>Go back and explicitly confirm each count and value, or remove the stack, before confirming.</span></div>}
-        <fieldset className="payment-methods payment-choice" aria-label="Payment method"><legend>Paid to player</legend><div className="payment-choice-grid"><div className="paid-toggle"><button type="button" className="paid-on" aria-pressed={photo.paidNow} onClick={() => dispatch({ type: 'payment', paidNow: true, method: photo.method ?? 'cash' })}>Paid</button><button type="button" aria-pressed={!photo.paidNow} onClick={() => dispatch({ type: 'payment', paidNow: false })}>Unpaid</button></div><div className={`method-pills${photo.paidNow ? '' : ' is-unpaid'}`}>{(['cash', 'venmo', 'zelle'] as const).map(method => <button key={method} type="button" aria-pressed={photo.paidNow && photo.method === method} onClick={() => dispatch({ type: 'payment', paidNow: true, method })}>{methodLabel(method)}</button>)}</div></div></fieldset>
+        <PaymentChoice label="Paid to player" paidNow={photo.paidNow} method={photo.method} onChange={({ paidNow, method }) => dispatch({ type: 'payment', paidNow, method: paidNow ? method ?? 'cash' : undefined })} />
         <ul className="confirm-lines">
           {photo.lines.map(line => <li key={line.id}><span>{line.label} <em className="confirm-source" data-testid={`confirm-source-${line.id}`}>{lineProvenance(line)}{lineFlagged(line) && line.countConfirmed && line.denominationConfirmed && <span className="confirm-checked"> · flagged stack checked</span>}</em></span><span data-testid={`confirm-line-${line.id}`}>{line.count} × {money(line.denomination, currency)}</span><strong>= {money(String(lineTotal(line)), currency)}</strong></li>)}
         </ul>
