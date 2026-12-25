@@ -40,6 +40,7 @@
   --rule: 1px;
   --viewport-min: 100dvh;
   --auth-width: 26rem;
+  --recovery-body-min: min(12rem, 45dvh);
   --sheet-viewport-height: 100dvh;
   --sheet-width: 40rem;
   --sheet-limit: 92dvh;

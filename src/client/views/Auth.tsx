@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { api, deleteDraft, dismissDraftConflict, DraftConflictError, draftKey, flushDraftWrites, readDraft, requestPersistence, writeDraft, type AccountSessions, type Banker, type DraftCursor } from '../data';
 import { ErrorText } from './common';
 import { FieldGroup, PBChip, ReadingField, StatusText } from './ui';
@@ -9,7 +9,7 @@ export function AuthBrand() {
   return <div className="auth-brand"><PBChip /><span>Poker Banker</span></div>;
 }
 
-export function Auth({ signedIn, pendingCodes, pendingCursor, codesVisible, busyChanged, initialSession, externalError }: { signedIn: (banker: Banker, bootstrap?: Partial<AccountSessions>) => void; pendingCodes?: PendingRecoveryCodes; pendingCursor?: DraftCursor; codesVisible?: (visible: boolean) => void; busyChanged?: (busy: boolean) => void; initialSession?: string | null; externalError?: string }) {
+export function Auth({ signedIn, pendingCodes, pendingCursor, codesVisible, busyChanged, initialSession, externalError, status }: { signedIn: (banker: Banker, bootstrap?: Partial<AccountSessions>) => void; pendingCodes?: PendingRecoveryCodes; pendingCursor?: DraftCursor; codesVisible?: (visible: boolean) => void; busyChanged?: (busy: boolean) => void; initialSession?: string | null; externalError?: string; status?: ReactNode }) {
   const [mode, setMode] = useState<'login' | 'signup' | 'recover'>('login');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -36,9 +36,12 @@ export function Auth({ signedIn, pendingCodes, pendingCursor, codesVisible, busy
         document.body.style.paddingBottom = bottom < window.innerHeight ? `${window.innerHeight - bottom}px` : '';
         const active = document.activeElement;
         if (!(active instanceof HTMLElement) || !active.matches('input:not([type="checkbox"]),select,textarea')) return;
+        const safeTop = parseFloat(getComputedStyle(document.body, '::before').height) || 0;
+        const statusRect = document.querySelector<HTMLElement>('.auth-status')?.getBoundingClientRect();
+        const top = Math.max(viewport.offsetTop + safeTop, statusRect && statusRect.height > 0 ? statusRect.bottom : 0) + 16;
         const box = active.getBoundingClientRect();
-        if (box.bottom > bottom - 16) window.scrollBy({ top: box.bottom - bottom + 16 });
-        else if (box.top < viewport.offsetTop + 16) window.scrollBy({ top: box.top - viewport.offsetTop - 16 });
+        if (box.bottom > bottom - 16) window.scrollBy({ top: Math.min(box.bottom - bottom + 16, box.top - top) });
+        else if (box.top < top) window.scrollBy({ top: box.top - top });
       });
     };
     keep();
@@ -122,13 +125,14 @@ export function Auth({ signedIn, pendingCodes, pendingCursor, codesVisible, busy
       {notice && <p className="auth-notice" role="status">{notice}</p>}
       <div className="recovery-codes" data-testid="recovery-codes">{pending.codes.map(value => <code key={value}>{value}</code>)}</div>
     </div>
-    <div className={`recovery-actions sticky-action${backupFailed ? ' has-retry' : ''}`}>
+    <div className="recovery-actions sticky-action">
       {backupFailed && <button type="button" className="wide recovery-retry" disabled={busy} onClick={() => { void saveCodes(pending, true); }}>{busy ? 'Saving draft…' : 'Retry saving draft'}</button>}
       <label className="check"><input type="checkbox" checked={saved} onChange={event => setSaved(event.target.checked)} />I saved these codes</label>
       <button className="primary wide" disabled={!saved || busy} onClick={() => { void acknowledgeCodes(); }}>Continue to table</button>
     </div>
   </main>;
   return <main className="auth">
+    {status}
     <AuthBrand />
     <header className="auth-intro">
       <h1>{mode === 'login' ? 'Welcome to the bank' : mode === 'signup' ? 'Make room for game night' : 'Recover your account'}</h1>
