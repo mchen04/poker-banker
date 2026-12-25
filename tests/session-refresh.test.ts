@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createSessionRefresh, LIFECYCLE_REFRESH_COOLDOWN_MS } from '../src/client/session-refresh';
 
-// Intent (POB-69 / R1-stalled-navigation): rapid lifecycle event bursts must not flood session refreshes
+// Intent (R1-stalled-navigation): rapid lifecycle event bursts must not flood session refreshes
 // and hold in-flight requests open while an update waits to activate, while genuine hide/offline returns,
 // pb-session-stale, and activation pause semantics are preserved.
 describe('session refresh coalescing and lifecycle cooldown', () => {

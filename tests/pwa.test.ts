@@ -885,7 +885,7 @@ it('denies activation when an unguarded newcomer window opens during ACTIVATE', 
   expect(instance.activations()).toBe(0);
 });
 
-// Intent (POB-69 / R1-stalled-navigation): stray CLIENT_RELEASE messages arriving while skipWaiting
+// Intent (R1-stalled-navigation): stray CLIENT_RELEASE messages arriving while skipWaiting
 // is pending must not trigger cleanCaches() and query the outgoing active worker.
 it('skips CLIENT_RELEASE cache cleanup while skipWaiting is pending', async () => {
   let releaseSkip!: () => void;
@@ -908,7 +908,7 @@ it('skips CLIENT_RELEASE cache cleanup while skipWaiting is pending', async () =
   await activating;
 });
 
-// Intent (POB-69 / R1-stalled-navigation): activate must finish cache cleanup before clients.claim()
+// Intent (R1-stalled-navigation): activate must finish cache cleanup before clients.claim()
 // so a controllerchange-triggered reload is not queried as an unresponsive newcomer while activate holds fetch.
 it('runs cache cleanup before clients.claim() during activate', async () => {
   const reloadingClient: WorkerClient = { id: 'reloading-page', release: 'new', unresponsive: true };

@@ -28,7 +28,7 @@ it.each(['discovery', 'auth', 'viewer', 'viewer-poll', 'banker-read', 'banker-co
   } finally { if (hasInFlightRequests()) { body.error(new Error('test cleanup')); await pending.catch(() => {}); } }
 });
 
-// Intent (POB-69): pb-requests-idle fires once the final overlapping request settles so deferred update activation/reload does not wait for the 3-second timer.
+// Intent (R1-stalled-navigation): pb-requests-idle fires once the final overlapping request settles so deferred update activation/reload does not wait for the 3-second timer.
 it('keeps activity while any overlapping request remains in flight', async () => {
   const events = new EventTarget();
   let idleCount = 0;

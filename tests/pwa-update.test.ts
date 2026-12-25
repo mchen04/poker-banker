@@ -518,7 +518,7 @@ it('keeps updatePending true until the initial check finishes with no installing
   }
 });
 
-// Intent (POB-69 / R1-stalled-navigation): activation and reload deferred by an in-flight request
+// Intent (R1-stalled-navigation): activation and reload deferred by an in-flight request
 // must proceed immediately once requests drain instead of waiting for the 3-second retry timer.
 it.each(['activation', 'reload'] as const)('retries %s immediately on pb-requests-idle without waiting for the 3-second timer', async phase => {
   const harness = await updateHarness();
