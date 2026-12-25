@@ -721,8 +721,9 @@ function revealControl(body: HTMLElement, control: HTMLElement) {
   else if (first < top) body.scrollTop -= top - first;
 }
 
-export function Sheet({ title, children, close, closeLabel = 'Cancel', className = '', hideClose = false }: { title: string; children: ReactNode; close: () => void; leadingClose?: boolean; closeLabel?: string; className?: string; hideClose?: boolean }) {
+export function Sheet({ title, heading, children, close, closeLabel = 'Cancel', className = '', hideClose = false }: { title: string; heading?: ReactNode; children: ReactNode; close: () => void; leadingClose?: boolean; closeLabel?: string; className?: string; hideClose?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
+  const [flowTitle, setFlowTitle] = useState(false);
   const viewportNudge = useRef(false);
   const client = useContext(ClientContext);
   const updateBanner = client?.updateBanner;
@@ -1065,7 +1066,9 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
     const resize = new ResizeObserver(entries => {
       // A large-text player name can otherwise take the entire visual viewport.
       const room = panel.parentElement!.clientHeight;
-      panel.toggleAttribute('data-flow-title', heading.offsetHeight > room / 3);
+      const flow = heading.offsetHeight > room / 3;
+      panel.toggleAttribute('data-flow-title', flow);
+      setFlowTitle(previous => previous === flow ? previous : flow);
       fields.style.setProperty('--pinned-height', `${pinnedHeight(fields)}px`);
       for (const entry of entries) {
         const element = entry.target as HTMLElement;
@@ -1120,9 +1123,9 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
   const sheetUpdateBanner = useHoldOutsidePress('sheet', updateBanner);
   const closeButton = <button type="button" className="icon-button sheet-close" aria-label={className.includes('money-sheet') ? closeLabel : 'Close sheet'} title={closeLabel} disabled={busy} onClick={close}><CloseIcon /></button>;
   return <div className="sheet-backdrop"><div className={`sheet ${className}`} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={ref}>
-    <header className="sheet-header"><h2>{title}</h2>{!hideClose && closeButton}</header>
+    <header className="sheet-header"><h2 aria-hidden={flowTitle || undefined}>{flowTitle ? title : (heading ?? title)}</h2>{!hideClose && closeButton}</header>
     <div className="sheet-fields">
-      <h2 className="sheet-flow-title">{title}</h2>
+      <h2 className="sheet-flow-title" aria-hidden={!flowTitle || undefined}>{flowTitle ? (heading ?? title) : title}</h2>
       <div className="sheet-status" data-status-surface="sheet">{sheetUpdateBanner}<DraftSaveStatus surface="sheet" /></div>
       <fieldset className="sheet-controls" disabled={busy}>{children}</fieldset>
     </div>

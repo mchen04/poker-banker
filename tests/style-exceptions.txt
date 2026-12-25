@@ -1,10 +1,3 @@
-style.css .amount-clear .icon { width: 20px; height: 20px }
-style.css .amount-clear { right: 2px; width: 44px }
-style.css .amount-clear:disabled { opacity: .5 }
-style.css .amount-field input::placeholder { font-weight: 400; opacity: .65 }
-style.css .amount-field { font-weight: 600 }
-style.css .amount-input-wrap input { padding-right: 52px }
-style.css .amount-input-wrap { margin-top: 6px }
 style.css .auth .auth-secondary { font-weight: 600 }
 style.css .auth > p.brand-wordmark, .brand-wordmark { font-size: 1.625rem; line-height: 2rem; font-weight: 500; letter-spacing: .22em; text-indent: .22em }
 style.css .auth h1 { font-weight: 600; letter-spacing: -.01em }
@@ -18,12 +11,6 @@ style.css .button-like[aria-disabled='true'] { opacity: .5 }
 style.css .callout label.check { font-weight: 600 }
 style.css .callout strong { font-weight: 600 }
 style.css .callout { border: 1px solid var(--line) }
-style.css .cancel-draft-actions button.danger { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 55%, transparent) }
-style.css .cancel-draft-actions button:not(.primary):not(.danger) { box-shadow: inset 0 0 0 1px var(--line-strong) }
-style.css .cancel-draft-card .cancel-draft-player { font-weight: 650 }
-style.css .cancel-draft-card { border: 1px solid var(--line) }
-style.css .cancel-draft-error strong { font-weight: 650 }
-style.css .cancel-draft-error { border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent) }
 style.css .chip-line button.chip-remove svg { width: 20px; height: 20px }
 style.css .chip-line { border-top: 1px solid var(--line) }
 style.css .chip-line-main > .count-field { gap: 2px }
@@ -44,7 +31,6 @@ style.css .count-stepper input { padding: 0 2px; border-inline: 1px solid var(--
 style.css .count-stepper { border: 1px solid var(--line-strong) }
 style.css .denomination-field input { padding: 8px var(--space-2); border: 1px solid var(--line-strong); font-size: 1rem }
 style.css .eyebrow { font-weight: 600 }
-style.css .field-currency { font-weight: 400 }
 style.css .fit-text { padding-block-end: .1em }
 style.css .flag-jump-mark { width: 24px; height: 24px; line-height: 1 }
 style.css .flag-jump-reason, .flag-jump-more { font-weight: 600 }
@@ -57,11 +43,8 @@ style.css .line-total { height: 44px; line-height: 44px; font-weight: 650 }
 style.css .line-total.is-incomplete { font-weight: 600 }
 style.css .line-total.is-long { letter-spacing: -.02em }
 style.css .line-total.is-too-large { font-weight: 600 }
-style.css .money-actions { z-index: 2 }
-style.css .money-amount-error { padding: 6px var(--space-2) }
 style.css .money-fields, .form-body, .close-blockers { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent) }
 style.css .money-player { font-weight: 650 }
-style.css .payment-default { font-weight: 600 }
 style.css .payment-methods .paid-toggle { gap: 2px; padding: 2px; box-shadow: inset 0 0 0 1px var(--control-border) }
 style.css .payment-methods button { font-weight: 500 }
 style.css .payment-methods button[aria-pressed='true'], .payment-methods .paid-toggle button[aria-pressed='true'] { font-weight: 700; outline: 1.5px solid var(--selected-ring); outline-offset: -1.5px }
@@ -79,7 +62,6 @@ style.css .photo-completeness input { width: 24px; height: 24px }
 style.css .photo-completeness span { gap: 2px }
 style.css .photo-completeness { border: 1px solid var(--control-border) }
 style.css .photo-confirm-actions { z-index: 1 }
-style.css .photo-entry { font-weight: 500; box-shadow: inset 0 0 0 1px var(--line-strong) }
 style.css .photo-fields.photo-review[data-scrolled='true'][data-at-bottom='false'] { -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent) }
 style.css .photo-inspect { z-index: 5 }
 style.css .photo-inspect-figure { width: min(100cqw, (100cqh - var(--inspect-rail, 0px)) * var(--photo-ratio, 1)) }
@@ -106,9 +88,6 @@ style.css .player-avatar-badge svg { width: 12px; height: 12px; stroke-width: 3 
 style.css .player-avatar-badge { top: -2px; right: -4px; width: 18px; height: 18px; box-shadow: 0 0 0 2px var(--surface) }
 style.css .player-avatar.avatar-lg { width: 56px; height: 56px }
 style.css .player-avatar.avatar-sm { width: 32px; height: 32px }
-style.css .quick-amounts button .money-value { margin-left: 2px }
-style.css .quick-amounts button { box-shadow: inset 0 0 0 1px var(--control-border); font-weight: 600 }
-style.css .quick-amounts button.is-active { box-shadow: inset 0 0 0 1px var(--accent-border) }
 style.css .recover-list li + li { border-top: 1px solid var(--line) }
 style.css .recover-list li { min-height: 56px; padding: 6px var(--space-3) 6px var(--space-4) }
 style.css .recover-list summary { font-weight: 600 }
@@ -135,14 +114,8 @@ style.css .setting-row select { padding-right: 40px }
 style.css .setting-row { border: 1px solid var(--line-strong); font-weight: 500 }
 style.css .setting-row:focus-within { box-shadow: 0 0 0 1px var(--focus) }
 style.css .setting-row:has(input[aria-invalid='true']), .setting-row:has(input[aria-invalid='true']):focus-within { box-shadow: 0 0 0 1px var(--danger) }
-style.css .sheet .amount-input-wrap input[data-testid='money-amount'], .sheet .amount-input-wrap input.amount-input { padding-right: 52px }
-style.css .sheet input[data-testid='money-amount'], .sheet input.amount-input { min-height: 56px; padding: 6px var(--space-3); font-size: 2rem; line-height: 2.5rem; font-weight: 650 }
 style.css .sheet section > h3 { font-weight: 600 }
 style.css .sheet-backdrop[data-compact='true'] .money-player { margin-bottom: 2px }
-style.css .sheet-backdrop[data-compact='true'] .money-sheet .amount-field > label { width: 1px; height: 1px; margin: -1px }
-style.css .sheet-backdrop[data-compact='true'] .money-sheet .payment-default { margin: 2px 0 0 }
-style.css .sheet-backdrop[data-compact='true'] .money-sheet .payment-methods legend { width: 1px; height: 1px; margin: -1px }
-style.css .sheet-backdrop[data-compact='true'] .money-sheet input[data-testid='money-amount'] { font-size: 1.5rem; line-height: 2rem }
 style.css .sheet-backdrop[data-compact='true'] .money-who { margin-bottom: 2px }
 style.css .sheet-backdrop[data-compact='true'] .payment-choice .paid-toggle button:not([aria-pressed='true']) { box-shadow: inset 0 0 0 1px var(--control-border) }
 style.css .sheet-backdrop[data-compact='true'] .photo-cashout { --photo-stage-height: min(24vh, 120px) }
@@ -190,10 +163,6 @@ style.css :is(.money-fields, .form-body, .photo-fields, .sheet-fields)[data-scro
 style.css @keyframes skeleton-pulse 50% { opacity: .55 }
 style.css @media (max-height: 520px) .photo-actions-footer > button { min-width: 128px }
 style.css @media (max-height: 520px) and (max-width: 859px) .sheet-backdrop[data-compact='true'] .photo-cashout { --photo-stage-height: min(calc(24vh - 10px), 110px) }
-style.css @media (max-height: 620px) .money-sheet .payment-default { margin: 2px 0 0 }
-style.css @media (max-height: 620px) .money-sheet .payment-methods legend { margin-bottom: 2px }
-style.css @media (max-height: 620px) .money-sheet input[data-testid='money-amount'] { font-size: 1.5rem; line-height: 2rem }
-style.css @media (max-height: 620px) .money-sheet { max-height: calc(var(--sheet-viewport-height, 100dvh) - max(var(--space-2), var(--safe-top))) }
 style.css @media (max-width: 360px) .photo-cashout { --photo-stage-height: max(100px, min(calc(22vh - 22px), 140px)) }
 style.css @media (max-width: 374px) .photo-review .denomination-field input { padding-inline: 2px }
 style.css @media (max-width: 374px) .photo-review .line-total { letter-spacing: -.02em }
@@ -231,8 +200,6 @@ style.css button.photo-inspect-close { box-shadow: inset 0 0 0 1px var(--line-st
 style.css button.photo-inspect-open .icon { width: 18px; height: 18px }
 style.css button.photo-inspect-open { min-width: 44px; box-shadow: inset 0 0 0 1px var(--line-strong) }
 style.css button.primary { letter-spacing: .005em }
-style.css button.primary.is-blocked, button.primary.is-blocked:hover, button.primary.is-blocked:active { box-shadow: inset 0 0 0 1px var(--line-strong); opacity: .75 }
-style.css button.primary.money-submit.is-empty { box-shadow: inset 0 0 0 1px var(--accent-border); font-weight: 600 }
 style.css button.primary:disabled { opacity: 1; box-shadow: inset 0 0 0 1px var(--control-border) }
 style.css button.quiet-danger { min-height: 48px; font-weight: 500 }
 style.css button.verify-count { box-shadow: inset 0 0 0 1px var(--line-strong) }

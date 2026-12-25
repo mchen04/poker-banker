@@ -201,6 +201,6 @@ test('a background poll while the player sheet is open does not swap Buy-in to C
   await expect(dialog).toContainText('Playing');
   await expect(dialog.locator('.sticky-action button')).toHaveText('Buy-in');
   await dialog.locator('.sticky-action button').click();
-  await expect(page.getByRole('dialog', { name: 'Rebuy', exact: true })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: `Rebuy · ${player.display_name}`, exact: true })).toBeVisible();
   await expect(page.getByTestId('money-amount')).toHaveValue('50');
 });
