@@ -3,7 +3,7 @@ import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { EventEmitter, once } from 'node:events';
 import { readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import ts from 'typescript';
 import { expect, it } from 'vitest';
 import * as ownership from '../scripts/owned-process';
@@ -32,7 +32,7 @@ const active = (tree: Tree) => alive(-tree.child.pid!) || alive(tree.child.pid) 
 
 function startupSource(entry: Entry, source: string) {
   if (entry === 'testDatabase') return source.slice(source.indexOf('async function availablePort'));
-  if (entry === 'verification') return source.slice(source.indexOf('async function daemon()'), source.indexOf('\nawait mkdir(cache'));
+  if (entry === 'verification') return source.slice(source.indexOf('const MAX_UNIX_SOCKET_BYTES'), source.indexOf('\nawait mkdir(cache'));
   return source;
 }
 
@@ -207,7 +207,7 @@ async function run(entry: Entry, code: string, target: number | 'ready') {
     createPool: () => pool, migrate: async () => {}, mkdir: async () => {}, access: async () => { throw new Error('Missing fixture database directory'); },
     mkdtemp: async (prefix: string) => { const directory = `${prefix}fixture`; scratch.add(directory); return directory; },
     rm: async (path: string) => { if (scratch.has(path)) scratch.delete(path); },
-    readFile: async () => 'fixture', resolve, join, tmpdir, fileURLToPath: (value: URL) => value.pathname,
+    readFile: async () => 'fixture', basename, dirname, isAbsolute, resolve, join, tmpdir, fileURLToPath: (value: URL) => value.pathname,
     testDatabase: async () => database, seedBenchmark: async () => ({ username: 'fixture', password: randomUUID(), counts: { main_open_entries: 0 } }),
     createServer: () => server, createHttpsServer: () => server, closeOwnedServer: async () => {},
     createWriteStream: () => { queueMicrotask(() => log.emit('open')); return log; },
@@ -215,7 +215,7 @@ async function run(entry: Entry, code: string, target: number | 'ready') {
     CpuBudget: class { start() {} async pause() {} }, writeFile: async () => {},
     ShapedProxy: class { handle() {} close() {} },
     createApp: () => ({ use() {}, get() {}, fetch() {} }), compress: () => {}, serveStatic: () => {}, emulateEdgeHeaders: (value: unknown) => value, serve: () => server,
-    args: ['--local'], runId: 'fixture', socket: '/fixture.sock', evidence: '/fixture-evidence', metadata: '/fixture-meta', webkit,
+    args: ['--local'], runId: 'fixture', evidence: '/fixture-evidence', metadata: '/fixture-meta', webkit,
     createAccount: async () => ({ username: 'fixture', banker: { id: 'fixture' } }), workspaceReady: async () => {}, signIn: async () => {}, devices: { 'iPhone 15': {} },
     createConnection: () => {}, createNetServer: () => server, chmod: async () => {}, json: async () => {}, manifest: async () => {}, files: async () => [],
     owned: () => {}, execFileSync: () => '12345', expect: () => ({ toBeVisible: async () => {}, toBe() {}, toEqual() {}, toHaveLength() {}, toHaveCount() {} }),

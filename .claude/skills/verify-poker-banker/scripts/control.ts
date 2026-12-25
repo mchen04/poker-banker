@@ -2,9 +2,10 @@
 import { type ChildProcess } from 'node:child_process';
 import { createServer, createConnection } from 'node:net';
 import { randomUUID, createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile, readdir, rm, chmod } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, readdir, rm, chmod } from 'node:fs/promises';
 import { openSync, closeSync } from 'node:fs';
-import { resolve, relative, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, resolve, relative, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import { webkit, devices, expect, type Browser, type BrowserServer, type BrowserContext, type Page } from '@playwright/test';
@@ -32,10 +33,9 @@ const runId = id;
 const cache = resolve('.cache/verify');
 const metadata = join(cache, `${runId}.json`);
 const evidence = resolve('evidence/verify', runId);
-const socket = resolve('.cache', `pbv-${runId.slice(-8)}.sock`);
 async function json(path: string, value: unknown) { await writeFile(path, JSON.stringify(value, null, 2)); }
-async function request(command: Command): Promise<unknown> {
-  const client = createConnection(socket);
+async function request(socketPath: string, command: Command): Promise<unknown> {
+  const client = createConnection(socketPath);
   const pending = new Promise((resolve, reject) => {
     let output = '';
     const deadline = command.recipe === 'updates' || command.action === 'recipe' ? 900000 : 180000;
@@ -71,15 +71,29 @@ async function manifest() {
   await json(join(evidence, 'manifest.json'), entries);
   return { evidence, files: entries.length, bytes: entries.reduce((sum, entry) => sum + entry.bytes, 0) };
 }
+// macOS sun_path is 104 bytes including NUL (103 max); fall back to /tmp when tmpdir would exceed it.
+const MAX_UNIX_SOCKET_BYTES = 103;
+const SOCKET_PREFIX = 'pbv-';
+const SOCKET_NAME = 'control.sock';
+function socketRoot() {
+  const candidate = resolve(tmpdir());
+  return Buffer.byteLength(join(candidate, `${SOCKET_PREFIX}000000`, SOCKET_NAME)) <= MAX_UNIX_SOCKET_BYTES ? candidate : '/tmp';
+}
+function socketDirectoryFor(socketPath: string) {
+  const directory = dirname(socketPath);
+  const name = basename(directory);
+  return isAbsolute(socketPath) && basename(socketPath) === SOCKET_NAME && name.startsWith(SOCKET_PREFIX) && name.length > SOCKET_PREFIX.length ? directory : undefined;
+}
 async function daemon() {
   const local = args.includes('--local');
   const target = local ? '' : process.env.PB_BASE_URL;
   if (!local && (!target || new URL(target).protocol !== 'https:')) throw new Error('Live mode requires explicit PB_BASE_URL=https://...');
-  const meta: Meta = { runId, pid: process.pid, socket, evidence, baseURL: target ? new URL(target).origin : '', local, state: 'starting' };
+  const meta: Meta = { runId, pid: process.pid, socket: '', evidence, baseURL: target ? new URL(target).origin : '', local, state: 'starting' };
   const owner = createProcessOwner();
   let server: ReturnType<typeof createServer> | undefined;
+  let socketDirectory: string | undefined;
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => { void cleanup().then(() => process.exit(0)).catch(error => { console.error(error); process.exit(1); }); });
-  owner.addCleanup('Verification socket removal', 'cleanup', () => rm(socket, { force: true }));
+  owner.addCleanup('Verification socket directory removal', 'cleanup', () => socketDirectory ? rm(socketDirectory, { recursive: true, force: true }) : undefined);
   owner.addCleanup('Verification listener close', 'pool', () => { server?.close(); });
   let child: ChildProcess | undefined;
   let browser: Browser | undefined;
@@ -201,8 +215,15 @@ async function daemon() {
     });
   });
   try {
-    await owner.launch(() => new Promise<void>((resolve, reject) => { server!.once('error', reject); server!.listen(socket, resolve); }));
-    await owner.launch(() => chmod(socket, 0o600));
+    const directory = await owner.launch(async () => socketDirectory = await mkdtemp(join(socketRoot(), SOCKET_PREFIX)));
+    const socketPath = join(directory, SOCKET_NAME);
+    meta.socket = socketPath;
+    await owner.launch(() => new Promise<void>((resolve, reject) => {
+      const onError = (error: Error) => reject(error);
+      server!.once('error', onError);
+      server!.listen(socketPath, () => { server!.off('error', onError); resolve(); });
+    }));
+    await owner.launch(() => chmod(socketPath, 0o600));
     await owner.launch(saveMeta);
   } catch (error) {
     if (stopping) { await cleanupTask; return; }
@@ -266,18 +287,39 @@ else if (action === 'launch') {
   let launchCleanup: Promise<void> | undefined;
   let handoffTask: Promise<void> | undefined;
   let handedOff = false;
+  let daemonSocket: string | undefined;
+  const readDaemonSocket = async () => {
+    if (daemonSocket) return daemonSocket;
+    try {
+      const meta = JSON.parse(await readFile(metadata, 'utf8')) as Partial<Meta>;
+      if (typeof meta.socket === 'string' && meta.socket) daemonSocket = meta.socket;
+    } catch {}
+    return daemonSocket;
+  };
   const stopLaunch = () => launchCleanup ??= (async () => {
     child?.ref();
     if (handoffTask) await handoffTask.catch(() => {});
+    let socketPath = await readDaemonSocket();
     const errors: unknown[] = [];
+    let childStopped = true;
     if (handedOff && child) {
-      try { await request({ action: 'cleanup' }); } catch (error) { errors.push(error); }
-      try { await stopOwned(child); } catch (error) { errors.push(error); }
+      if (socketPath) {
+        try { await request(socketPath, { action: 'cleanup' }); } catch (error) { errors.push(error); }
+      }
+      try { await stopOwned(child); } catch (error) { childStopped = false; errors.push(error); }
     }
     try { await owner.stop(); } catch (error) { errors.push(error); }
+    if (childStopped && owner.groupsGone()) {
+      socketPath ??= await readDaemonSocket();
+      const socketDirectory = socketPath ? socketDirectoryFor(socketPath) : undefined;
+      if (socketDirectory) {
+        try { await withShutdownDeadline('Verification launch socket directory removal', () => rm(socketDirectory, { recursive: true, force: true })); }
+        catch (error) { errors.push(error); }
+      }
+      try { await withShutdownDeadline('Verification launch metadata removal', () => rm(metadata, { force: true })); }
+      catch (error) { errors.push(error); }
+    }
     if (errors.length) throw new AggregateError(errors, 'Verification launch cleanup failed');
-    await withShutdownDeadline('Verification launch socket removal', () => rm(socket, { force: true }));
-    await withShutdownDeadline('Verification launch metadata removal', () => rm(metadata, { force: true }));
   })();
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
   const handlers = signals.map(signal => { const handler = () => { if (interrupted) return; interrupted = signal; process.exitCode = signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 129; void stopLaunch().catch(() => {}); }; process.on(signal, handler); return { signal, handler }; });
@@ -302,7 +344,10 @@ else if (action === 'launch') {
     for (let attempt = 0; attempt < 180 && !interrupted; attempt++) {
       await pause(500);
       if (interrupted) break;
-      try { const result = await request({ action: 'doctor' }) as { state: string }; if (result.state === 'ready') { ready = result; break; } } catch {}
+      const socketPath = await readDaemonSocket();
+      if (socketPath) {
+        try { const result = await request(socketPath, { action: 'doctor' }) as { state: string }; if (result.state === 'ready') { ready = result; break; } } catch {}
+      }
       if (child.exitCode !== null || child.signalCode !== null) throw new Error(`Launch failed; evidence preserved at ${evidence}`);
     }
     if (interrupted) { await stopLaunch(); console.error(`Verification launch interrupted by ${interrupted}; evidence preserved at ${evidence}`); }
@@ -322,6 +367,7 @@ else if (action === 'launch') {
   const meta = JSON.parse(await readFile(metadata, 'utf8')) as Meta;
   await owned(meta, owner);
   owner.checkpoint();
+  if (!meta.socket) throw new Error(`Verification run ${runId} metadata is missing its socket path`);
   const mode = (args.includes('--context') ? option('--context') : 'iphone-webkit') as Mode;
-  console.log(JSON.stringify(await request({ action, mode, recipe: args[1] }), null, 2));
+  console.log(JSON.stringify(await request(meta.socket, { action, mode, recipe: args[1] }), null, 2));
 });
