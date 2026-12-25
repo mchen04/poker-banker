@@ -141,7 +141,9 @@ test('banking, early cash-out, re-entry, corrections and cumulative reclosure pr
   await typeInput(page.getByLabel('Player name', { exact: true }), 'Justin Tan');
   await page.getByRole('button', { name: 'Save name', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Justin Tan', exact: true })).toBeVisible();
-  await expect(page.getByText('Saturday table', { exact: false })).toBeVisible();
+  const historySession = page.getByRole('main').getByRole('button', { name: /Saturday table/ });
+  await expect(historySession).toBeVisible();
+  await expect(historySession).toContainText('+$15.00');
   await page.getByRole('button', { name: 'Table', exact: true }).click();
   const balanced = await newSession(page, 'Balanced table');
   await page.getByRole('button', { name: 'Add player', exact: true }).click();
