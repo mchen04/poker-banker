@@ -2803,35 +2803,43 @@ test.describe('Photo cash out', () => {
     await expect.poll(async () => (await current(page)).entries.filter(entry => entry.kind === 'cash_out').map(entry => entry.amount_minor)).toEqual(['5000']);
   });
 
-  test('keeps the cash-out sheet modal while the photo chunk loads', async ({ page }) => {
-    const { player } = await startTable(page, 'Photo lazy guard');
-    await openMoney(page, player.id, 'Cash out');
-    let release!: () => void;
-    const gate = new Promise<void>(resolve => { release = resolve; });
-    await page.route('**/PhotoCashout-*.js', async route => { await gate; await route.continue(); });
-    await page.getByTestId('photo-cashout-open').click();
-    await expect(page.getByRole('dialog')).toBeVisible();
-    await expect(page.getByRole('dialog')).toHaveAttribute('aria-modal', 'true');
-    await expect(page.getByText('Loading photo cash-out…')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Close sheet' })).toBeVisible();
-    expect(await page.evaluate(() => document.body.style.overflow)).toBe('hidden');
-    await page.keyboard.press('Escape');
-    await expect(page.getByRole('dialog')).toHaveCount(0);
-    release();
-    await openMoney(page, player.id, 'Cash out');
-    await page.getByTestId('photo-cashout-open').click();
-    await expect(page.getByTestId('photo-input-upload')).toBeVisible();
-    await expect.poll(() => page.evaluate(() => Boolean((document.querySelector('.app-background') as HTMLElement | null)?.inert))).toBe(true);
-    await page.setViewportSize({ width: 320, height: 568 });
-    for (let index = 0; index < 6; index++) {
-      await page.keyboard.press('Tab');
-      expect(await page.evaluate(() => Boolean(document.activeElement?.closest('.sheet'))), `tab ${index}`).toBe(true);
-      expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
-    }
-    await page.keyboard.press('Escape');
-    await expect(page.getByRole('dialog')).toHaveCount(0);
-    await expect.poll(() => page.evaluate(() => Boolean((document.querySelector('.app-background') as HTMLElement | null)?.inert))).toBe(false);
-    await page.unroute('**/PhotoCashout-*.js');
+  test.describe('photo chunk loading', () => {
+    test.use({ serviceWorkers: 'block' });
+
+    test('keeps the cash-out sheet modal while the photo chunk loads', async ({ page }) => {
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      await page.route('**/PhotoCashout-*.js', async route => { await gate; await route.continue(); });
+      try {
+        const { player } = await startTable(page, 'Photo lazy guard');
+        await openMoney(page, player.id, 'Cash out');
+        await page.getByTestId('photo-cashout-open').click();
+        await expect(page.getByRole('dialog')).toBeVisible();
+        await expect(page.getByRole('dialog')).toHaveAttribute('aria-modal', 'true');
+        await expect(page.getByText('Loading photo cash-out…')).toBeVisible();
+        await expect(page.getByRole('button', { name: 'Close sheet' })).toBeVisible();
+        expect(await page.evaluate(() => document.body.style.overflow)).toBe('hidden');
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('dialog')).toHaveCount(0);
+        release();
+        await openMoney(page, player.id, 'Cash out');
+        await page.getByTestId('photo-cashout-open').click();
+        await expect(page.getByTestId('photo-input-upload')).toBeVisible();
+        await expect.poll(() => page.evaluate(() => Boolean((document.querySelector('.app-background') as HTMLElement | null)?.inert))).toBe(true);
+        await page.setViewportSize({ width: 320, height: 568 });
+        for (let index = 0; index < 6; index++) {
+          await page.keyboard.press('Tab');
+          expect(await page.evaluate(() => Boolean(document.activeElement?.closest('.sheet'))), `tab ${index}`).toBe(true);
+          expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+        }
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('dialog')).toHaveCount(0);
+        await expect.poll(() => page.evaluate(() => Boolean((document.querySelector('.app-background') as HTMLElement | null)?.inert))).toBe(false);
+      } finally {
+        release();
+        await page.unroute('**/PhotoCashout-*.js');
+      }
+    });
   });
 
   test('ties every rail tag, outline, jump button and row together', async ({ page }) => {

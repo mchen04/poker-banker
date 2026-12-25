@@ -477,7 +477,7 @@ test.describe('Edited drafts and pre-filled amounts', () => {
     await amount.evaluate((input: HTMLInputElement) => { input.addEventListener('beforeinput', event => { (window as unknown as { pbPasteType: (type: string) => void }).pbPasteType((event as InputEvent).inputType); }); });
     await page.evaluate(() => navigator.clipboard.writeText('42.75'));
     await amount.evaluate((input: HTMLInputElement) => input.setSelectionRange(0, 0));
-    await page.keyboard.press('Meta+V');
+    await page.keyboard.press('ControlOrMeta+V');
     await expect(amount).toHaveValue('42.75');
     expect(pasted).toContain('insertFromPaste');
     await save('$42.75', '4275');

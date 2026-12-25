@@ -709,6 +709,8 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
   const defaultTime = useMemo(() => photo.phase === 'confirm' ? defaultEntryInput({ started_at: state!.session.started_at, ended_at: state!.session.ended_at, server_now: state!.server_now }) : '', [photo.phase]);
   const entryTime = useEntryTime(photo.occurredAt, defaultTime, occurredAt => dispatch({ type: 'occurredAt', occurredAt }));
   const timeWindow = { started_at: state!.session.started_at, ended_at: state!.session.ended_at, server_now: state!.server_now, chip: true };
+  // Keep min/max attributes stable while editing so Chromium does not reset native datetime-local segments when the clock crosses a second boundary.
+  const timeBounds = useMemo(() => entryTimeBounds(timeWindow), [state!.session.started_at, state!.session.ended_at, photo.phase]);
   const paymentText = photo.paidNow ? methodLabel(photo.method ?? 'cash') : 'Unpaid';
   const noDetections = Boolean(photo.photo) && photo.detections.length === 0 && !photo.loadingPhoto;
   const captureLabel = photo.loadingPhoto ? 'Reading photo…' : 'Take photo';
@@ -827,7 +829,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
           {photo.lines.map(line => <li key={line.id}><span>{line.label} <em className="confirm-source" data-testid={`confirm-source-${line.id}`}>{lineProvenance(line)}{lineFlagged(line) && line.countConfirmed && line.denominationConfirmed && <span className="confirm-checked"> · flagged stack checked</span>}</em></span><span data-testid={`confirm-line-${line.id}`}>{line.count} × {money(line.denomination, currency)}</span><strong>= {money(String(lineTotal(line)), currency)}</strong></li>)}
         </ul>
         <details className="photo-extra" open ref={extraRef}><summary>Entry time and note</summary><div className="photo-extra-fields">
-          <label className="photo-note">Entry time<input ref={timeRef} type="datetime-local" step="1" data-testid="photo-time" {...entryTimeBounds(timeWindow)} aria-invalid={timeError ? true : undefined} aria-describedby={timeError ? 'photo-time-error' : undefined} value={entryTime.value} onChange={event => { entryTime.onChange(event); setTimeError(validateEntryTime(event.target.value, timeWindow)); }} /></label>
+          <label className="photo-note">Entry time<input ref={timeRef} type="datetime-local" step="1" data-testid="photo-time" {...timeBounds} aria-invalid={timeError ? true : undefined} aria-describedby={timeError ? 'photo-time-error' : undefined} value={entryTime.value} onChange={event => { entryTime.onChange(event); setTimeError(validateEntryTime(event.target.value, timeWindow)); }} /></label>
           {timeError && <p id="photo-time-error" className="error field-error" data-testid="photo-time-error" role="alert">{timeError}</p>}
           <label className="photo-note">Note<input data-testid="photo-note" value={photo.note} maxLength={500} onChange={event => dispatch({ type: 'note', note: event.target.value })} /></label>
         </div></details>
