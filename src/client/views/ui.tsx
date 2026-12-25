@@ -1,10 +1,198 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 
-type ObserverEntry = { lastWidth: number; lastHeight?: number; callbacks: Set<() => void> };
+type ObserverCallback = { fn: () => void; skipInitial: boolean };
+type ObserverEntry = { lastWidth: number; lastHeight?: number; callbacks: Set<ObserverCallback> };
 const observedRoots = new WeakMap<Element, ObserverEntry>();
 let sharedObserver: ResizeObserver | null | undefined;
 
-function observeRoot(root: Element, callback: () => void) {
+const MIN_FAST_VIEWPORT_WIDTH = 320;
+const BASE_ROOT_FONT_PX = 16;
+const DEFAULT_MIN_FONT_PX = 11;
+
+let envRoot: Element | null = null;
+let envInlineFontSize = '';
+let envSafe = false;
+let envObserver: MutationObserver | null = null;
+let envHeadObserver: MutationObserver | null = null;
+let envResizeAttached = false;
+const fittedElements = new Set<HTMLElement>();
+const elementMin = new WeakMap<HTMLElement, number>();
+
+// Upper-bound glyph widths in em across SF Pro and DejaVu Sans Bold with tabular-nums.
+// Unfamiliar or non-ASCII glyphs return Infinity so they always measure.
+export function estimatedFitWidthEm(text: string): number {
+  let width = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 48 && code <= 57) width += 0.72;
+    else if (code === 46 || code === 44 || code === 32 || code === 160 || code === 183 || code === 58 || code === 59 || code === 39 || code === 33 || code === 124 || code === 105 || code === 108 || code === 73) width += 0.42;
+    else if (code === 36 || code === 163 || code === 165 || code === 8364 || code === 45 || code === 47 || code === 40 || code === 41) width += 0.72;
+    else if (code === 43 || code === 8722) width += 0.86;
+    else if (code === 37 || code === 109 || code === 119 || code === 77 || code === 87) width += 1.15;
+    else if (code >= 97 && code <= 122) width += 0.68;
+    else if (code >= 65 && code <= 90) width += 0.82;
+    else return Number.POSITIVE_INFINITY;
+  }
+  return width;
+}
+
+type FitSlotElement = {
+  classList: { contains(name: string): boolean };
+  parentElement: {
+    tagName?: string;
+    classList: { contains(name: string): boolean };
+    parentElement: {
+      parentElement: { classList: { contains(name: string): boolean } } | null;
+    } | null;
+  } | null;
+};
+
+// Minimum capacity in em for known slots across >=320 px viewports at 16 px root font size.
+// Unknown containers (including .reading-amount and .player-balance) return 0 so they always measure.
+export function fitSlotCapacityEm(element: FitSlotElement): number {
+  const cls = element.classList;
+  if (cls.contains('entry-amount')) return 7.4;
+  if (cls.contains('player-position')) return element.parentElement?.classList.contains('bought') ? 6.4 : 5.2;
+  if (cls.contains('totals-hero-amount')) return 5.0;
+  if (cls.contains('totals-amount') || cls.contains('totals-chips-value')) return 4.8;
+  if (cls.contains('player-hero-amount')) return 6.0;
+  if (cls.contains('summary-value')) return 4.0;
+  if (cls.contains('debt') || cls.contains('owed')) return element.parentElement?.tagName === 'SMALL' ? 12.5 : 8.0;
+  const parent = element.parentElement;
+  if (!parent) return 0;
+  if (parent.tagName === 'DD') {
+    const dl = parent.parentElement?.parentElement;
+    if (dl?.classList.contains('metric-list')) return 13.5;
+    if (dl?.classList.contains('player-summary')) return 4.0;
+    return 0;
+  }
+  if (parent.classList.contains('roster-results')) return 6.5;
+  if (parent.classList.contains('roster-even')) return 4.0;
+  return 0;
+}
+
+function hasClassToken(className: string, token: string): boolean {
+  let start = 0;
+  while (start < className.length) {
+    const idx = className.indexOf(token, start);
+    if (idx < 0) return false;
+    const before = idx === 0 || className.charCodeAt(idx - 1) === 32;
+    const after = idx + token.length === className.length || className.charCodeAt(idx + token.length) === 32;
+    if (before && after) return true;
+    start = idx + token.length;
+  }
+  return false;
+}
+
+// Slots whose minimum capacity is known purely from className, letting short labels skip hooks and layout effects.
+function staticSlotCapacityEm(className: string): number {
+  if (!className) return 0;
+  if (hasClassToken(className, 'entry-amount')) return 7.4;
+  if (hasClassToken(className, 'player-position')) return 5.2;
+  if (hasClassToken(className, 'totals-hero-amount')) return 5.0;
+  if (hasClassToken(className, 'totals-amount') || hasClassToken(className, 'totals-chips-value')) return 4.8;
+  if (hasClassToken(className, 'player-hero-amount')) return 6.0;
+  if (hasClassToken(className, 'summary-value')) return 4.0;
+  return 0;
+}
+
+function resetElement(element: HTMLElement) {
+  if (!fittedElements.delete(element)) return;
+  element.style.fontSize = '';
+  element.classList.remove('fit-wrap');
+}
+
+function fitElement(element: HTMLElement, min: number): boolean {
+  resetElement(element);
+  const available = element.clientWidth;
+  if (!available) return false;
+  let width = element.scrollWidth;
+  if (width <= available) return true;
+  let size = Number.parseFloat(getComputedStyle(element).fontSize);
+  let styled = false;
+  for (let attempt = 0; attempt < 6 && width > available && size > min; attempt++) {
+    size = Math.max(min, Math.floor(size * available / width * 10 - 1) / 10);
+    element.style.fontSize = `${size}px`;
+    styled = true;
+    width = element.scrollWidth;
+  }
+  let wrapped = false;
+  if (width > available) { element.classList.add('fit-wrap'); wrapped = true; }
+  if (styled || wrapped) fittedElements.add(element);
+  return true;
+}
+
+function readEnvSafe(): boolean {
+  if (typeof window === 'undefined' || typeof document === 'undefined' || typeof getComputedStyle !== 'function') return false;
+  if (typeof window.matchMedia === 'function') {
+    // 20rem equals 320px at the 16px base font size and fails automatically when the viewport narrows or browser text zoom grows.
+    if (!window.matchMedia('(min-width: 20rem)').matches) return false;
+  } else if (window.innerWidth < MIN_FAST_VIEWPORT_WIDTH) {
+    return false;
+  }
+  const rootStyle = getComputedStyle(document.documentElement);
+  const rootFont = Number.parseFloat(rootStyle.fontSize);
+  if (!Number.isFinite(rootFont) || rootFont > BASE_ROOT_FONT_PX + 0.5) return false;
+  const letterSpacing = Number.parseFloat(rootStyle.letterSpacing);
+  if (Number.isFinite(letterSpacing) && letterSpacing > 0.1) return false;
+  const wordSpacing = Number.parseFloat(rootStyle.wordSpacing);
+  if (Number.isFinite(wordSpacing) && wordSpacing > 0.1) return false;
+  return true;
+}
+
+function refreshEnv() {
+  const wasSafe = envSafe;
+  envRoot = typeof document === 'undefined' ? null : document.documentElement;
+  envInlineFontSize = typeof HTMLElement !== 'undefined' && envRoot instanceof HTMLElement ? envRoot.style.fontSize : '';
+  envSafe = readEnvSafe();
+  if (!envSafe) {
+    if (typeof document !== 'undefined') {
+      for (const el of document.querySelectorAll<HTMLElement>('.fit-text')) {
+        fitElement(el, elementMin.get(el) ?? DEFAULT_MIN_FONT_PX);
+      }
+    }
+    return;
+  }
+  if (!wasSafe && fittedElements.size > 0) {
+    for (const el of [...fittedElements]) {
+      if (!el.isConnected) { fittedElements.delete(el); continue; }
+      const capacity = fitSlotCapacityEm(el);
+      if (capacity > 0 && estimatedFitWidthEm(el.textContent ?? '') <= capacity) resetElement(el);
+      else fitElement(el, elementMin.get(el) ?? DEFAULT_MIN_FONT_PX);
+    }
+  }
+}
+
+function isEnvSafe(): boolean {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return false;
+  const root = document.documentElement;
+  const inlineFontSize = typeof HTMLElement !== 'undefined' && root instanceof HTMLElement ? root.style.fontSize : '';
+  if (envRoot !== root || envInlineFontSize !== inlineFontSize) {
+    envRoot = root;
+    envInlineFontSize = inlineFontSize;
+    envSafe = readEnvSafe();
+    if (!envResizeAttached) {
+      envResizeAttached = true;
+      window.addEventListener('resize', refreshEnv, { passive: true });
+    }
+    if (typeof MutationObserver !== 'undefined') {
+      envObserver?.disconnect();
+      envObserver = new MutationObserver(refreshEnv);
+      envObserver.observe(root, { attributes: true, attributeFilter: ['style', 'class'] });
+      if (document.head) {
+        envHeadObserver?.disconnect();
+        envHeadObserver = new MutationObserver(refreshEnv);
+        envHeadObserver.observe(document.head, { childList: true });
+      }
+    }
+  }
+  return envSafe;
+}
+
+// Initialize once at module load so React render-phase fast-paths never flush style or layout mid-render.
+if (typeof document !== 'undefined' && typeof window !== 'undefined') isEnvSafe();
+
+function observeRoot(root: Element, fn: () => void, skipInitial: boolean) {
   if (sharedObserver === undefined) {
     sharedObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(entries => {
       for (let i = 0; i < entries.length; i++) {
@@ -12,10 +200,14 @@ function observeRoot(root: Element, callback: () => void) {
         const record = observedRoots.get(entry.target);
         if (!record) continue;
         const width = Math.round(entry.contentRect.width);
+        const initial = record.lastWidth === -1;
         if (width === record.lastWidth && (record.lastHeight === undefined || record.lastHeight === entry.contentRect.height)) continue;
         record.lastWidth = width;
         if (record.lastHeight !== undefined) record.lastHeight = entry.contentRect.height;
-        for (const fn of record.callbacks) fn();
+        for (const item of record.callbacks) {
+          if (initial && item.skipInitial) continue;
+          item.fn();
+        }
       }
     });
   }
@@ -27,11 +219,12 @@ function observeRoot(root: Element, callback: () => void) {
     observedRoots.set(root, record);
     sharedObserver.observe(root);
   }
-  record.callbacks.add(callback);
+  const item: ObserverCallback = { fn, skipInitial };
+  record.callbacks.add(item);
   return () => {
     const current = observedRoots.get(root);
     if (!current) return;
-    current.callbacks.delete(callback);
+    current.callbacks.delete(item);
     if (current.callbacks.size === 0) {
       observedRoots.delete(root);
       sharedObserver?.unobserve(root);
@@ -39,34 +232,40 @@ function observeRoot(root: Element, callback: () => void) {
   };
 }
 
-export function FitText({ text, className = '', as: Tag = 'span', testId, min = 11, refit }: { text: string; className?: string; as?: 'span' | 'strong' | 'b'; testId?: string; min?: number; refit?: boolean | string }) {
+type FitTextProps = { text: string; className?: string; as?: 'span' | 'strong' | 'b'; testId?: string; min?: number; refit?: boolean | string };
+
+function MeasuredFitText({ text, className = '', as: Tag = 'span', testId, min = DEFAULT_MIN_FONT_PX, refit }: FitTextProps) {
   const ref = useRef<HTMLElement>(null);
-  const fitted = useRef({ styled: false, wrap: false });
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
-    const fit = () => {
-      if (fitted.current.styled) element.style.fontSize = '';
-      if (fitted.current.wrap) element.classList.remove('fit-wrap');
-      fitted.current = { styled: false, wrap: false };
-      const available = element.clientWidth;
-      if (!available) return;
-      let width = element.scrollWidth;
-      if (width <= available) return;
-      let size = Number.parseFloat(getComputedStyle(element).fontSize);
-      for (let attempt = 0; attempt < 6 && width > available && size > min; attempt++) {
-        size = Math.max(min, Math.floor(size * available / width * 10 - 1) / 10);
-        element.style.fontSize = `${size}px`;
-        fitted.current.styled = true;
-        width = element.scrollWidth;
-      }
-      if (width > available) { element.classList.add('fit-wrap'); fitted.current.wrap = true; }
-    };
-    fit();
+    if (min !== DEFAULT_MIN_FONT_PX) elementMin.set(element, min);
+    const capacity = fitSlotCapacityEm(element);
+    if (capacity > 0 && estimatedFitWidthEm(text) <= capacity && isEnvSafe()) {
+      if (fittedElements.size > 0) resetElement(element);
+      return;
+    }
+    const fit = () => { fitElement(element, min); };
+    const measured = fitElement(element, min);
     const root = element.closest('.reading-amount, li, .player-card, .totals, dl, .report-summary, .sheet, .workspace') ?? element.parentElement;
-    return root ? observeRoot(root, fit) : undefined;
+    const stop = root ? observeRoot(root, fit, measured) : undefined;
+    return () => {
+      stop?.();
+      fittedElements.delete(element);
+    };
   }, [text, min, refit]);
   return <Tag ref={ref as never} className={`fit-text ${className}`} data-testid={testId}>{text}</Tag>;
+}
+
+export function FitText(props: FitTextProps) {
+  const { text, className = '', as: Tag = 'span', testId, min = DEFAULT_MIN_FONT_PX } = props;
+  if (min === DEFAULT_MIN_FONT_PX) {
+    const capacity = staticSlotCapacityEm(className);
+    if (capacity > 0 && estimatedFitWidthEm(text) <= capacity && isEnvSafe()) {
+      return <Tag className={`fit-text ${className}`} data-testid={testId}>{text}</Tag>;
+    }
+  }
+  return <MeasuredFitText {...props} />;
 }
 
 export function PBChip() {
