@@ -14,9 +14,9 @@ Session time is server state. A timer can start manually or with the first buy-i
 
 ## How to get to it (user POV)
 
-- Choose `Start timer` beside the session timer in a new game.
+- Choose `Start timer` beside the session status in a new game.
 - Alternatively record the game's first buy-in.
-- Choose `Session menu` → `Correct times`, edit `Started at` and `Ended at`, then `Save timing`.
+- Tap elapsed time or choose `Session menu` → `Correct times`, edit `Started at` and `Ended at`, then `Save timing`.
 - After Undo leaves no buy-ins, use the lasting `Correct times` line below the timer, even after the toast disappears or the page reloads. The focused follow-up recipe in [the feature map](README.md#ready-to-close-and-lasting-timer-follow-ups) proves this path.
 - Close through the ready-to-close card or `Session menu` → `Close session`.
 
@@ -40,7 +40,7 @@ export default async function ({ page, context, browser, baseURL, runId, step, c
   await page.goto('/');
   await workspaceReady(page);
   await newSession(page, 'Verify manual timer');
-  await expect(page.getByTestId('session-timer')).toHaveText('Timer not started');
+  await expect(page.getByRole('button', { name: 'Start timer', exact: true })).toBeVisible();
   await step('timer-manual-start-before');
   await page.getByRole('button', { name: 'Start timer', exact: true }).click();
   await expect(page.getByTestId('session-timer')).toContainText('Playing time');
@@ -62,7 +62,8 @@ export default async function ({ page, context, browser, baseURL, runId, step, c
     await expect(other.getByTestId('session-timer')).toContainText('Playing time');
     expect((await call<SessionState>(other, `/sessions/${sessionId}`)).session.started_at).toBe(started);
     await step('timer-live-after-reload-and-other-context');
-    await menu(page, 'Correct times');
+    await page.getByTestId('session-timer').click();
+    await expect(page.getByRole('dialog', { name: 'Correct times' })).toBeVisible();
     const corrected = new Date(Date.parse(started) - 3600000).toISOString();
     await typeInput(page.getByLabel('Started at', { exact: true }), corrected.slice(0, 19));
     await typeInput(page.getByLabel('Ended at', { exact: true }), new Date(Date.parse(corrected) - 1000).toISOString().slice(0, 19));

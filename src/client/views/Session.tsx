@@ -4,10 +4,10 @@ import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, typ
 import type { EntryKind, LedgerEntry, PaymentMethod, PlayerState, SessionState } from '../../domain/session';
 import { MAX_MINOR, currencyExponent, parseMoney } from '../../domain/money';
 import { moneyOptions } from '../money-options';
-import { retainedTimerStart } from '../undo-timing';
+import { SessionOverview } from './SessionOverview';
 import { draftKey, enqueue } from '../data';
 import { amountPlaceholder, decimal, duration, entryLabels, entryNouns, DraftRecovery, ErrorText, methodLabel, money, resultCurrencyDecimal, resultMoney, resultNumber, revealField, Sheet, useClient, useDraft, useEntryTime, useFormBusy, useRevealError } from './common';
-import { ChevronDownIcon, ChevronRightIcon, FitText, MoreIcon, PlayerAvatar, PlusIcon, EmptyState, StatusText } from './ui';
+import { ChevronRightIcon, FitText, PlayerAvatar, EmptyState, StatusText } from './ui';
 
 export type DisplayMode = 'total' | 'hourly' | 'blinds';
 function resultText(player: Extract<PlayerState, { state: 'cashed_out' }>, currency: string, mode: DisplayMode) {
@@ -31,24 +31,6 @@ function balanceText(player: PlayerState, currency: string) {
   const balance = BigInt(player.balance_minor);
   return balance === 0n ? 'Paid up' : balance > 0n ? `Owes bank ${money(player.balance_minor, currency)}` : `Bank owes ${money(String(-balance), currency)}`;
 }
-function clock(value: bigint) {
-  const seconds = value / 1000n;
-  return `${seconds / 3600n}:${String((seconds % 3600n) / 60n).padStart(2, '0')}:${String(seconds % 60n).padStart(2, '0')}`;
-}
-function Timer({ state, unknownStart }: { state: SessionState; unknownStart: boolean }) {
-  const [tick, setTick] = useState(0);
-  const loaded = useRef(performance.now());
-  const running = state.timing.elapsed_ms !== null && state.session.ended_at === null;
-  useEffect(() => { loaded.current = performance.now(); setTick(0); }, [state.server_now]);
-  useEffect(() => {
-    if (!running) return;
-    const timer = window.setInterval(() => setTick(Math.max(0, Math.floor(performance.now() - loaded.current))), 1000);
-    return () => clearInterval(timer);
-  }, [running]);
-  if (state.timing.elapsed_ms === null) return unknownStart ? <span data-testid="session-timer" className="meta-item timer">Start time unknown</span> : null;
-  const elapsed = BigInt(state.timing.elapsed_ms) + (running ? BigInt(tick) : 0n);
-  return <span data-testid="session-timer" className="meta-item timer"><span className="sr-only">{running ? 'Playing time ' : 'Finished, played '}</span>{running ? clock(elapsed) : duration(String(elapsed))}</span>;
-}
 let measureCanvas: CanvasRenderingContext2D | null | undefined;
 function textMeasureContext() {
   if (measureCanvas === undefined) measureCanvas = document.createElement('canvas').getContext('2d');
@@ -56,13 +38,10 @@ function textMeasureContext() {
 }
 
 export const SessionView = memo(function SessionView({ state, viewer = false, tableVisible = true }: { state: SessionState; viewer?: boolean; tableVisible?: boolean }) {
-  const { open, openSessions } = useClient();
+  const { open } = useClient();
   const [mode, setMode] = useState<DisplayMode>(() => (localStorage.getItem('pb-display') as DisplayMode) || 'total');
   const settings = state.session;
   const currency = settings.currency;
-  const unknownStart = settings.started_at === null && state.players.some(player => player.buy_in_count > 0);
-  const status = settings.status === 'open' ? 'In progress' : settings.closed_balanced ? 'Closed · chips balanced' : 'Closed · chip discrepancy';
-  const info = [new Date(`${settings.played_on}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }), settings.location, settings.game, currency, settings.big_blind_minor ? `${money(settings.big_blind_minor, currency)} BB` : null].filter(Boolean).join(' · ');
   const label = useMemo(() => playerLabels(state.players), [state.players]);
   // Re-entry hides the final result, not an earlier cash-out. Its amount can be zero.
   const returned = useMemo(() => {
@@ -72,14 +51,7 @@ export const SessionView = memo(function SessionView({ state, viewer = false, ta
   const hasResults = state.players.some(player => player.state === 'cashed_out');
   const readyToClose = !viewer && settings.status === 'open' && hasResults && !state.players.some(player => player.state === 'playing');
   const unsettled = state.players.filter(player => BigInt(player.balance_minor) !== 0n).length;
-  const retainedTimer = !viewer ? retainedTimerStart(state) : null;
   const actions = !viewer && settings.status === 'open';
-  const chips = state.totals.on_table_minor ?? state.totals.discrepancy_minor ?? '0';
-  const collect = state.totals.owed_to_banker_minor, pay = state.totals.owed_by_banker_minor;
-  const totalIn = state.totals.total_in_minor, totalOut = state.totals.total_out_minor;
-  const discrepant = state.totals.on_table_minor === null && state.totals.discrepancy_minor !== null && state.totals.discrepancy_minor !== '0';
-  const totalsOversize = [collect, pay, chips].some(value => money(value, currency).length > 12);
-  const heroOversize = [totalIn, totalOut].some(value => money(value, currency).length > 13);
   const playersRef = useRef<HTMLElement>(null);
   const modesRef = useRef<HTMLDivElement>(null);
   const [crowded, setCrowded] = useState('');
@@ -203,33 +175,9 @@ export const SessionView = memo(function SessionView({ state, viewer = false, ta
     return () => observer?.disconnect();
   }, [layoutSignature, mode, actions, viewer, currency]);
   useEffect(() => { if (hasResults) return; const active = document.activeElement; if (!(active instanceof HTMLElement) || !modesRef.current?.contains(active)) return; const target = document.querySelector<HTMLElement>('.section-heading .text-button'); if (target) target.focus(); else active.blur(); }, [hasResults]);
-  const titleWords = settings.name.trim().split(/\s+/);
-  const titleTail = titleWords.length > 1 ? titleWords.pop()! : '';
-  const titleHead = titleWords.join(' ') + (titleTail ? ' ' : '');
   function display(next: DisplayMode) { setMode(next); localStorage.setItem('pb-display', next); }
   return <div className="session-board">
-    <div className="session-overview">
-      <header className="session-heading">
-        <div className="session-heading-text">
-          <h1 aria-label={settings.name} title={settings.name}>{viewer ? <span className="session-title">{settings.name}</span> : <button className="session-title" data-testid={`session-tab-${settings.id}`} aria-label="Switch session" onClick={openSessions}><span className="session-title-text"><span className="session-title-head">{titleHead}</span><span className="session-title-end">{titleTail}{'\u2060'}<ChevronDownIcon /></span></span></button>}</h1>
-        </div>
-        {!viewer && <div className="session-heading-actions"><button className={`icon-button${settings.status === 'closed' ? ' closed-session-new' : ''}`} aria-label="New session" title="New session" onClick={() => open({ kind: 'new' })}><PlusIcon /></button><button className="icon-button" aria-label="Session menu" title="Session menu" onClick={() => open({ kind: 'menu' })}><MoreIcon /></button></div>}
-        <p className="session-meta"><span className="meta-item meta-info" title={info}>{info}</span><span className="meta-item status-line">{status}</span><Timer state={state} unknownStart={unknownStart} />{!viewer && (unknownStart ? <button className="text-button meta-action" onClick={() => open({ kind: 'timing' })}>Correct times</button> : settings.started_at === null && settings.status === 'open' && <StartTimer />)}</p>
-        {retainedTimer && <p className="retained-timer-notice" data-testid="retained-timer-notice">Timer started {new Date(retainedTimer).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · <button className="text-button" onClick={() => open({ kind: 'timing' })}>Correct times</button></p>}
-      </header>
-      <section className={`totals${totalsOversize ? ' oversize' : ''}${heroOversize ? ' hero-oversize' : ''}`} aria-label="Session totals" data-testid="totals">
-        <div className="totals-hero">
-          <div><span className="totals-label">Total bought in</span><FitText as="b" className="money-value totals-hero-amount" text={money(totalIn, currency)} /></div>
-          <div><span className="totals-label">Total cashed out</span><FitText as="b" className="money-value totals-hero-amount" text={money(totalOut, currency)} /></div>
-        </div>
-        <div className="totals-strip">
-          <div><span className="totals-label">To collect</span><FitText as="strong" className={`money-value totals-amount${BigInt(collect) > 0n ? ' collect' : ' settled'}`} text={money(collect, currency)} /></div>
-          <div><span className="totals-label">To pay</span><FitText as="strong" className={`money-value totals-amount${BigInt(pay) > 0n ? ' pay' : ' settled'}`} text={money(pay, currency)} /></div>
-          <div><span className="totals-label">{state.totals.on_table_minor !== null ? 'Chips in play' : 'Chip difference'}</span><FitText as="strong" className={`money-value totals-chips-value${discrepant ? ' discrepant' : ''}`} text={money(chips, currency)} /></div>
-        </div>
-        {discrepant && <p className="hint discrepancy-note">Returned chips differ from bought chips. Payments are separate.</p>}
-      </section>
-    </div>
+    <SessionOverview state={state} viewer={viewer} />
     <div className="session-table">{readyToClose && <button className="ready-to-close" data-testid="ready-to-close" onClick={() => open({ kind: 'close' })}><span>Everyone has cashed out · Close session{unsettled > 0 ? ` · ${unsettled} unsettled` : ''}</span><ChevronRightIcon /></button>}
       {!state.players.length ? viewer ? <EmptyState title="Waiting for players">Players appear when the banker seats them.</EmptyState>
         : !actions ? <EmptyState title="No players in this game">Reopen to make changes.</EmptyState>
@@ -284,10 +232,6 @@ export const SessionView = memo(function SessionView({ state, viewer = false, ta
     <Activity state={state} />
   </div>;
 });
-function StartTimer() {
-  const { state, mutate, notify } = useClient();
-  return <button className="text-button meta-action" onClick={() => { void mutate(`/api/sessions/${state!.session.id}/start`, { op_id: crypto.randomUUID() }).catch(error => notify(error.message)); }}>Start timer</button>;
-}
 const entryTimeFormat = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
 type EntryMark = 'live' | 'void' | 'hidden' | 'deleted' | 'removed' | 'voided';
 export function entryMarks(entries: LedgerEntry[]) {

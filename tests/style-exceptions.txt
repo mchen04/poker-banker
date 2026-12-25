@@ -30,7 +30,6 @@ style.css .cancel-draft-card .cancel-draft-player { font-weight: 650 }
 style.css .cancel-draft-card { border: 1px solid var(--line) }
 style.css .cancel-draft-error strong { font-weight: 650 }
 style.css .cancel-draft-error { border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent) }
-style.css .chip-history { border-top: 1px solid var(--line) }
 style.css .chip-line button.chip-remove svg { width: 20px; height: 20px }
 style.css .chip-line { border-top: 1px solid var(--line) }
 style.css .chip-line, .money-fields > *, .form-body > *, .sheet-fields > *, .photo-fields > *, .photo-review-media > *, .photo-review-lines > *, .sheet .segmented, .sheet details { scroll-margin-top: 8px }
@@ -216,11 +215,8 @@ style.css .segments { gap: 2px; padding: 3px; box-shadow: inset 0 0 0 1px var(--
 style.css .session-choice .icon { width: 18px; height: 18px }
 style.css .session-choice small { margin-top: 2px }
 style.css .session-choice-name { font-weight: 600 }
-style.css .session-heading-actions { margin-right: -10px }
 style.css .session-list button.session-choice { min-height: 64px; box-shadow: inset 0 0 0 1px var(--line); font-weight: 400 }
 style.css .session-list button.session-choice[aria-current='true'] { box-shadow: inset 0 0 0 1px var(--accent-border), var(--elevation-1) }
-style.css .session-meta { row-gap: 2px; min-height: 20px }
-style.css .session-title .icon { width: 20px; height: 20px; vertical-align: -3px }
 style.css .setting-pair .setting-label, .setting-stack .setting-label { font-weight: 600 }
 style.css .setting-pair .setting-row select, .form-body .setting-stack .setting-row select { padding-right: 36px; background-position: right 10px center }
 style.css .setting-pair { grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)) }
@@ -295,8 +291,6 @@ style.css .stack-tag-rail { height: 26px; margin: 0 0 2px }
 style.css .stack-tag-rail.is-flow { gap: 3px; min-height: 26px }
 style.css .stack-tag.is-removed { opacity: .45 }
 style.css .stack-tag.is-selected, .stack-badge.is-selected { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--selected-ring) }
-style.css .status-line + .timer::before { font-weight: 400 }
-style.css .status-line { font-weight: 600 }
 style.css .status-pill { min-height: 32px; font-weight: 650 }
 style.css .sticky-action > p.warning-text { font-weight: 600 }
 style.css .sticky-action { z-index: 1 }
@@ -305,16 +299,6 @@ style.css .summary-label { margin-bottom: 2px; font-weight: 600 }
 style.css .summary-value { font-weight: 700; letter-spacing: -.02em }
 style.css .timing-history li { gap: 2px; border-bottom: 1px solid var(--line) }
 style.css .timing-history strong { font-weight: 600 }
-style.css .totals strong { font-weight: 700; letter-spacing: -.01em }
-style.css .totals { border: 1px solid var(--line) }
-style.css .totals-amount, .totals-chips-value { margin-top: 1px }
-style.css .totals-chips-value { font-weight: 600 }
-style.css .totals-hero > div + div { border-left: 1px solid var(--line) }
-style.css .totals-hero { padding: 6px 0 4px }
-style.css .totals-hero-amount { line-height: 1.625rem; font-weight: 650; letter-spacing: -.02em }
-style.css .totals-label { font-weight: 600 }
-style.css .totals-strip { border-top: 1px solid var(--line) }
-style.css .totals.skeleton-card { gap: 2px var(--space-3); padding: 6px var(--space-3) 4px }
 style.css .uncertain-note { gap: 2px }
 style.css .update-banner { font-weight: 600 }
 style.css .viewer-label { padding: 2px var(--space-3); box-shadow: inset 0 0 0 1px var(--line); font-weight: 600 }
