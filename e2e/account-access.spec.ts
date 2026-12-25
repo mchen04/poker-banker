@@ -298,8 +298,8 @@ test('account guards show danger errors clearly and sign-out keeps its unsent wa
   await confirm.click();
 
   const authMain = page.locator('main.auth');
-  const retainedAlert = authMain.getByRole('alert');
-  await expect(retainedAlert).toContainText('Signed out. New local work was retained.');
+  const retainedAlert = authMain.getByRole('alert').filter({ hasText: 'Signed out. New local work was retained.' });
+  await expect(retainedAlert).toBeVisible();
   const alertBox = (await retainedAlert.boundingBox())!;
   expect(alertBox.x).toBe(16);
   expect(alertBox.y).toBeGreaterThanOrEqual(59);
