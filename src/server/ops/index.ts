@@ -70,5 +70,6 @@ export * from './paging.js';
 export { runSessionGet, runSessionsDeleted, runSessionsList, type DeletedSessionSummary, type SessionSummary } from './sessions.js';
 export { runPlayersDeleted, runPlayersList, type DeletedPlayerSummary } from './players.js';
 export type { EntryListItem } from './entries.js';
-export type { ProposalApprovalResult, ProposalRecord, ProposalStatus, ProposalSummary } from './proposals.js';
+export type { ProposalApprovalResult, ProposalRecord, ProposalStatus, ProposalSummary, ProposalUndoResult } from './proposals.js';
 export type { ProposalPreview, ProposalStep, ProposalStepFailure, ProposalWarning, ProposalWarningCode } from './proposal-engine.js';
+export type { ProposalUndoSnapshot, UndoActionResult, UndoChangeConflict, UndoStepRecord } from './proposal-undo.js';

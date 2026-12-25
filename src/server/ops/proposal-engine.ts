@@ -7,6 +7,7 @@ import { ApiError, ZodError } from '../errors.js';
 import { loadSession, lockPlayers, playerRecord, recordName, type PlayerRecord } from '../store.js';
 import { entryOps } from './entries.js';
 import { playerOps } from './players.js';
+import type { ProposalUndoSnapshot, UndoPlayerSnapshot, UndoStepRecord } from './proposal-undo.js';
 import { seatOps } from './seats.js';
 import { sessionOps } from './sessions.js';
 
@@ -109,7 +110,7 @@ export type StepExecResult = {
 export type RunProposalSuccess = {
   ok: true; effective_steps: ProposalStep[]; preview: ProposalPreview; warnings: ProposalWarning[];
   step_results: StepExecResult[]; touched_sessions: { id: string; before_revision: string | null; after_revision: string }[];
-  touched_players: { id: string }[];
+  touched_players: { id: string }[]; undo_snapshot: ProposalUndoSnapshot;
 };
 export type RunProposalResult = RunProposalSuccess | { ok: false; failure: ProposalStepFailure };
 
@@ -281,12 +282,22 @@ export async function runProposalSteps(
   const createdSessions = new Map<string, string>(), createdPlayers = new Map<string, string>(), createdEntries = new Set<string>();
   const preSessions = new Map<string, PreSessionSnapshot>(), prePlayers = new Map<string, PrePlayerSnapshot>(), preEntries = new Map<string, PreEntrySnapshot>();
   const finalSessions = new Map<string, SessionState>(), finalPlayers = new Map<string, PlayerRecord>();
+  const undoPlayerBefore = new Map<string, UndoPlayerSnapshot['before']>(), undoPlayerAfter = new Map<string, UndoPlayerSnapshot['after']>();
+  const undoSteps: UndoStepRecord[] = [];
   const stepPreviews: StepPreview[] = [], warnings: ProposalWarning[] = [], stepResults: StepExecResult[] = [];
   const normSession = (id: string) => createdSessions.get(id) ?? id;
   const normPlayer = (id: string) => createdPlayers.get(id) ?? id;
 
   const capturePreSession = (s: SessionState) => { if (!createdSessions.has(s.session.id) && !preSessions.has(s.session.id)) preSessions.set(s.session.id, snapshotPreSession(s)); };
-  const capturePrePlayer = (p: PlayerRecord) => { if (!createdPlayers.has(p.id) && !prePlayers.has(p.id)) prePlayers.set(p.id, { id: p.id, display_name: p.display_name, deleted: p.deleted_at != null }); };
+  const captureUndoPlayer = (p: PlayerRecord) => {
+    const snap = { display_name: p.display_name, deleted: p.deleted_at != null };
+    if (!undoPlayerBefore.has(p.id)) undoPlayerBefore.set(p.id, createdPlayers.has(p.id) ? null : snap);
+    undoPlayerAfter.set(p.id, snap);
+  };
+  const capturePrePlayer = (p: PlayerRecord) => {
+    if (!createdPlayers.has(p.id) && !prePlayers.has(p.id)) prePlayers.set(p.id, { id: p.id, display_name: p.display_name, deleted: p.deleted_at != null });
+    captureUndoPlayer(p);
+  };
   const pushWarning = (w: ProposalWarning) => warnings.push(w);
 
   const checkDuplicateRosterName = async (displayName: string, excludeId: string, idx: number, stepName: string | null) => {
@@ -324,13 +335,19 @@ export async function runProposalSteps(
 
       let beforeSession: SessionState | null = null, beforePlayer: PlayerRecord | null = null;
       let renameSessionIds: string[] = [], restoreSeatedIds: string[] = [];
+      let autoRestoredPlayers: { id: string; before_deleted_at: string }[] = [];
+      let seatBeforeRemovalId: string | null = null, seatBeforeRemovedAt: string | null = null, seatBeforePlayerDeletedAt: string | null = null;
 
       if (step.op === 'sessions.delete' || step.op === 'sessions.restore') {
         beforeSession = await loadSession(db, bankerId, parsedInput.id as string, true);
         capturePreSession(beforeSession);
         if (step.op === 'sessions.restore') {
           restoreSeatedIds = beforeSession.players.map(p => p.id);
-          for (const pid of restoreSeatedIds) capturePrePlayer(await playerRecord(db, bankerId, pid, true));
+          for (const pid of restoreSeatedIds) {
+            const pRec = await playerRecord(db, bankerId, pid, true);
+            capturePrePlayer(pRec);
+            if (pRec.deleted_at !== null) autoRestoredPlayers.push({ id: pid, before_deleted_at: pRec.deleted_at });
+          }
         }
       } else if (step.op.startsWith('sessions.') && step.op !== 'sessions.create') {
         beforeSession = await loadSession(db, bankerId, parsedInput.id as string, false);
@@ -338,10 +355,25 @@ export async function runProposalSteps(
       } else if (step.op.startsWith('seats.') || step.op.startsWith('entries.')) {
         beforeSession = await loadSession(db, bankerId, parsedInput.session_id as string, false);
         capturePreSession(beforeSession);
-        if (typeof parsedInput.player_id === 'string') capturePrePlayer(await playerRecord(db, bankerId, parsedInput.player_id, step.op === 'seats.restore'));
+        if (typeof parsedInput.player_id === 'string') {
+          const pRec = await playerRecord(db, bankerId, parsedInput.player_id, step.op === 'seats.restore');
+          capturePrePlayer(pRec);
+          if (step.op === 'seats.restore') {
+            seatBeforePlayerDeletedAt = pRec.deleted_at;
+            seatBeforeRemovedAt = beforeSession.removed_players.find(p => p.id === pRec.id)?.removed_at ?? null;
+            const remRow = await db.query<{ id: string }>(
+              'SELECT id FROM session_player_removals WHERE session_id = $1 AND player_id = $2 AND banker_id = $3 AND restored_at IS NULL LIMIT 1',
+              [parsedInput.session_id, pRec.id, bankerId],
+            );
+            seatBeforeRemovalId = remRow.rows[0]?.id ?? null;
+          }
+        }
         if (typeof parsedInput.entry_id === 'string') {
           const targetEntry = beforeSession.entries.find(e => e.id === parsedInput.entry_id);
-          if (targetEntry && !preEntries.has(targetEntry.id) && !createdEntries.has(targetEntry.id)) preEntries.set(targetEntry.id, snapshotPreEntry(beforeSession, targetEntry));
+          if (targetEntry) {
+            if (!preEntries.has(targetEntry.id) && !createdEntries.has(targetEntry.id)) preEntries.set(targetEntry.id, snapshotPreEntry(beforeSession, targetEntry));
+            captureUndoPlayer(await playerRecord(db, bankerId, targetEntry.player_id, true));
+          }
         }
       } else if (step.op === 'players.rename') {
         beforePlayer = await playerRecord(db, bankerId, parsedInput.id as string, false);
@@ -372,21 +404,27 @@ export async function runProposalSteps(
         resultPlayerId = afterPlayer.id;
         if (step.op === 'players.create') createdPlayers.set(afterPlayer.id, `new:player:${i}`);
         finalPlayers.set(afterPlayer.id, afterPlayer);
+        captureUndoPlayer(afterPlayer);
         playerMeta = { ref: normPlayer(afterPlayer.id), display_name: afterPlayer.display_name };
         exported = { primary: { kind: 'player', id: afterPlayer.id }, fields: { player_id: { kind: 'player', id: afterPlayer.id } } };
         if (step.op === 'players.create') {
           summary = `Create roster player "${afterPlayer.display_name}"`;
           amounts = { display_name: afterPlayer.display_name };
+          undoSteps.push({ op: 'players.create', step_index: i, player_id: afterPlayer.id });
           await checkDuplicateRosterName(afterPlayer.display_name, afterPlayer.id, i, stepName);
         } else if (step.op === 'players.rename') {
           summary = `Rename player "${beforePlayer!.display_name}" to "${afterPlayer.display_name}"`;
           amounts = { before_display_name: beforePlayer!.display_name, after_display_name: afterPlayer.display_name, touched_session_count: renameSessionIds.length };
+          undoSteps.push({ op: 'players.rename', step_index: i, player_id: afterPlayer.id, before_display_name: beforePlayer!.display_name, after_display_name: afterPlayer.display_name, affected_session_ids: renameSessionIds });
           for (const sid of renameSessionIds) finalSessions.set(sid, await loadSession(db, bankerId, sid, false));
           await checkDuplicateRosterName(afterPlayer.display_name, afterPlayer.id, i, stepName);
         } else {
           const del = step.op === 'players.delete';
           summary = `${del ? 'Delete' : 'Restore'} roster player "${afterPlayer.display_name}"`;
           amounts = { display_name: afterPlayer.display_name, deleted: del };
+          undoSteps.push(del
+            ? { op: 'players.delete', step_index: i, player_id: afterPlayer.id }
+            : { op: 'players.restore', step_index: i, player_id: afterPlayer.id, before_deleted_at: beforePlayer!.deleted_at! });
         }
       } else {
         const after = rawOutput as SessionState;
@@ -404,16 +442,23 @@ export async function runProposalSteps(
         if (step.op === 'sessions.create') {
           summary = `Create game "${after.session.name}" (${after.session.played_on}, ${currency})`;
           amounts = { name: after.session.name, played_on: after.session.played_on, currency, location: after.session.location, game: after.session.game, big_blind_minor: after.session.big_blind_minor };
+          undoSteps.push({ op: 'sessions.create', step_index: i, session_id: sid });
         } else if (step.op === 'sessions.update') {
           summary = `Update game "${after.session.name}"`;
           const pick = (s: SessionState) => ({ name: s.session.name, played_on: s.session.played_on, location: s.session.location, game: s.session.game, big_blind_minor: s.session.big_blind_minor });
-          amounts = { before: pick(beforeSession!), after: pick(after) };
+          const beforeFields = pick(beforeSession!), afterFields = pick(after);
+          amounts = { before: beforeFields, after: afterFields };
+          undoSteps.push({ op: 'sessions.update', step_index: i, session_id: sid, details_changed: parsedInput.location !== undefined || parsedInput.game !== undefined || parsedInput.big_blind_minor !== undefined, before: beforeFields, after: afterFields });
         } else if (step.op === 'sessions.start') {
           summary = `Start timer for "${after.session.name}"`;
           amounts = { started_at: after.session.started_at };
+          undoSteps.push({ op: 'sessions.start', step_index: i, session_id: sid, before: { started_at: beforeSession!.session.started_at, ended_at: beforeSession!.session.ended_at }, after: { started_at: after.session.started_at, ended_at: after.session.ended_at } });
         } else if (step.op === 'sessions.timing') {
           summary = `Update timing for "${after.session.name}"`;
-          amounts = { before: { started_at: beforeSession!.session.started_at, ended_at: beforeSession!.session.ended_at }, after: { started_at: after.session.started_at, ended_at: after.session.ended_at } };
+          const beforeT = { started_at: beforeSession!.session.started_at, ended_at: beforeSession!.session.ended_at };
+          const afterT = { started_at: after.session.started_at, ended_at: after.session.ended_at };
+          amounts = { before: beforeT, after: afterT };
+          undoSteps.push({ op: 'sessions.timing', step_index: i, session_id: sid, before: beforeT, after: afterT });
         } else if (step.op === 'sessions.close') {
           const disc = after.totals.discrepancy_minor ?? '0', discVal = BigInt(disc);
           summary = discVal === 0n
@@ -424,6 +469,7 @@ export async function runProposalSteps(
             discrepancy_minor: disc, closed_balanced: after.session.closed_balanced,
             owed_to_banker_minor: after.totals.owed_to_banker_minor, owed_by_banker_minor: after.totals.owed_by_banker_minor, ended_at: after.session.ended_at,
           };
+          undoSteps.push({ op: 'sessions.close', step_index: i, session_id: sid, before_ended_at: beforeSession!.session.ended_at, after_ended_at: after.session.ended_at });
           if (discVal !== 0n) {
             const dir = discVal < 0n ? 'shortfall' : 'surplus';
             pushWarning({
@@ -448,11 +494,13 @@ export async function runProposalSteps(
         } else if (step.op === 'sessions.reopen') {
           summary = `Reopen "${after.session.name}"`;
           amounts = { reason: parsedInput.reason, before_status: 'closed', after_status: 'open' };
+          undoSteps.push({ op: 'sessions.reopen', step_index: i, session_id: sid, before_closed_at: beforeSession!.session.closed_at!, before_closed_balanced: beforeSession!.session.closed_balanced!, before_ended_at: beforeSession!.session.ended_at });
         } else if (step.op === 'sessions.share') {
           const action = parsedInput.action as 'enable' | 'rotate' | 'disable';
           const beforeEnabled = beforeSession!.session.share_token !== null, afterEnabled = after.session.share_token !== null;
           summary = `${action === 'enable' ? 'Enable' : action === 'rotate' ? 'Rotate' : 'Disable'} viewer link for "${after.session.name}"`;
           amounts = { action, before_enabled: beforeEnabled, after_enabled: afterEnabled, rotated: action === 'rotate' };
+          undoSteps.push({ op: 'sessions.share', step_index: i, session_id: sid, before_share_token: beforeSession!.session.share_token, action });
           pushWarning({
             code: 'share_link_change', severity: 'warn', step_index: i, step_name: stepName,
             message: action === 'rotate' ? `Rotates read-only viewer link for "${after.session.name}"; prior link will stop working.` : `${action === 'enable' ? 'Enables' : 'Disables'} read-only viewer link for "${after.session.name}".`,
@@ -465,6 +513,7 @@ export async function runProposalSteps(
           const beforeShared = beforeSession!.session.share_token !== null;
           summary = `Delete game "${after.session.name}" (${beforeSession!.players.length} seated, ${liveCount} live entries)`;
           amounts = { status: beforeSession!.session.status, seated_player_count: beforeSession!.players.length, live_entry_count: liveCount, owed_to_banker_minor: String(owedTo), owed_by_banker_minor: String(owedBy), before_sharing_enabled: beforeShared };
+          undoSteps.push({ op: 'sessions.delete', step_index: i, session_id: sid, before_had_share: beforeShared });
           if (owedTo > 0n || owedBy > 0n) {
             pushWarning({
               code: 'unsettled_debt_delete', severity: 'danger', step_index: i, step_name: stepName,
@@ -482,24 +531,39 @@ export async function runProposalSteps(
             });
           }
         } else if (step.op === 'sessions.restore') {
-          for (const pid of restoreSeatedIds) finalPlayers.set(pid, await playerRecord(db, bankerId, pid, true));
+          for (const pid of restoreSeatedIds) {
+            const afterP = await playerRecord(db, bankerId, pid, true);
+            finalPlayers.set(pid, afterP);
+            captureUndoPlayer(afterP);
+          }
           summary = `Restore game "${after.session.name}" (viewer link stays disabled)`;
           amounts = { deleted: false, sharing_enabled: false, seated_player_count: after.players.length };
+          undoSteps.push({ op: 'sessions.restore', step_index: i, session_id: sid, before_deleted_at: beforeSession!.session.deleted_at!, auto_restored_players: autoRestoredPlayers });
         } else if (step.op === 'seats.add') {
           const createdNew = typeof parsedInput.new_player_name === 'string';
           const seated = createdNew ? after.players.find(p => !beforePlayerIds.has(p.id))! : after.players.find(p => p.id === parsedInput.player_id)!;
           resultPlayerId = seated.id;
-          if (createdNew) { createdPlayers.set(seated.id, `new:player:${i}`); finalPlayers.set(seated.id, await playerRecord(db, bankerId, seated.id, false)); }
+          if (createdNew) {
+            createdPlayers.set(seated.id, `new:player:${i}`);
+            const newP = await playerRecord(db, bankerId, seated.id, false);
+            finalPlayers.set(seated.id, newP);
+            captureUndoPlayer(newP);
+          }
           playerMeta = { ref: normPlayer(seated.id), display_name: seated.display_name };
           exported = { primary: { kind: 'player', id: seated.id }, fields: { player_id: { kind: 'player', id: seated.id }, session_id: { kind: 'session', id: sid } } };
           summary = `${createdNew ? 'Create and seat new player' : 'Seat'} "${seated.display_name}" in "${after.session.name}"`;
           amounts = { created_new_player: createdNew, display_name: seated.display_name };
+          undoSteps.push({ op: 'seats.add', step_index: i, session_id: sid, player_id: seated.id, created_new_player: createdNew });
           if (createdNew) await checkDuplicateRosterName(seated.display_name, seated.id, i, stepName);
         } else if (step.op === 'seats.remove') {
           const pid = parsedInput.player_id as string, prev = beforeSession!.players.find(p => p.id === pid)!, dir = balanceDirection(prev.balance_minor);
           resultPlayerId = pid;
           playerMeta = { ref: normPlayer(pid), display_name: prev.display_name };
           exported = { primary: { kind: 'player', id: pid }, fields: { player_id: { kind: 'player', id: pid }, session_id: { kind: 'session', id: sid } } };
+          const removalId = addedEntries[0]?.removal_id
+            ?? (await db.query<{ id: string }>('SELECT id FROM session_player_removals WHERE session_id = $1 AND player_id = $2 AND banker_id = $3 AND restored_at IS NULL LIMIT 1', [sid, pid, bankerId])).rows[0]!.id;
+          const voidedOrigIds = addedEntries.filter(e => e.voids_entry_id !== null).map(e => e.voids_entry_id!).reverse();
+          undoSteps.push({ op: 'seats.remove', step_index: i, session_id: sid, player_id: pid, removal_id: removalId, voided_entry_ids: voidedOrigIds });
           summary = `Remove "${prev.display_name}" from "${after.session.name}" (voids ${addedEntries.length} entries)`;
           amounts = { voided_entry_count: addedEntries.length, balance_before_minor: prev.balance_minor, balance_direction: dir, bought_in_minor: prev.bought_in_minor, cashed_out_minor: prev.cashed_out_minor };
           if (BigInt(prev.balance_minor) !== 0n) {
@@ -513,9 +577,16 @@ export async function runProposalSteps(
         } else if (step.op === 'seats.restore') {
           const pid = parsedInput.player_id as string, restored = after.players.find(p => p.id === pid)!;
           resultPlayerId = pid;
-          finalPlayers.set(pid, await playerRecord(db, bankerId, pid, false));
+          const afterP = await playerRecord(db, bankerId, pid, false);
+          finalPlayers.set(pid, afterP);
+          captureUndoPlayer(afterP);
           playerMeta = { ref: normPlayer(pid), display_name: restored.display_name };
           exported = { primary: { kind: 'player', id: pid }, fields: { player_id: { kind: 'player', id: pid }, session_id: { kind: 'session', id: sid } } };
+          undoSteps.push({
+            op: 'seats.restore', step_index: i, session_id: sid, player_id: pid,
+            removal_id: seatBeforeRemovalId!, before_removed_at: seatBeforeRemovedAt!,
+            before_player_deleted_at: seatBeforePlayerDeletedAt, created_restored_entry_ids: addedEntries.map(e => e.id).reverse(),
+          });
           summary = `Restore "${restored.display_name}" to "${after.session.name}" (${addedEntries.length} entries restored)`;
           amounts = { restored_entry_count: addedEntries.length, balance_after_minor: restored.balance_minor, balance_direction: balanceDirection(restored.balance_minor) };
         } else if (step.op === 'entries.add') {
@@ -529,11 +600,17 @@ export async function runProposalSteps(
             primary: { kind: 'entry', id: primary.id },
             fields: { entry_id: { kind: 'entry', id: primary.id }, ...(paired ? { payment_entry_id: { kind: 'entry', id: paired.id } } : {}), session_id: { kind: 'session', id: sid }, player_id: { kind: 'player', id: pid } },
           };
+          const autoStarted = beforeSession!.session.started_at === null && after.session.started_at !== null;
+          undoSteps.push({
+            op: 'entries.add', step_index: i, session_id: sid, player_id: pid,
+            created_entry_ids: paired ? [primary.id, paired.id] : [primary.id],
+            auto_started_timer: autoStarted, before_ended_at: beforeSession!.session.ended_at, after_started_at: after.session.started_at,
+          });
           const methodLabel = paired?.method ?? primary.method;
           summary = `${kind} ${formatMoney(BigInt(primary.amount_minor), currency)} for "${afterP.display_name}"${methodLabel ? ` (${methodLabel}; records money only)` : ''}`;
           amounts = { kind, amount_minor: primary.amount_minor, direction: MONEY_DIRECTION[kind], paid_now: Boolean(paired), method: methodLabel, paired_payment_kind: paired?.kind ?? null, paired_payment_minor: paired?.amount_minor ?? null, occurred_at: primary.occurred_at, note: primary.note };
           balanceDelta = makeBalanceDelta(beforeP, afterP, normPlayer(pid));
-          if (beforeSession!.session.started_at === null && after.session.started_at !== null) {
+          if (autoStarted) {
             pushWarning({
               code: 'timer_auto_start', severity: 'warn', step_index: i, step_name: stepName,
               message: `First buy-in automatically starts the timer for "${after.session.name}" at ${after.session.started_at}.`,
@@ -543,10 +620,12 @@ export async function runProposalSteps(
           }
         } else if (step.op === 'entries.edit') {
           const original = beforeSession!.entries.find(e => e.id === parsedInput.entry_id)!, replacement = addedEntries.find(e => e.voids_entry_id === null)!;
+          const voidRow = addedEntries.find(e => e.voids_entry_id === original.id)!;
           const pid = original.player_id, beforeP = beforeSession!.players.find(p => p.id === pid)!, afterP = after.players.find(p => p.id === pid)!;
           resultPlayerId = pid; resultEntryId = replacement.id;
           playerMeta = { ref: normPlayer(pid), display_name: afterP.display_name };
           exported = { primary: { kind: 'entry', id: replacement.id }, fields: { entry_id: { kind: 'entry', id: replacement.id }, session_id: { kind: 'session', id: sid }, player_id: { kind: 'player', id: pid } } };
+          undoSteps.push({ op: 'entries.edit', step_index: i, session_id: sid, player_id: pid, original_entry_id: original.id, void_entry_id: voidRow.id, replacement_entry_id: replacement.id });
           summary = `Edit ${original.kind} for "${afterP.display_name}" (${formatMoney(BigInt(original.amount_minor), currency)}${original.method ? ` ${original.method}` : ''} -> ${formatMoney(BigInt(replacement.amount_minor), currency)}${replacement.method ? ` ${replacement.method}` : ''})`;
           amounts = { kind: original.kind, direction: MONEY_DIRECTION[original.kind], before: { amount_minor: original.amount_minor, method: original.method, occurred_at: original.occurred_at }, after: { amount_minor: replacement.amount_minor, method: replacement.method, occurred_at: replacement.occurred_at } };
           balanceDelta = makeBalanceDelta(beforeP, afterP, normPlayer(pid));
@@ -557,6 +636,9 @@ export async function runProposalSteps(
           resultPlayerId = pid; resultEntryId = isDelete ? (addedEntries[0]?.id ?? null) : target.id;
           playerMeta = { ref: normPlayer(pid), display_name: afterP.display_name };
           exported = { primary: { kind: 'entry', id: target.id }, fields: { entry_id: { kind: 'entry', id: target.id }, session_id: { kind: 'session', id: sid }, player_id: { kind: 'player', id: pid } } };
+          undoSteps.push(isDelete
+            ? { op: 'entries.delete', step_index: i, session_id: sid, player_id: pid, original_entry_id: target.id, void_entry_id: addedEntries[0]!.id }
+            : { op: 'entries.restore', step_index: i, session_id: sid, player_id: pid, original_entry_id: parsedInput.entry_id as string, restored_entry_id: target.id });
           summary = `${isDelete ? 'Delete (void)' : 'Restore'} ${target.kind} ${formatMoney(BigInt(target.amount_minor), currency)} for "${afterP.display_name}"`;
           amounts = { kind: target.kind, amount_minor: target.amount_minor, method: target.method, direction: MONEY_DIRECTION[target.kind] };
           balanceDelta = makeBalanceDelta(beforeP, afterP, normPlayer(pid));
@@ -598,10 +680,25 @@ export async function runProposalSteps(
     players_after: [...finalPlayers.values()].map(p => ({ player_ref: normPlayer(p.id), display_name: p.display_name, deleted: p.deleted_at != null })).sort((a, b) => a.player_ref.localeCompare(b.player_ref)),
   };
 
+  const undoSnapshot: ProposalUndoSnapshot = {
+    version: 1,
+    touched_sessions: [...finalSessions.values()].map(s => ({
+      id: s.session.id, name: s.session.name,
+      before_revision: preSessions.get(s.session.id)?.revision ?? null,
+      after_revision: s.revision, after_deleted: s.session.deleted_at != null,
+    })).sort((a, b) => a.id.localeCompare(b.id)),
+    touched_players: [...undoPlayerAfter.keys()].sort().map(id => ({
+      id, before: undoPlayerBefore.get(id) ?? null, after: undoPlayerAfter.get(id)!,
+    })),
+    created_entry_ids: [...createdEntries].sort(),
+    steps: undoSteps,
+  };
+
   return {
     ok: true, effective_steps: effectiveSteps, preview, warnings, step_results: stepResults,
     touched_sessions: [...finalSessions.values()].map(s => ({ id: s.session.id, before_revision: preSessions.get(s.session.id)?.revision ?? null, after_revision: s.revision })).sort((a, b) => a.id.localeCompare(b.id)),
-    touched_players: [...finalPlayers.keys()].sort().map(id => ({ id })),
+    touched_players: [...undoPlayerAfter.keys()].sort().map(id => ({ id })),
+    undo_snapshot: undoSnapshot,
   };
 }
 

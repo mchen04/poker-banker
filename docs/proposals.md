@@ -4,9 +4,9 @@ Poker Banker lets a signed-in banker (or the assistant on their behalf) stage 1 
 
 Poker Banker records poker amounts only; cash, Venmo, and Zelle remain payment labels and never move real money.
 
-## Schema (`migrations/0004_proposals.sql`)
+## Schema (`migrations/0004_proposals.sql`, `migrations/0005_proposal_undo.sql`)
 
-Migration `0004_proposals.sql` is strictly additive: it adds the `proposals` table and its indexes without modifying any existing table. All existing `/api/*` and `/api/ops/*` endpoints continue working identically both before and after migration `0004` runs.
+Migrations `0004_proposals.sql` and `0005_proposal_undo.sql` are strictly additive: `0004` adds the `proposals` table and its indexes, and `0005` adds nullable undo columns (`undo_until`, `undone_at`, `undone_op_id`, `undo_result`) on `proposals` plus the banker-scoped `proposal_undo_records` table (`(proposal_id, banker_id)` composite FK to `proposals(id, banker_id)` and `(banker_id, expires_at)` expiry index). Neither modifies `ledger_entries` or `enforce_ledger_append_only`. All existing `/api/*` and `/api/ops/*` endpoints continue working identically both before and after both migrations run.
 
 Key database invariants on `proposals`:
 
@@ -19,17 +19,18 @@ Key database invariants on `proposals`:
 
 ## Operations (`POST /api/ops/proposals.*`)
 
-All five operations sit behind standard cookie authentication, `X-PB-Expected-Banker-ID` binding, same-origin CSRF checks, and `application/json` enforcement. Unauthenticated callers and read-only viewers (`/v/:token`) receive `401 unauthorized`.
+All six operations sit behind standard cookie authentication, `X-PB-Expected-Banker-ID` binding, same-origin CSRF checks, and `application/json` enforcement. Unauthenticated callers and read-only viewers (`/v/:token`) receive `401 unauthorized`.
 
 | Operation | Kind | Assistant policy | Purpose |
 | --- | --- | --- | --- |
 | `proposals.create` | mutation | `create_proposal` | Rehearse 1–100 steps in a rolled-back savepoint and store a waiting proposal |
 | `proposals.list` | read | `read` (`REPEATABLE READ READ ONLY`) | List the banker's proposals newest-first with keyset paging (`limit`, `page_token`, optional `status`) |
-| `proposals.show` | read | `read` (`REPEATABLE READ READ ONLY`) | Inspect one proposal with full `steps`, `preview`, `warnings`, `answer`, and `fingerprint` |
+| `proposals.show` | read | `read` (`REPEATABLE READ READ ONLY`) | Inspect one proposal with full `steps`, `preview`, `warnings`, `answer`, `fingerprint`, and `can_undo` |
 | `proposals.cancel` | mutation | `deny` | Cancel a waiting proposal without modifying domain tables |
-| `proposals.approve` | mutation | `deny` | Re-run and commit a waiting proposal atomically via `(id, fingerprint, op_id)` |
+| `proposals.approve` | mutation | `deny` | Re-run and commit a waiting proposal atomically via `(id, fingerprint, op_id)` and record its 7-day undo snapshot |
+| `proposals.undo` | mutation | `deny` | Reverse an entire approved proposal within 7 days using append-only compensating writes (supports `dry_run`) |
 
-`runOp` blocks `source = 'assistant'` from running `proposals.approve`, `proposals.cancel`, and every domain write; assistant callers may only read (`proposals.list`, `proposals.show`) or stage an unapproved proposal (`proposals.create`). Cross-banker access returns `404 not_found` without revealing whether an ID exists.
+`runOp` blocks `source = 'assistant'` from running `proposals.approve`, `proposals.cancel`, `proposals.undo`, and every domain write; assistant callers may only read (`proposals.list`, `proposals.show`) or stage an unapproved proposal (`proposals.create`). Cross-banker access returns `404 not_found` without revealing whether an ID exists.
 
 ## Step references and rehearsal (`proposals.create`)
 
@@ -71,3 +72,19 @@ Rehearsal freezes `proposal_now` to the server timestamp, runs all steps inside 
 5. **Failure or stale record:** if any step fails or any touched session revision, player, balance, total, or warning changed since creation, `ROLLBACK TO SAVEPOINT proposal_apply` discards 100% of domain writes. The server then attempts to rehearse a refreshed proposal on the latest database state (updating `sessions.close` `expected_revision` and current discrepancy so prior discrepancy-close consent is invalidated and re-presented for review):
    - If the refreshed rehearsal succeeds, the stale proposal is marked `replaced`, the new waiting proposal with a new `id` and new `fingerprint` is saved, and `409 proposal_stale` returns `details.refreshed_proposal` (zero domain rows saved).
    - If a step still fails on the latest state, the entire transaction rolls back and `409 proposal_step_failed` names the failing step with `details.refreshed_proposal = null` (zero domain rows saved).
+
+## Append-only whole-job Undo (`proposals.undo`)
+
+`proposals.approve` sets `undo_until = approved_at + 7 days` and writes a banker-scoped `proposal_undo_records` snapshot inside the commit transaction capturing pre/post session revisions, pre/post player snapshots, and exact created/voided/restored entry, seat, and removal IDs. Later proposal writes for that banker purge expired `proposal_undo_records` rows (`expires_at <= now`).
+
+`proposals.undo` accepts `{ id, dry_run?, op_id? }` from a signed-in banker only (never `source = 'assistant'`, never cross-banker) and executes in one transaction following the global lock order (optional `op_id` -> banker proposals -> proposal row -> sorted touched players -> sorted touched sessions):
+
+1. **Idempotent repeats:** if the proposal is already `undone`, `proposals.undo` returns the stored first `ProposalUndoResult` with zero additional writes (both sequentially and under concurrent races).
+2. **Window and status guards:** rejects non-approved proposals (`409 proposal_not_approved`), legacy proposals lacking undo metadata (`409 proposal_undo_unavailable`), and proposals at or past their 7-day `undo_until` window (`409 proposal_undo_expired`).
+3. **Strict conflict detection:** if any touched session revision advanced, any touched player was renamed/deleted/restored, or any player that Undo will soft-delete was seated in another active session since approval, `proposals.undo` rolls back with zero writes and returns `409 proposal_undo_conflict` with `details.changed_since` naming each changed record.
+4. **Reverse-order append-only compensation:** runs compensating writes in reverse step order while leaving `ledger_entries` 100% append-only (`enforce_ledger_append_only` untouched):
+   - Voids entries created by the proposal; appends `restores_entry_id` copies for voided or edited pre-existing originals (walking the restore chain when needed to preserve original chip-order ancestry in `timing.ts` and `playerRosterSummaries`).
+   - Restores removed players and their voided entries; re-removes restored seats with a new `session_player_removals` record and restores any auto-restored player deletion timestamp.
+   - Physically un-seats newly seated players when no ledger or removal rows reference `(session_id, player_id)`, or marks `session_players.removed_at` with an active `session_player_removals` row when append-only ledger rows reference the seat; soft-deletes newly created games and players.
+   - Restores edited session details, timing (including auto-started timers), share link state (while `sessions.delete` undo keeps sharing disabled), close/reopen state, and renamed players with `session_events`, bumping every touched session's revision so live viewers update within 2 seconds.
+5. **Dry-run (`dry_run: true`):** performs all auth, expiry, and conflict checks and rehearses the compensating steps inside a rolled-back savepoint, returning the exact planned actions with zero database writes.
