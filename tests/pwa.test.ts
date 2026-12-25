@@ -8,7 +8,7 @@ type Handler = (event: Record<string, unknown>) => void;
 type WorkerFetch = (request: Request | string, options?: RequestInit) => Promise<Response>;
 type WorkerClient = { id: string; release?: string; updateProtocol?: number | null; unresponsive?: boolean; replyId?: string; messages?: unknown[] };
 type WorkerReference = { postMessage?: (data: unknown, ports: { postMessage: (data: unknown) => void }[]) => void };
-type SharedWorkerState = { stores?: Map<string, Map<string, Response>>; database?: ReturnType<typeof updatePolicyDatabase>; release?: string; precache?: string[]; locks?: boolean; onLine?: boolean };
+type SharedWorkerState = { stores?: Map<string, Map<string, Response>>; database?: ReturnType<typeof updatePolicyDatabase>; release?: string; precache?: string[]; locks?: boolean; onLine?: boolean; onSkipWaiting?: () => Promise<void> };
 
 function worker(fetcher: WorkerFetch = async () => new Response('asset', { headers: { 'cache-control': 'public, max-age=31536000, immutable' } }), stamp = true, clients: WorkerClient[] = [], shared: SharedWorkerState = {}) {
   const origin = 'https://poker.test';
@@ -50,7 +50,7 @@ function worker(fetcher: WorkerFetch = async () => new Response('asset', { heade
       navigator: navigatorState,
       clients: { claim: async () => { claims++; }, matchAll, get: async (id: string) => { const client = clients.find(client => client.id === id); return client ? asClient(client) : undefined; } },
       registration,
-      skipWaiting: async () => { activations++; },
+      skipWaiting: async () => { activations++; await shared.onSkipWaiting?.(); },
       addEventListener: (name: string, handler: Handler) => handlers.set(name, handler),
     },
     caches, indexedDB: database.indexedDB,
@@ -825,4 +825,62 @@ it('skips background update checks while offline without blocking the next onlin
   expect(await (await instance.request('/', 'GET', true))!.text()).toBe('asset');
   await instance.background();
   expect(instance.update).toHaveBeenCalledTimes(1);
+});
+
+it('does not message the outgoing active worker during ACTIVATE and coalesces retries while skipWaiting is pending', async () => {
+  let releaseSkip!: () => void;
+  let failOnce = false;
+  const activePostMessage = vi.fn((_data: unknown, ports: { postMessage: (data: unknown) => void }[]) => {
+    ports[0]?.postMessage({ version: 'old-active' });
+  });
+  const instance = worker(undefined, true, [{ id: 'page', release: 'old-active' }], {
+    onSkipWaiting: () => {
+      if (failOnce) { failOnce = false; return Promise.reject(new Error('transient skipWaiting error')); }
+      return new Promise<void>(resolve => { releaseSkip = resolve; });
+    },
+  });
+  instance.registration.active = { postMessage: activePostMessage };
+  await instance.lifecycle('install');
+  activePostMessage.mockClear();
+
+  const first = instance.lifecycle('message', { data: { type: 'ACTIVATE', updateProtocol: 1 }, source: { id: 'page' } });
+  await vi.waitFor(() => expect(instance.activations()).toBe(1));
+  expect(activePostMessage).not.toHaveBeenCalled();
+
+  const second = instance.lifecycle('message', { data: { type: 'ACTIVATE', updateProtocol: 1 }, source: { id: 'page' } });
+  await Promise.resolve();
+  expect(instance.activations()).toBe(1);
+  expect(activePostMessage).not.toHaveBeenCalled();
+
+  releaseSkip();
+  await Promise.all([first, second]);
+  expect(activePostMessage).not.toHaveBeenCalled();
+
+  const retryable = worker(undefined, true, [{ id: 'page', release: 'old-active' }], {
+    onSkipWaiting: () => {
+      if (failOnce) { failOnce = false; return Promise.reject(new Error('transient skipWaiting error')); }
+      return Promise.resolve();
+    },
+  });
+  retryable.registration.active = { postMessage: activePostMessage };
+  await retryable.lifecycle('install');
+  activePostMessage.mockClear();
+  failOnce = true;
+  await expect(retryable.lifecycle('message', { data: { type: 'ACTIVATE', updateProtocol: 1 }, source: { id: 'page' } })).rejects.toThrow('transient skipWaiting error');
+  await retryable.lifecycle('message', { data: { type: 'ACTIVATE', updateProtocol: 1 }, source: { id: 'page' } });
+  expect(retryable.activations()).toBe(2);
+  expect(activePostMessage).not.toHaveBeenCalled();
+});
+
+it('denies activation when an unguarded newcomer window opens during ACTIVATE', async () => {
+  const instance = worker(undefined, true, [{ id: 'guarded', release: 'old' }]);
+  await instance.lifecycle('install');
+  const matchAll = instance.matchAll.getMockImplementation()!;
+  instance.matchAll.mockImplementationOnce(async () => {
+    const queried = await matchAll();
+    instance.clients.push({ id: 'legacy-newcomer', release: 'old', updateProtocol: null });
+    return queried;
+  });
+  await instance.lifecycle('message', { data: { type: 'ACTIVATE', updateProtocol: 1 }, source: { id: 'guarded' } });
+  expect(instance.activations()).toBe(0);
 });

@@ -54,7 +54,7 @@ it('rechecks authentication busy state when an update finishes flushing local wr
   } finally { release(); for (const cleanup of cleanups) cleanup?.(); }
 });
 
-async function updateHarness(deferRegistration = false) {
+async function updateHarness(deferRegistration = false, options: { waiting?: boolean } = {}) {
   const source = (await readFile(new URL('../src/client/pwa.ts', import.meta.url), 'utf8')).replace('import.meta.env.DEV', 'false');
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const effects: (() => void | (() => void))[] = [];
@@ -62,21 +62,36 @@ async function updateHarness(deferRegistration = false) {
   const events = new EventTarget();
   const pageEvents = new EventTarget();
   const documentEvents = new EventTarget();
+  const registrationEvents = new EventTarget();
   const inputs: { disabled: boolean; readOnly: boolean; type: string; value: string; getClientRects: () => unknown[]; visibility: string }[] = [];
   const document = { visibilityState: 'visible', querySelectorAll: () => inputs, addEventListener: documentEvents.addEventListener.bind(documentEvents), removeEventListener: documentEvents.removeEventListener.bind(documentEvents) };
   const worker = { postMessage: vi.fn() };
   const controller = { postMessage: vi.fn() };
-  const registration = { active: {}, waiting: worker, installing: null, addEventListener() {}, removeEventListener() {}, update: vi.fn(async () => {}) };
+  const registration: { active: object | null; waiting: typeof worker | null; installing: { state: string; addEventListener: (type: string, fn: () => void) => void; removeEventListener: (type: string, fn: () => void) => void } | null; addEventListener: typeof registrationEvents.addEventListener; removeEventListener: typeof registrationEvents.removeEventListener; update: ReturnType<typeof vi.fn<() => Promise<void>>> } = {
+    active: {},
+    waiting: options.waiting === false ? null : worker,
+    installing: null,
+    addEventListener: registrationEvents.addEventListener.bind(registrationEvents),
+    removeEventListener: registrationEvents.removeEventListener.bind(registrationEvents),
+    update: vi.fn(async () => {}),
+  };
   const reload = vi.fn();
   const timers = new Map<number, () => void>();
   let finishRegistration!: () => void;
   const registered = deferRegistration ? new Promise<void>(resolve => { finishRegistration = resolve; }) : undefined;
+  const states: unknown[] = [];
   const react = {
-    useState: (value: unknown) => [value, () => {}], useRef: (value: unknown) => ({ current: value }), useCallback: (callback: unknown) => callback,
+    useState: (value: unknown) => {
+      const index = states.length;
+      states.push(value);
+      return [value, (next: unknown) => { states[index] = next; }];
+    },
+    useRef: (value: unknown) => ({ current: value }),
+    useCallback: (callback: unknown) => callback,
     useEffect: (callback: () => void | (() => void)) => { effects.push(callback); },
   };
   const data = { flushDraftWrites: vi.fn(async () => {}), hasAnyOutbox: vi.fn(async () => false), hasPendingLocalWrites: vi.fn(() => false), hasInFlightRequests: vi.fn(() => false) };
-  const exports = {} as { usePwaUpdate: (value: typeof holds) => { activate: () => Promise<void> } };
+  const exports = {} as { usePwaUpdate: (value: typeof holds) => { waiting: boolean; updatePending: boolean; isActivating: () => boolean; activate: () => Promise<void> } };
   runInNewContext(compiled, {
     exports, require: (name: string) => { if (name === 'react') return react; if (name === './data') return data; throw new Error(`Unexpected module ${name}`); },
     navigator: { serviceWorker: { controller, addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events), async register() { if (registered) await registered; return registration; } } },
@@ -87,7 +102,9 @@ async function updateHarness(deferRegistration = false) {
   const cleanups = effects.map(effect => effect());
   await Promise.resolve(); await Promise.resolve();
   return {
-    update, holds, document, inputs, worker, controller, registration, reload, data, timers, finishRegistration: () => finishRegistration?.(),
+    update, holds, document, inputs, worker, controller, registration, registrationEvents, reload, data, timers, finishRegistration: () => finishRegistration?.(),
+    waitingState: () => Boolean(states[0]),
+    updatePendingState: () => Boolean(states[1]),
     tick: () => timers.get(3000)?.(), discover: () => timers.get(60000)?.(),
     dispatch: (name: string) => (name === 'visibilitychange' ? documentEvents : pageEvents).dispatchEvent(new Event(name)),
     message: (data: unknown, source: unknown = controller) => events.dispatchEvent(Object.assign(new Event('message'), { data, source })),
@@ -425,11 +442,68 @@ it('does not send unsolicited CLIENT_RELEASE to the outgoing controller during c
     harness.dispatch('focus');
     await settled();
     expect(harness.controller.postMessage).not.toHaveBeenCalled();
-    harness.registration.waiting = null as unknown as typeof harness.worker;
+    harness.registration.waiting = null;
     harness.dispatch('focus');
     await settled();
     expect(harness.controller.postMessage).toHaveBeenCalledWith({ type: 'CLIENT_RELEASE', release: 'manual-reconciliation', updateProtocol: 1 });
   } finally {
+    harness.close();
+  }
+});
+
+it('tracks the brief activation quiet window after posting ACTIVATE and clears it on controllerchange or timeout', async () => {
+  vi.useFakeTimers();
+  const harness = await updateHarness();
+  try {
+    await settled();
+    expect(harness.update.isActivating()).toBe(false);
+    await harness.update.activate();
+    expect(harness.worker.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'ACTIVATE', updateProtocol: 1 });
+    expect(harness.update.isActivating()).toBe(true);
+    vi.advanceTimersByTime(1400);
+    expect(harness.update.isActivating()).toBe(true);
+    vi.advanceTimersByTime(200);
+    expect(harness.update.isActivating()).toBe(false);
+
+    await harness.update.activate();
+    expect(harness.update.isActivating()).toBe(true);
+    harness.controllerChanged();
+    expect(harness.update.isActivating()).toBe(false);
+  } finally {
+    harness.close();
+    vi.useRealTimers();
+  }
+});
+
+it('keeps updatePending true until the initial check finishes with no installing or waiting worker', async () => {
+  const harness = await updateHarness(true, { waiting: false });
+  let releaseUpdate!: () => void;
+  harness.registration.update.mockImplementationOnce(() => new Promise<void>(resolve => { releaseUpdate = resolve; }));
+  try {
+    expect(harness.updatePendingState()).toBe(true);
+    harness.finishRegistration();
+    await settled();
+    expect(harness.updatePendingState()).toBe(true);
+
+    const installingEvents = new EventTarget();
+    const installing = {
+      state: 'installing',
+      addEventListener: installingEvents.addEventListener.bind(installingEvents),
+      removeEventListener: installingEvents.removeEventListener.bind(installingEvents),
+    };
+    harness.registration.installing = installing;
+    harness.registrationEvents.dispatchEvent(new Event('updatefound'));
+    releaseUpdate();
+    await settled();
+    expect(harness.updatePendingState()).toBe(true);
+
+    harness.registration.installing = null;
+    installing.state = 'redundant';
+    installingEvents.dispatchEvent(new Event('statechange'));
+    expect(harness.updatePendingState()).toBe(false);
+  } finally {
+    releaseUpdate?.();
+    harness.finishRegistration();
     harness.close();
   }
 });
