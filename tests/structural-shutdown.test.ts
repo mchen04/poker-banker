@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import ts from 'typescript';
 import { expect, it } from 'vitest';
@@ -206,7 +207,7 @@ async function run(entry: Entry, code: string, target: number | 'ready') {
     createPool: () => pool, migrate: async () => {}, mkdir: async () => {}, access: async () => { throw new Error('Missing fixture database directory'); },
     mkdtemp: async (prefix: string) => { const directory = `${prefix}fixture`; scratch.add(directory); return directory; },
     rm: async (path: string) => { if (scratch.has(path)) scratch.delete(path); },
-    readFile: async () => 'fixture', resolve, join, fileURLToPath: (value: URL) => value.pathname,
+    readFile: async () => 'fixture', resolve, join, tmpdir, fileURLToPath: (value: URL) => value.pathname,
     testDatabase: async () => database, seedBenchmark: async () => ({ username: 'fixture', password: randomUUID(), counts: { main_open_entries: 0 } }),
     createServer: () => server, createHttpsServer: () => server, closeOwnedServer: async () => {},
     createWriteStream: () => { queueMicrotask(() => log.emit('open')); return log; },
