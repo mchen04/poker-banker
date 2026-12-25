@@ -358,6 +358,8 @@ function Svg({ children }: { children: ReactNode }) {
   return <svg className="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">{children}</svg>;
 }
 export const PlusIcon = () => <Svg><path d="M12 5v14M5 12h14" /></Svg>;
+export const ShareIcon = () => <Svg><path d="M8 9H5v12h14V9h-3M12 15V3M8 7l4-4 4 4" /></Svg>;
+export const ClockIcon = () => <Svg><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></Svg>;
 export const MoreIcon = () => <Svg><circle cx="5" cy="12" r="1.4" /><circle cx="12" cy="12" r="1.4" /><circle cx="19" cy="12" r="1.4" /></Svg>;
 export const ChevronDownIcon = () => <Svg><path d="m6 9 6 6 6-6" /></Svg>;
 export const ChevronLeftIcon = () => <Svg><path d="m15 18-6-6 6-6" /></Svg>;

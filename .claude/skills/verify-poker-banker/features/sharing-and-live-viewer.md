@@ -13,7 +13,7 @@ A banker shares one session through a private read-only link. A fresh logged-out
 
 ## How to get to it (user POV)
 
-- Choose `Session menu` → `Share session`, then `Enable sharing`.
+- Choose `Share session` beside the table title, then `Enable sharing`. The menu still opens the same review.
 - Choose `Copy link` in that sheet. `Rotate link` requires `Confirm rotate`; `Disable sharing` requires `Confirm disable`. Keep link or Keep sharing cancels the pending change.
 - Open the Viewer link in a fresh logged-out context.
 
@@ -29,7 +29,7 @@ Preconditions:
 ```ts
 import { writeFile } from 'node:fs/promises';
 import { expect } from '@playwright/test';
-import { newContextLike, addPlayer, menu, money, newSession, share, switchSession, workspaceReady } from '../e2e/helpers';
+import { newContextLike, addPlayer, menu, money, newSession, switchSession, workspaceReady } from '../e2e/helpers';
 import type { RecipeContext } from '../.claude/skills/verify-poker-banker/scripts/control';
 
 export default async function ({ page, browser, baseURL, runId, evidence, step }: RecipeContext) {
@@ -40,7 +40,13 @@ export default async function ({ page, browser, baseURL, runId, evidence, step }
   await money(page, player.id, '40', { method: 'venmo' });
   await newSession(page, 'Verify private other game');
   await switchSession(page, shared.session.id);
-  const link = await share(page);
+  await page.getByRole('button', { name: 'Share session', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Share session' })).toBeVisible();
+  await step('sharing-before-enable');
+  await page.getByRole('button', { name: 'Enable sharing', exact: true }).click();
+  const link = await page.getByLabel('Viewer link', { exact: true }).inputValue();
+  await expect(page.getByRole('dialog').getByRole('status')).toHaveText(/Link copied|Select the viewer link and copy it/);
+  await page.getByRole('button', { name: 'Close sheet', exact: true }).click();
   const viewerContext = await newContextLike(page, browser, baseURL);
   try {
     const viewer = await viewerContext.newPage();
@@ -48,6 +54,7 @@ export default async function ({ page, browser, baseURL, runId, evidence, step }
     await expect(viewer.getByText(/View only · /)).toBeVisible();
     await expect(viewer.getByTestId('activity')).toContainText('Venmo');
     await expect(viewer.getByText('Verify private other game', { exact: false })).toHaveCount(0);
+    await expect(viewer.locator('.session-heading button')).toHaveCount(0);
     for (const name of ['Add player', 'Buy-in', 'Session menu', 'Players', 'Switch session', 'Sessions']) await expect(viewer.getByRole('button', { name, exact: true })).toHaveCount(0);
     expect((await viewer.request.get(`${baseURL}/api/sessions`)).status()).toBe(401);
     expect((await viewer.request.get(`${baseURL}/api/players/${player.id}/report`)).status()).toBe(401);
@@ -74,7 +81,8 @@ export default async function ({ page, browser, baseURL, runId, evidence, step }
     await expect(page.getByLabel('Viewer link', { exact: true })).not.toHaveValue(link);
     const rotated = await page.getByLabel('Viewer link', { exact: true }).inputValue();
     await viewer.reload();
-    await expect(viewer.getByText('This viewer link is unavailable. Ask the banker for a current link.', { exact: true })).toBeVisible();
+    await expect(viewer.getByRole('heading', { name: 'This viewer link isn’t available' })).toBeVisible();
+    await expect(viewer.getByText('Ask the banker for a current link.', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Disable sharing', exact: true }).click();
     await expect(page.getByLabel('Viewer link', { exact: true })).toHaveValue(rotated);
     await expect(page.getByRole('alertdialog', { name: 'Disable viewer link', exact: true })).toBeVisible();
@@ -82,7 +90,8 @@ export default async function ({ page, browser, baseURL, runId, evidence, step }
     await page.getByRole('button', { name: 'Confirm disable', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Enable sharing', exact: true })).toBeVisible();
     await viewer.goto(rotated);
-    await expect(viewer.getByText('This viewer link is unavailable. Ask the banker for a current link.', { exact: true })).toBeVisible();
+    await expect(viewer.getByRole('heading', { name: 'This viewer link isn’t available' })).toBeVisible();
+    await expect(viewer.getByText('Ask the banker for a current link.', { exact: true })).toBeVisible();
     await viewer.screenshot({ path: `${evidence}/sharing-viewer-revoked.png` });
     await writeFile(`${evidence}/sharing-proof.json`, JSON.stringify({ viewerDelayAfterConfirmationMs: delay, copyResult, loggedOutPrivateStatus: 401, mutationStatus: blocked.status(), rotatedAndDisabledUnavailable: true }, null, 2));
     await step('sharing-disabled-result');
