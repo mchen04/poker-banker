@@ -116,3 +116,32 @@ test('only paid-up cash-outs offer Re-enter, with a blank reviewed amount and on
   ]));
   await info.attach('confirmed', { body: JSON.stringify({ added, totals: after.totals }), contentType: 'application/json' });
 });
+
+// A tablet with larger text must leave room for both player actions when Activity no longer fits alongside.
+test('tablet text zoom keeps the row and both money actions clear of Activity', async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 852 });
+  await createAccount(page);
+  const { session } = await newSession(page, 'Saturday at the neighborhood card club');
+  const path = `/sessions/${session.id}`;
+  const { players } = await call<SessionState>(page, `${path}/players`, 'POST', { op_id: crypto.randomUUID(), new_player_name: 'Maya' });
+  const id = players[0]!.id;
+  await call(page, `${path}/entries`, 'POST', { op_id: crypto.randomUUID(), player_id: id, kind: 'buy_in', amount_minor: '99999', paid_now: false, occurred_at: null });
+  await page.reload();
+  const row = page.getByTestId(`player-${id}`);
+  const cash = page.getByTestId(`cash-out-${id}`);
+  const rebuy = page.getByTestId(`repeat-buy-in-${id}`);
+  await expect(rebuy).toBeVisible();
+  for (const scale of ['200%', '100%']) {
+    await page.evaluate(size => { document.documentElement.style.fontSize = size; }, scale);
+    await expect.poll(async () => {
+      const [detail, first, second, activity] = await Promise.all([row, cash, rebuy, page.getByTestId('activity')].map(item => item.boundingBox()));
+      if (!detail || !first || !second || !activity) return false;
+      const end = second.x + second.width;
+      return detail.width >= 44 && first.width >= 44 && second.width >= 44 && end <= 768 &&
+        (first.y >= detail.y + detail.height - 1 || first.x >= detail.x + detail.width - 1) &&
+        (activity.y >= second.y + second.height - 1 || activity.x >= end - 1);
+    }).toBe(true);
+  }
+  await rebuy.click();
+  await expect(page.getByTestId('money-amount')).toHaveValue('999.99');
+});

@@ -233,7 +233,7 @@ button.player-row:active { background: var(--pressed); }
 .debt, .owe { color: var(--outstanding); }
 .owed { color: var(--owe); }
 .player-actions { grid-column: 2; padding: 0; }
-.player-actions button { flex: none; background: var(--bg); white-space: nowrap; }
+.player-actions button { flex: none; white-space: nowrap; }
 .player-card.actions-below .player-actions { grid-column: 1; grid-row: 2; }
 @media (width < 23.4375rem) {
   .players.with-actions > :where(.player-card:not(.actions-below)) { grid-template-columns: minmax(0, 1fr); }
@@ -771,6 +771,7 @@ select:disabled { opacity: 1; color: var(--muted); background-color: var(--subtl
   .workspace { padding: var(--space-6) var(--space-6) var(--space-8); }
   .banker-shell .workspace { padding-bottom: 144px; }
   .closed-session-new { display: none !important; }
+  .workspace:has(.session-board) { container: table-room / inline-size; }
   .session-board { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(24rem, 1fr); gap: var(--space-4) var(--space-6); align-items: start; }
   .session-overview { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(24rem, 1fr); align-items: start; gap: 0 var(--space-6); }
   .session-heading h1 { font-size: var(--text-title1); line-height: var(--leading-title1); }
@@ -783,6 +784,12 @@ select:disabled { opacity: 1; color: var(--muted); background-color: var(--subtl
   .session-board > .activity { grid-column: 2; margin: 0; min-width: 0; }
   .session-board > .activity:has(> .empty-line) { position: sticky; top: var(--space-4); }
   .session-board > .activity h2 { min-height: var(--target-min); display: flex; align-items: center; margin-bottom: var(--space-1); }
+  /* Keep space for player actions when enlarged text grows the 24rem Activity column. */
+  @container table-room (width < 44rem) {
+    .session-board, .session-overview { grid-template-columns: minmax(0, 1fr); }
+    .session-overview { row-gap: var(--gap-section); }
+    .session-board > .activity { grid-column: 1; }
+  }
   .sheet-backdrop { align-items: center; padding: var(--space-6); }
   .sheet { border-radius: var(--radius-sheet); max-height: min(860px, 90dvh, calc(var(--sheet-viewport-height, 100dvh) - 48px)); }
 }
