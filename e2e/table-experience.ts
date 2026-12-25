@@ -71,10 +71,10 @@ export async function uxApproval({ page, browser, baseURL, evidence, runId }: Ux
   await page.setViewportSize({ width: 393, height: 659 });
   const firstName = `Tap table ${tag}`;
   await measure('Create first session', async tap => {
-    await expect(page.getByRole('heading', { name: 'No active sessions', exact: true })).toBeVisible();
-    await tap(page.getByTestId('session-bottom-bar').getByRole('button', { name: 'New session', exact: true }));
+    await expect(page.getByRole('heading', { name: 'Start a game', exact: true })).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
     await typeInput(page.getByLabel('Session name', { exact: true }), firstName);
-    await tap(page.getByRole('button', { name: 'Create session', exact: true }));
+    await tap(page.getByTestId('session-bottom-bar').getByRole('button', { name: 'Create session', exact: true }));
     await expect(page.getByRole('heading', { name: firstName, exact: true })).toBeVisible();
   });
   const first = await current(page);

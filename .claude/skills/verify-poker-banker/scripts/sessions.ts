@@ -12,10 +12,12 @@ export default async function ({ page, banker, runId, step, checkState }: Recipe
   const name = `Verify ${tag}`;
   const firstName = `${name} early`;
   const secondName = `${name} late`;
-  const welcome = page.getByRole('heading', { name: 'No active sessions', exact: true });
+  const welcome = page.getByRole('heading', { name: 'Start a game', exact: true });
   const existing = await call<{ sessions: { id: string }[] }>(page, '/sessions');
-  const empty = existing.sessions.length === 0;
+  const deleted = existing.sessions.length === 0 ? await call<{ sessions: { id: string }[] }>(page, '/sessions/deleted') : { sessions: [] };
+  const empty = existing.sessions.length === 0 && deleted.sessions.length === 0;
   if (empty) await expect(welcome).toBeVisible();
+  else if (existing.sessions.length === 0) await expect(page.getByRole('heading', { name: 'No active sessions', exact: true })).toBeVisible();
   else {
     await expect(page.getByRole('button', { name: 'Switch session', exact: true })).toHaveAttribute('data-testid', /^session-tab-/);
     await expect(welcome).toHaveCount(0);

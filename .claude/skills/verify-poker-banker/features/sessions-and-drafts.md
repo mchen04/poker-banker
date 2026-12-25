@@ -4,7 +4,7 @@ Each game has its own settings and drafts. A banker can create multiple games on
 
 ## Sub-features
 
-- `sessions-welcome-create` creates through the empty Table; `SessionFormBody` (`src/client/views/SessionForm.tsx`) separates the form body from its `Sheet` wrapper so both `New session` / `Session settings` sheets and inline first-game setup share the same fields, roster and recovery logic.
+- `sessions-welcome-create` creates in one activation through the confirmed-empty Table's inline `Start a game` form (`SessionFormBody` in `src/client/views/SessionForm.tsx`) with center `Create session`, while `New session` on other tabs or after deletions opens the form without submitting a hidden draft; `New session` / `Session settings` sheets reuse the same form body, roster and recovery logic.
 - `sessions-header-create` creates through the visible header + New; `sessions-picker-create` creates through Switch session → New session (on Sessions).
 - `sessions-settings` saves location, game and big blind with past-value suggestions, keeps currency immutable after creation, validates currency precision and guards closed sessions.
 - `sessions-setup-roster` selects optional saved players (`Select all`/`Clear`, `Show all` past 12, same-name ID suffixes), adds new names with NFKC duplicate review (`Add as a different person`), retries remaining seats with the same per-seat `op_id` without creating a second session, opens partially seated, seats queued players after frozen create reconciliation and records zero money or timer start on creation (`e2e/session-form.spec.ts`).
@@ -15,7 +15,7 @@ Each game has its own settings and drafts. A banker can create multiple games on
 
 ## How to get to it (user POV)
 
-- Choose the footer `New session` in an empty Table, or the visible `+ New` button (accessible name `New session`) next to the current title.
+- On a confirmed empty account, type the session details right on Table under `Start a game` and choose the center `Create session` button; when sessions (or deleted sessions) exist, choose the footer `New session` or the visible `+ New` button (accessible name `New session`) next to the current title.
 - Choose `Switch session` on Table or the direct `Sessions` link on Players, then search Sessions and choose a dated game; use `Clear search` on zero matches, `Retry` on load failure and `Load more sessions` for older games. Back returns to Table or Players.
 - Choose `Session menu` → `Session settings` to edit settings.
 - On an empty open table choose `Add` beside a saved name, or choose `Add player` for the full search. Check that suggestions skip removed and ambiguous names and never exceed four. Confirm the saved ID, empty entries and unchanged timer through `checkState()`.

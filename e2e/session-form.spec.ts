@@ -8,21 +8,27 @@ import { typeInput } from './input';
 // Session setup spec: creation with and without a roster, Show all, Select all/Clear, new names, and zero money or timer start.
 test('creates sessions without a roster and with saved plus new players, keeping Show all, Select all and zero initial money', async ({ page }) => {
   await createAccount(page);
-  await openNewSession(page);
-  const dialog = page.getByRole('dialog', { name: 'New session', exact: true });
-  await expect(dialog.getByText('No saved players yet. Add someone now or after creating the session.', { exact: true })).toBeVisible();
-  await typeInput(dialog.getByLabel('Session name', { exact: true }), 'Solo opening');
-  await typeInput(dialog.getByLabel('Session date', { exact: true }), '2026-11-10');
-  await typeInput(dialog.getByLabel('Location', { exact: true }), 'Home');
-  await typeInput(dialog.getByLabel('Game', { exact: true }), "Hold'em");
-  await typeInput(dialog.getByLabel('Big blind', { exact: true }), '2');
-  await dialog.getByRole('button', { name: 'Create session', exact: true }).click();
+  const firstForm = await openNewSession(page);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(firstForm.getByText('You can seat players now or when they arrive.', { exact: true })).toBeVisible();
+  await typeInput(firstForm.getByLabel('Session name', { exact: true }), 'Solo opening');
+  await typeInput(firstForm.getByLabel('Session date', { exact: true }), '2026-11-10');
+  await typeInput(firstForm.getByLabel('Location', { exact: true }), 'Home');
+  await typeInput(firstForm.getByLabel('Game', { exact: true }), "Hold'em");
+  await typeInput(firstForm.getByLabel('Big blind', { exact: true }), '2');
+  await page.getByRole('button', { name: 'Create session', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Solo opening', exact: true })).toBeVisible();
   const emptySaved = await current(page);
   expect(emptySaved.session).toMatchObject({ name: 'Solo opening', played_on: '2026-11-10', currency: 'USD', location: 'Home', game: "Hold'em", big_blind_minor: '200', started_at: null });
   expect(emptySaved.players).toEqual([]);
   expect(emptySaved.entries).toEqual([]);
   expect(emptySaved.totals.total_in_minor).toBe('0');
+
+  await openNewSession(page);
+  const dialog = page.getByRole('dialog', { name: 'New session', exact: true });
+  await expect(dialog.getByText('No saved players yet. Add someone now or after creating the session.', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
 
   const rosterIds: Record<string, string> = {};
   for (let index = 1; index <= 14; index++) {
@@ -76,35 +82,36 @@ test('distinguishes same-name saved players and requires different-person confir
   const second = (await call<{ player: { id: string } }>(page, '/players', 'POST', { op_id: crypto.randomUUID(), display_name: 'Ａlex' })).player.id;
   await call(page, '/players', 'POST', { op_id: crypto.randomUUID(), display_name: 'Maya' });
 
-  await openNewSession(page);
-  const dialog = page.getByRole('dialog', { name: 'New session', exact: true });
-  const firstChoice = dialog.getByTestId(`setup-roster-${first}`);
-  const secondChoice = dialog.getByTestId(`setup-roster-${second}`);
+  await page.reload();
+  await workspaceReady(page);
+  const form = await openNewSession(page);
+  const firstChoice = form.getByTestId(`setup-roster-${first}`);
+  const secondChoice = form.getByTestId(`setup-roster-${second}`);
   await expect(firstChoice).toHaveText(`Alex · ${first.slice(0, 8)}`);
   await expect(secondChoice).toHaveText(`Ａlex · ${second.slice(0, 8)}`);
 
-  await dialog.getByTestId('setup-add-player').click();
-  await typeInput(dialog.getByLabel('New player name', { exact: true }), 'alex');
-  await expect(dialog.getByText('2 players named alex are already on the roster.', { exact: false })).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Add to roster', exact: true })).toBeDisabled();
-  await dialog.getByRole('button', { name: `Select Alex · ${first.slice(0, 8)}`, exact: true }).click();
+  await form.getByTestId('setup-add-player').click();
+  await typeInput(form.getByLabel('New player name', { exact: true }), 'alex');
+  await expect(form.getByText('2 players named alex are already on the roster.', { exact: false })).toBeVisible();
+  await expect(form.getByRole('button', { name: 'Add to roster', exact: true })).toBeDisabled();
+  await form.getByRole('button', { name: `Select Alex · ${first.slice(0, 8)}`, exact: true }).click();
   await expect(firstChoice).toHaveAttribute('aria-pressed', 'true');
 
-  await dialog.getByTestId('setup-add-player').click();
-  await typeInput(dialog.getByLabel('New player name', { exact: true }), 'Alex');
-  await dialog.getByRole('button', { name: `Keep Alex · ${first.slice(0, 8)} selected`, exact: true }).click();
+  await form.getByTestId('setup-add-player').click();
+  await typeInput(form.getByLabel('New player name', { exact: true }), 'Alex');
+  await form.getByRole('button', { name: `Keep Alex · ${first.slice(0, 8)} selected`, exact: true }).click();
   await expect(firstChoice).toHaveAttribute('aria-pressed', 'true');
 
-  await dialog.getByTestId('setup-add-player').click();
-  await typeInput(dialog.getByLabel('New player name', { exact: true }), 'Alex');
-  await expect(dialog.getByRole('button', { name: 'Add to roster', exact: true })).toBeDisabled();
-  await dialog.getByLabel('Add as a different person', { exact: true }).check();
-  await dialog.getByRole('button', { name: 'Add to roster', exact: true }).click();
-  await expect(dialog.getByRole('heading', { name: 'Players · 2', exact: true })).toBeVisible();
+  await form.getByTestId('setup-add-player').click();
+  await typeInput(form.getByLabel('New player name', { exact: true }), 'Alex');
+  await expect(form.getByRole('button', { name: 'Add to roster', exact: true })).toBeDisabled();
+  await form.getByLabel('Add as a different person', { exact: true }).check();
+  await form.getByRole('button', { name: 'Add to roster', exact: true }).click();
+  await expect(form.getByRole('heading', { name: 'Players · 2', exact: true })).toBeVisible();
 
-  await typeInput(dialog.getByLabel('Session name', { exact: true }), 'Same-name table');
-  await typeInput(dialog.getByLabel('Session date', { exact: true }), '2026-11-15');
-  await dialog.getByRole('button', { name: 'Create session', exact: true }).click();
+  await typeInput(form.getByLabel('Session name', { exact: true }), 'Same-name table');
+  await typeInput(form.getByLabel('Session date', { exact: true }), '2026-11-15');
+  await page.getByRole('button', { name: 'Create session', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Same-name table', exact: true })).toBeVisible();
 
   const saved = await current(page);
@@ -150,19 +157,20 @@ test.describe('Partial seating recovery and frozen retries with roster', () => {
       await route.continue();
     });
 
-    await openNewSession(page);
-    const dialog = page.getByRole('dialog', { name: 'New session', exact: true });
-    await typeInput(dialog.getByLabel('Session name', { exact: true }), 'Partial seat retry');
-    await dialog.getByTestId(`setup-roster-${maya}`).click();
-    await dialog.getByTestId(`setup-roster-${leo}`).click();
-    await dialog.getByTestId(`setup-roster-${june}`).click();
-    await dialog.getByRole('button', { name: 'Create session', exact: true }).click();
+    await page.reload();
+    await workspaceReady(page);
+    const firstForm = await openNewSession(page);
+    await typeInput(firstForm.getByLabel('Session name', { exact: true }), 'Partial seat retry');
+    await firstForm.getByTestId(`setup-roster-${maya}`).click();
+    await firstForm.getByTestId(`setup-roster-${leo}`).click();
+    await firstForm.getByTestId(`setup-roster-${june}`).click();
+    await page.getByRole('button', { name: 'Create session', exact: true }).click();
 
-    await expect(dialog.getByRole('alert').first()).toContainText('Partial seat retry is created. 1 of 3 players seated; 2 still not seated. No money was recorded.');
-    await expect(dialog.getByRole('button', { name: 'Open session (1 seated)', exact: true })).toBeVisible();
+    await expect(firstForm.getByRole('alert').first()).toContainText('Partial seat retry is created. 1 of 3 players seated; 2 still not seated. No money was recorded.');
+    await expect(firstForm.getByRole('button', { name: 'Open session (1 seated)', exact: true })).toBeVisible();
     expect(sessionCreates).toBe(1);
 
-    await dialog.getByRole('button', { name: 'Seat remaining 2 players', exact: true }).click();
+    await firstForm.getByRole('button', { name: 'Seat remaining 2 players', exact: true }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'Partial seat retry', exact: true })).toBeVisible();
 
@@ -177,7 +185,7 @@ test.describe('Partial seating recovery and frozen retries with roster', () => {
     expect(retried.entries).toEqual([]);
 
     failLeoOnce = true;
-    await openNewSession(page);
+    const dialog = await openNewSession(page);
     await typeInput(dialog.getByLabel('Session name', { exact: true }), 'Open partial');
     await dialog.getByTestId(`setup-roster-${maya}`).click();
     await dialog.getByTestId(`setup-roster-${leo}`).click();
@@ -230,42 +238,43 @@ test('restores setup drafts with roster across reload, checks currency precision
   await createAccount(page);
   const maya = (await call<{ player: { id: string } }>(page, '/players', 'POST', { op_id: crypto.randomUUID(), display_name: 'Maya' })).player.id;
 
-  await openNewSession(page);
-  const dialog = page.getByRole('dialog', { name: 'New session', exact: true });
-  await typeInput(dialog.getByLabel('Session name', { exact: true }), 'Drafted game');
-  await typeInput(dialog.getByLabel('Session date', { exact: true }), '2026-11-20');
-  await dialog.getByLabel('Currency', { exact: true }).selectOption('JPY');
-  await typeInput(dialog.getByLabel('Location', { exact: true }), 'Club');
-  await typeInput(dialog.getByLabel('Game', { exact: true }), 'PLO');
-  await typeInput(dialog.getByLabel('Big blind', { exact: true }), '1.5');
-  await dialog.getByTestId(`setup-roster-${maya}`).click();
-  await dialog.getByTestId('setup-add-player').click();
-  await typeInput(dialog.getByLabel('New player name', { exact: true }), 'Sam');
-  await dialog.getByRole('button', { name: 'Add to roster', exact: true }).click();
+  await page.reload();
+  await workspaceReady(page);
+  const form = await openNewSession(page);
+  await typeInput(form.getByLabel('Session name', { exact: true }), 'Drafted game');
+  await typeInput(form.getByLabel('Session date', { exact: true }), '2026-11-20');
+  await form.getByLabel('Currency', { exact: true }).selectOption('JPY');
+  await typeInput(form.getByLabel('Location', { exact: true }), 'Club');
+  await typeInput(form.getByLabel('Game', { exact: true }), 'PLO');
+  await typeInput(form.getByLabel('Big blind', { exact: true }), '1.5');
+  await form.getByTestId(`setup-roster-${maya}`).click();
+  await form.getByTestId('setup-add-player').click();
+  await typeInput(form.getByLabel('New player name', { exact: true }), 'Sam');
+  await form.getByRole('button', { name: 'Add to roster', exact: true }).click();
 
-  await dialog.getByRole('button', { name: 'Create session', exact: true }).click();
-  await expect(dialog.getByLabel('Big blind', { exact: true })).toHaveAttribute('aria-invalid', 'true');
-  await expect(dialog.getByLabel('Big blind', { exact: true })).toBeFocused();
-  await expect(dialog.getByRole('alert')).toHaveText('JPY uses whole amounts. Remove the decimal part.');
+  await page.getByRole('button', { name: 'Create session', exact: true }).click();
+  await expect(form.getByLabel('Big blind', { exact: true })).toHaveAttribute('aria-invalid', 'true');
+  await expect(form.getByLabel('Big blind', { exact: true })).toBeFocused();
+  await expect(form.getByRole('alert')).toHaveText('JPY uses whole amounts. Remove the decimal part.');
 
   await page.reload();
   await workspaceReady(page);
-  await openNewSession(page);
-  await expect(dialog.getByLabel('Session name', { exact: true })).toHaveValue('Drafted game');
-  await expect(dialog.getByLabel('Session date', { exact: true })).toHaveValue('2026-11-20');
-  await expect(dialog.getByLabel('Currency', { exact: true })).toHaveValue('JPY');
-  await expect(dialog.getByLabel('Location', { exact: true })).toHaveValue('Club');
-  await expect(dialog.getByLabel('Game', { exact: true })).toHaveValue('PLO');
-  await expect(dialog.getByLabel('Big blind', { exact: true })).toHaveValue('1.5');
-  await expect(dialog.getByTestId(`setup-roster-${maya}`)).toHaveAttribute('aria-pressed', 'true');
-  await expect(dialog.getByRole('button', { name: 'Sam, new player', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  const restored = await openNewSession(page);
+  await expect(restored.getByLabel('Session name', { exact: true })).toHaveValue('Drafted game');
+  await expect(restored.getByLabel('Session date', { exact: true })).toHaveValue('2026-11-20');
+  await expect(restored.getByLabel('Currency', { exact: true })).toHaveValue('JPY');
+  await expect(restored.getByLabel('Location', { exact: true })).toHaveValue('Club');
+  await expect(restored.getByLabel('Game', { exact: true })).toHaveValue('PLO');
+  await expect(restored.getByLabel('Big blind', { exact: true })).toHaveValue('1.5');
+  await expect(restored.getByTestId(`setup-roster-${maya}`)).toHaveAttribute('aria-pressed', 'true');
+  await expect(restored.getByRole('button', { name: 'Sam, new player', exact: true })).toHaveAttribute('aria-pressed', 'true');
 
-  await typeInput(dialog.getByLabel('Big blind', { exact: true }), '0');
-  await dialog.getByRole('button', { name: 'Create session', exact: true }).click();
-  await expect(dialog.getByRole('alert')).toContainText('big blind above zero');
+  await typeInput(restored.getByLabel('Big blind', { exact: true }), '0');
+  await page.getByRole('button', { name: 'Create session', exact: true }).click();
+  await expect(restored.getByRole('alert')).toContainText('big blind above zero');
 
-  await typeInput(dialog.getByLabel('Big blind', { exact: true }), '200');
-  await dialog.getByRole('button', { name: 'Create session', exact: true }).click();
+  await typeInput(restored.getByLabel('Big blind', { exact: true }), '200');
+  await page.getByRole('button', { name: 'Create session', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Drafted game', exact: true })).toBeVisible();
   expect((await current(page)).session).toMatchObject({ currency: 'JPY', big_blind_minor: '200', location: 'Club', game: 'PLO' });
 

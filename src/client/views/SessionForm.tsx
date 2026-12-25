@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type Ref } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type Ref } from 'react';
 import { parseMoney } from '../../domain/money';
 import type { SessionState } from '../../domain/session';
 import { draftKey } from '../data';
@@ -95,6 +95,13 @@ export function SessionFormBody({
 
   useEffect(() => {
     if (!creating) return;
+    const refresh = () => setRosterAttempt(attempt => attempt + 1);
+    window.addEventListener('pb-roster', refresh);
+    return () => window.removeEventListener('pb-roster', refresh);
+  }, [creating]);
+
+  useEffect(() => {
+    if (!creating) return;
     let active = true;
     setRosterStatus('loading'); setRosterError('');
     void api<{ players: RosterPlayer[] }>('/api/players?minimal=1')
@@ -115,7 +122,8 @@ export function SessionFormBody({
 
   const statusCallback = useRef(onStatusChange);
   statusCallback.current = onStatusChange;
-  useEffect(() => {
+  // Sync status on commit so an inline host observes busy/recovery before async IndexedDB notifications arrive.
+  useLayoutEffect(() => {
     statusCallback.current?.({ phase, ready: draft.ready, busy, canSubmit });
   }, [phase, draft.ready, busy, canSubmit]);
 
@@ -350,7 +358,7 @@ export function SessionFormBody({
       <ErrorText text={`Could not load saved players. ${rosterError}`.trim()} />
       <button type="button" onClick={retryRoster}>Retry loading roster</button>
     </div>}
-    {rosterStatus === 'loaded' && roster.length === 0 && newPlayers.length === 0 && (
+    {rosterStatus === 'loaded' && roster.length === 0 && newPlayers.length === 0 && !rosterHint && (
       <StatusText>No saved players yet. Add someone now or after creating the session.</StatusText>
     )}
     {(visible.length > 0 || newPlayers.length > 0) && <div className="session-roster-choices">

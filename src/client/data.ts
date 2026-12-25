@@ -268,7 +268,7 @@ function publicRequest(path: string, method: string): boolean {
   return (method === 'POST' && ['/api/auth/signup', '/api/auth/login', '/api/auth/recover'].includes(path))
     || (method === 'GET' && /^\/api\/view\/[^/?]+(?:\?.*)?$/.test(path));
 }
-export type AccountSessions = { sessions: { id: string; name: string; played_on: string; currency: string; status: string; revision: string }[]; initial_session: SessionState | null };
+export type AccountSessions = { sessions: { id: string; name: string; played_on: string; currency: string; status: string; revision: string }[]; initial_session: SessionState | null; has_deleted_sessions?: boolean };
 export function discoverAccount(options: { bootstrap?: boolean; session?: string | null } = {}): Promise<{ banker: Banker } & Partial<AccountSessions>> {
   const params = new URLSearchParams();
   if (options.bootstrap) {

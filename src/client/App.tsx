@@ -1,7 +1,7 @@
 import { Activity, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { currentTableScroll, rememberTableScroll, setAppSheetOpen } from './scroll';
 import type { SessionState } from '../domain/session';
-import { bankerClient, blockBankerWork, clearBankerData, clearBankerSnapshots, clearStoredBanker, discoverAccount, discardItem, draftKey, draftSaveFailed, enqueuedAt, outboxUncertain, invalidateBankerWork, listOutbox, listSubmittedDrafts, listSnapshots, pollSession, readBankerWork, readDraft, readSnapshot, replaySubmittedDraft, requestPersistence, resumeBankerWork, retryItem, storeSnapshot, storedBankerId, syncOutbox, verifyBankerWork, warmStorage, type AccountSessions, type Banker, type BankerWork, type DraftCursor, type OutboxItem, type SubmittedDraft } from './data';
+import { bankerClient, blockBankerWork, clearBankerData, clearBankerSnapshots, clearStoredBanker, discoverAccount, discardItem, draftKey, draftSaveFailed, enqueuedAt, outboxUncertain, invalidateBankerWork, listDeletedSessions, listOutbox, listRecoveredDrafts, listSubmittedDrafts, listSnapshots, pollSession, readBankerWork, readDraft, readSnapshot, replaySubmittedDraft, requestPersistence, resumeBankerWork, retryItem, storeSnapshot, storedBankerId, syncOutbox, verifyBankerWork, warmStorage, type AccountSessions, type Banker, type BankerWork, type DraftCursor, type OutboxItem, type SubmittedDraft } from './data';
 import { TableNavigation, useShellClearance } from './views/Navigation';
 import { usePwaUpdate } from './pwa';
 import { createSessionRefresh } from './session-refresh';
@@ -11,6 +11,7 @@ import { PlayersScreen } from './views/Players';
 import { AddPlayerSheet, ChoosePlayerSheet } from './views/Seats';
 import { CorrectionSheet, MoneySheet, PlayerSheet, RestoreEntrySheet, SessionView } from './views/Session';
 import { DeletedSessions, SessionsScreen, type SessionSummary } from './views/Sessions';
+import { SessionFormBody, type SessionFormStatus } from './views/SessionForm';
 import { CloseSheet, MenuSheet, ReopenSheet, SessionForm, ShareSheet, TimingSheet } from './views/Settings';
 import { cancelSheetCloseRestore, ClientContext, DraftSaveStatus, entryLabels, entryNouns, ErrorText, isPointerPressed, money, Sheet, StatusPanel, storageFailure, useHoldOutsidePress, type RestoreUndo, type SheetState } from './views/common';
 import { PBChip, RowsSkeleton, StatusText, TableSkeleton } from './views/ui';
@@ -41,6 +42,7 @@ function deletionReceipt(item: OutboxItem, receipt: SessionState): Deletion | nu
   return null;
 }
 
+const initialInlineFormStatus: SessionFormStatus = { phase: 'restoring', ready: false, busy: false, canSubmit: false };
 const viewerToken = location.pathname.startsWith('/v/') ? location.pathname.split('/')[2] : null;
 export function App() {
   const [banker, setBanker] = useState<Banker | null>(null);
@@ -115,7 +117,15 @@ export function App() {
   const [recovery, setRecovery] = useState<{ kind: 'codes'; value: PendingRecoveryCodes; cursor: DraftCursor } | { kind: 'unresolved'; banker: Banker; error: string } | null>(null);
   const [authCodesVisible, setAuthCodesVisible] = useState(false);
   const [sessionsResolved, setSessionsResolved] = useState(false);
+  const [hasDeletedSessions, setHasDeletedSessions] = useState(false);
+  const [recoveredCount, setRecoveredCount] = useState(0);
+  const [workState, setWorkState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [selectionRound, setSelectionRound] = useState(0);
+  const [inlineFormStatus, setInlineFormStatus] = useState<SessionFormStatus>(initialInlineFormStatus);
+  const [inlineFormActive, setInlineFormActive] = useState(false);
+  const inlineFormRef = useRef<HTMLFormElement>(null);
+  const mountFirstTableRef = useRef(false);
+  const sessionsCheckId = useRef(0);
   const remembered = useRef<string | null>(null);
   const sessionRetry = useRef<(() => void) | null>(null);
   const current = useRef(state);
@@ -197,7 +207,15 @@ export function App() {
     return () => { window.removeEventListener('pointerup', released); window.removeEventListener('pointercancel', released); };
   }, []);
   useEffect(() => { if (carryNotice.current) { carryNotice.current = false; return; } setNotice(''); setUndoSave(null); setRestoreUndo(null); setNoticeTiming(false); }, [screen, sessionId]);
-  const open = useCallback((next: SheetState) => setSheet(next), []);
+  const showTabRef = useRef(showTab);
+  showTabRef.current = showTab;
+  const open = useCallback((next: SheetState) => {
+    if (next?.kind === 'new' && mountFirstTableRef.current) {
+      showTabRef.current('workspace');
+      return;
+    }
+    setSheet(next);
+  }, []);
   useEffect(() => {
     function connection() { setOnline(navigator.onLine); }
     function storageError(event: Event) {
@@ -216,9 +234,9 @@ export function App() {
     if (options.clearIdentity !== false && targetBanker && targetBanker !== previousBanker) invalidateBankerWork(targetBanker);
     stopSync.current?.(); stopSync.current = null;
     activeBanker.current = null; restoringBanker.current = null; current.current = null; chosen.current = null; initialSession.current = null;
-    hydrated.current = null; seededSessions.current = false;
+    hydrated.current = null; seededSessions.current = false; sessionsCheckId.current++;
     tabScroll.current = { workspace: 0, sessions: 0, players: 0 }; setVisitedSessions(false); setVisitedPlayers(false); setSessionsReturn('workspace');
-    setBanker(null); setState(null); setSessionId(null); setSessionsResolved(false); remembered.current = null; setPending([]); setSubmittedForms([]); setCheckingForm(false);
+    setBanker(null); setState(null); setSessionId(null); setSessionsResolved(false); setHasDeletedSessions(false); setRecoveredCount(0); setWorkState('loading'); setInlineFormStatus(initialInlineFormStatus); setInlineFormActive(false); remembered.current = null; setPending([]); setSubmittedForms([]); setCheckingForm(false);
     setSheet(null); setChildDialog(false); setFormBusy(false); setNotice(''); setUndoSave(null); setRestoreUndo(null); setNoticeTiming(false); setUndoBusy(false); setError(''); setSessionError(''); setSessionErrorKind(''); setSessionsLoadError(''); setOutboxError(''); setSubmittedFormError(''); setUpdateError(''); setScreen('workspace'); setLastUpdated(null);
     setAccountChanged(false);
     setRecovery(null); setAuthCodesVisible(false);
@@ -288,7 +306,17 @@ export function App() {
       setState(initial); current.current = initial; setLastUpdated(new Date().toISOString()); hydrated.current = initial.session.id;
       void storeSnapshot(account.id, initial).catch(storageFailure);
     }
-    if (rows) { setSessionsResolved(true); seededSessions.current = true; }
+    if (rows) {
+      if (rows.length > 0) {
+        setSessionsResolved(true);
+        setHasDeletedSessions(false);
+        seededSessions.current = true;
+      } else if (typeof bootstrap?.has_deleted_sessions === 'boolean') {
+        setSessionsResolved(true);
+        setHasDeletedSessions(bootstrap.has_deleted_sessions);
+        seededSessions.current = true;
+      }
+    }
     try { localStorage.setItem('pb-banker', JSON.stringify(account)); } catch {}
     setChecking(false); void requestPersistence();
   }, [resetAuth]);
@@ -345,18 +373,28 @@ export function App() {
     if (persist && banker && !viewerToken) void storeSnapshot(banker.id, next).catch(storageFailure);
     if (chosen.current === next.session.id || viewerToken) { setState(next); current.current = next; setLastUpdated(new Date().toISOString()); setError(''); setSessionError(''); setSessionErrorKind(''); setViewerRevoked(false); }
   }, [banker, client, renderEpoch]);
-  const refreshSessions = useCallback(async (account: Banker): Promise<{ sessions: SessionSummary[]; confirmed: boolean; error: string }> => {
+  const refreshSessions = useCallback(async (account: Banker, signal?: AbortSignal): Promise<{ sessions: SessionSummary[]; confirmed: boolean; hasDeleted: boolean; error: string; aborted?: boolean }> => {
     const generation = epoch.current;
     try {
-      if (!client || client.bankerId !== account.id) return { sessions: [], confirmed: false, error: '' };
-      const result = await client.api<{ sessions: SessionSummary[] }>('/api/sessions');
-      return { sessions: result.sessions, confirmed: true, error: '' };
+      if (!client || client.bankerId !== account.id) return { sessions: [], confirmed: false, hasDeleted: false, error: '', aborted: true };
+      const result = await client.api<{ sessions: SessionSummary[] }>('/api/sessions', 'GET', undefined, signal);
+      if (signal?.aborted || epoch.current !== generation || activeBanker.current?.id !== account.id) {
+        return { sessions: [], confirmed: false, hasDeleted: false, error: '', aborted: true };
+      }
+      if (result.sessions.length > 0) return { sessions: result.sessions, confirmed: true, hasDeleted: false, error: '' };
+      const deleted = await listDeletedSessions(client, undefined, signal);
+      if (signal?.aborted || epoch.current !== generation || activeBanker.current?.id !== account.id) {
+        return { sessions: [], confirmed: false, hasDeleted: false, error: '', aborted: true };
+      }
+      return { sessions: [], confirmed: true, hasDeleted: deleted.sessions.length > 0, error: '' };
     } catch (problem) {
-      if (epoch.current !== generation || activeBanker.current?.id !== account.id) return { sessions: [], confirmed: false, error: '' };
-      if ((problem as { status?: number }).status === 401) { resetAuth(); return { sessions: [], confirmed: false, error: '' }; }
+      if (signal?.aborted || epoch.current !== generation || activeBanker.current?.id !== account.id) {
+        return { sessions: [], confirmed: false, hasDeleted: false, error: '', aborted: true };
+      }
+      if ((problem as { status?: number }).status === 401) { resetAuth(); return { sessions: [], confirmed: false, hasDeleted: false, error: '', aborted: true }; }
       const snapshots = await listSnapshots(account.id).catch(() => []);
       const rows = snapshots.filter(item => !item.session.deleted_at).map(item => ({ ...item.session, revision: item.revision }));
-      return { sessions: rows, confirmed: false, error: problem instanceof Error ? problem.message : 'Unable to load sessions.' };
+      return { sessions: rows, confirmed: false, hasDeleted: false, error: problem instanceof Error ? problem.message : 'Unable to load sessions.' };
     }
   }, [client, resetAuth]);
   useEffect(() => {
@@ -364,35 +402,63 @@ export function App() {
     if (seededSessions.current) { seededSessions.current = false; return; }
     let active = true;
     const generation = epoch.current;
-    void refreshSessions(banker).then(result => {
-      if (!active || epoch.current !== generation) return;
+    const checkId = ++sessionsCheckId.current;
+    const controller = new AbortController();
+    void refreshSessions(banker, controller.signal).then(result => {
+      if (!active || epoch.current !== generation || checkId !== sessionsCheckId.current || result.aborted || controller.signal.aborted) return;
       const rows = result.sessions;
       if (!chosen.current) {
         const saved = localStorage.getItem(`pb-session-${banker.id}`);
         const selected = rows.find(row => row.id === saved)?.id ?? rows[0]?.id ?? null;
         chosen.current = selected; setSessionId(selected);
       }
-      if (result.confirmed || chosen.current) {
+      if (chosen.current) {
         setSessionsResolved(true);
+        setHasDeletedSessions(false);
+        setSessionsLoadError('');
+      } else if (result.confirmed) {
+        setSessionsResolved(true);
+        setHasDeletedSessions(result.hasDeleted);
         setSessionsLoadError('');
       } else {
         setSessionsResolved(false);
+        setHasDeletedSessions(false);
         setSessionsLoadError(result.error || 'Unable to load sessions.');
       }
     });
-    return () => { active = false; };
+    return () => { active = false; controller.abort(); };
   }, [banker, refreshSessions, accountChanged, loggingOut, selectionRound]);
+  const wasOffline = useRef(!online);
   useEffect(() => {
-    if (online && sessionsLoadError && !sessionId && !state && banker && !accountChanged && !loggingOut) {
+    const reconnected = wasOffline.current && online;
+    wasOffline.current = !online;
+    if (reconnected && sessionsLoadError && !sessionId && !state && banker && !accountChanged && !loggingOut) {
       setSessionsLoadError('');
       setSelectionRound(value => value + 1);
     }
   }, [online, sessionsLoadError, sessionId, state, banker, accountChanged, loggingOut]);
   useEffect(() => {
+    if (!banker || viewerToken || accountChanged || loggingOut || sessionId || state || !sessionsResolved || !online || inlineFormActive) return;
+    const storageKey = `pb-session-${banker.id}`;
+    const recheck = () => {
+      if (!navigator.onLine || chosen.current || current.current) return;
+      setSelectionRound(value => value + 1);
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === storageKey && event.newValue) recheck();
+    };
+    window.addEventListener('pb-snapshot', recheck);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('pb-snapshot', recheck);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [banker, accountChanged, loggingOut, sessionId, state, sessionsResolved, online, inlineFormActive]);
+  useEffect(() => {
     if (!banker || loggingOut || accountChanged) return;
     const account = banker;
     const generation = epoch.current;
-    const changed = () => { void Promise.all([listOutbox(account.id), listSubmittedDrafts(account.id)]).then(([items, forms]) => { if (epoch.current === generation) { setPending(items); setSubmittedForms(forms); if (!items.length) setOutboxError(''); if (!forms.length) setSubmittedFormError(''); for (const [op, value] of enqueuedAt) if (Date.now() - value.at > 5000) enqueuedAt.delete(op); if (!items.length) setNotice(current => current === 'Not saved yet' ? '' : current); } }).catch(storageFailure); };
+    const changed = () => { void Promise.all([listOutbox(account.id), listSubmittedDrafts(account.id), listRecoveredDrafts(account.id)]).then(([items, forms, recovered]) => { if (epoch.current === generation) { setPending(items); setSubmittedForms(forms); setRecoveredCount(recovered.length); setWorkState('ready'); if (!items.length) setOutboxError(''); if (!forms.length) setSubmittedFormError(''); for (const [op, value] of enqueuedAt) if (Date.now() - value.at > 5000) enqueuedAt.delete(op); if (!items.length) setNotice(current => current === 'Not saved yet' ? '' : current); } }).catch(problem => { if (epoch.current === generation) setWorkState('error'); storageFailure(problem); }); };
     const stop = syncOutbox(account.id, (next, item, receipt) => {
       if (epoch.current !== generation) return;
       update(next);
@@ -485,7 +551,7 @@ export function App() {
     if (carried && (id !== chosen.current || screen !== 'workspace')) carryNotice.current = true;
     if (id !== chosen.current) tabScroll.current.workspace = 0;
     showTab('workspace'); tabScroll.current.sessions = 0; setSheet(null); setError(''); setSessionError(''); setSessionErrorKind(''); setOutboxError('');
-    if (id) setSessionsLoadError('');
+    if (id) { sessionsCheckId.current++; setSessionsLoadError(''); setHasDeletedSessions(false); setInlineFormActive(false); }
     setSessionId(id); chosen.current = id; remembered.current = null;
     if (!id) { setState(null); current.current = null; }
     history.replaceState(null, '', id ? `/?session=${encodeURIComponent(id)}` : '/');
@@ -495,11 +561,12 @@ export function App() {
   async function leave(account: Banker, deletion: Deletion) {
     const generation = epoch.current;
     const result = await refreshSessions(account);
-    if (epoch.current !== generation || activeBanker.current?.id !== account.id) return;
+    if (epoch.current !== generation || activeBanker.current?.id !== account.id || result.aborted) return;
     const remaining = result.sessions.find(row => row.id !== deletion.leave)?.id ?? null;
     if (chosen.current === deletion.leave) {
       if (!remaining) {
         setSessionsResolved(result.confirmed);
+        setHasDeletedSessions(result.confirmed ? result.hasDeleted : false);
         setSessionsLoadError(result.confirmed ? '' : result.error || 'Unable to load sessions.');
       }
       choose(remaining, deletion.text);
@@ -661,8 +728,50 @@ export function App() {
   else if (sheet?.kind === 'correction') { title = 'Edit entry'; content = <CorrectionSheet entryId={sheet.entry!} />; }
   else if (sheet?.kind === 'restore-entry') { title = 'Deleted entry'; content = <RestoreEntrySheet entryId={sheet.entry!} />; }
   else if (sheet?.kind === 'signout') { title = 'Sign out'; content = <SignoutSheet banker={banker!} busy={loggingOut} signOut={signOut} />; }
-  const tableLoading = sessionId ? (state?.session.id !== sessionId && !sessionError) : (!sessionsResolved && !sessionsLoadError);
+  const handleInlineFormStatus = useCallback((next: SessionFormStatus) => {
+    setInlineFormStatus(next);
+    if (next.busy || next.phase === 'recovery' || next.phase === 'seating') setInlineFormActive(true);
+  }, []);
+  const confirmedEmptyHistory = !viewerToken && !!banker && !sessionId && !state && !sessionError && !sessionsLoadError && sessionsResolved && !hasDeletedSessions;
+  const mountFirstTable = confirmedEmptyHistory && workState === 'ready' && pending.length === 0 && recoveredCount === 0 && (submittedForms.length === 0 || inlineFormActive) && sheet?.kind !== 'new';
+  mountFirstTableRef.current = mountFirstTable;
+  const firstTableVisible = mountFirstTable && screen === 'workspace';
+  useEffect(() => {
+    if (!mountFirstTable) {
+      setInlineFormStatus(initialInlineFormStatus);
+      setInlineFormActive(false);
+    }
+  }, [mountFirstTable]);
+  useEffect(() => {
+    if (inlineFormActive && inlineFormStatus.phase === 'editing' && !inlineFormStatus.busy && submittedForms.length === 0) {
+      setInlineFormActive(false);
+    }
+  }, [inlineFormActive, inlineFormStatus.phase, inlineFormStatus.busy, submittedForms.length]);
+  const tableLoading = sessionId
+    ? (state?.session.id !== sessionId && !sessionError)
+    : (!sessionsLoadError && (!sessionsResolved || (!hasDeletedSessions && workState === 'loading')));
   const transaction = state?.session.id === sessionId && state.session.status === 'open' ? state.players.length ? { label: 'Buy-in', kind: 'choose-player' } as const : { label: 'Add player', kind: 'add' } as const : { label: 'New session', kind: 'new' } as const;
+  const navigationAction = tableLoading
+    ? null
+    : firstTableVisible
+      ? (inlineFormStatus.phase === 'editing' || inlineFormStatus.phase === 'restoring'
+        ? {
+            label: 'Create session' as const,
+            disabled: !inlineFormStatus.canSubmit || formBusy || undoBusy || loggingOut || !!sheet || childDialog,
+            run: () => {
+              if (screen !== 'workspace' || !mountFirstTableRef.current || !inlineFormStatus.canSubmit || formBusy || undoBusy || loggingOut || sheet || childDialog) return;
+              inlineFormRef.current?.requestSubmit();
+            },
+          }
+        : null)
+      : {
+          label: transaction.label,
+          disabled: formBusy || undoBusy || loggingOut,
+          run: () => {
+            showTab('workspace');
+            if (!(transaction.kind === 'new' && mountFirstTableRef.current)) boundOpen({ kind: transaction.kind });
+          },
+        };
   const moneySheet = ['money', 'cash_out', 'payment_in', 'payment_out', 'expense', 'photo_cash_out'].includes(sheet?.kind ?? '');
   const updateBanner = pwa.waiting ? <div className="update-banner" role="status"><div className="update-banner-row"><span>Update ready</span><button type="button" data-testid="update-reload" disabled={pending.length > 0 || formBusy || undoBusy || loggingOut} onClick={() => { setUpdateError(''); void pwa.activate().catch(problem => setUpdateError(problem instanceof Error ? problem.message : 'Could not reload update')); }}>Reload</button></div><ErrorText text={updateError} /></div> : null;
   const shellStatus = useHoldOutsidePress('shell', { online, updateBanner: !sheet && !childDialog ? updateBanner : null, updateError: pwa.waiting && !sheet && !childDialog ? updateError : '' });
@@ -683,12 +792,7 @@ export function App() {
   return <ClientContext.Provider value={provider}><div className={`app-shell${!viewerToken ? ' banker-shell' : ''}`}><div className="app-background" ref={backgroundRef}>
     {!viewerToken && <header className="app-bar">
       <a className="wordmark" href="/" onClick={event => { event.preventDefault(); showTab('workspace'); }}>Poker banker</a>
-      <TableNavigation current={screen} workspace={() => showTab('workspace')} players={() => showTab('players')}
-        action={tableLoading ? null : {
-          label: transaction.label,
-          disabled: formBusy || undoBusy || loggingOut,
-          run: () => { showTab('workspace'); boundOpen({ kind: transaction.kind }); },
-        }} />
+      <TableNavigation current={screen} workspace={() => showTab('workspace')} players={() => showTab('players')} action={navigationAction} />
     </header>}
     <div className="shell-status" data-status-surface="shell">
       {shellStatus.updateBanner}
@@ -726,7 +830,7 @@ export function App() {
       </div>}
     </main> : <>
       <Activity mode={screen === 'workspace' ? 'visible' : 'hidden'}>
-        <main className="workspace">{state ? <SessionView state={state} tableVisible={screen === 'workspace'} /> : sessionId && sessionError ? <StatusPanel tone={!online && sessionErrorKind !== 'not_found' ? 'warning' : 'danger'} heading="h1" title={!online && sessionErrorKind !== 'not_found' ? 'No saved copy on this device' : sessionErrorKind === 'not_found' ? 'Session unavailable' : 'Unable to load this session'} summary={!online && sessionErrorKind !== 'not_found' ? 'This session is not stored on this device. Reconnect to load it, or open Sessions to view games saved on this device.' : undefined} role={!online && sessionErrorKind !== 'not_found' ? 'status' : undefined} className="workspace-load-status">{(online || sessionErrorKind === 'not_found') && <ErrorText text={sessionError} />}<div className="status-actions">{sessionErrorKind !== 'not_found' && <button type="button" onClick={() => sessionRetry.current?.()}>Retry</button>}<button type="button" onClick={boundOpenSessions}>Open sessions</button></div></StatusPanel> : !sessionId && sessionsLoadError ? <StatusPanel tone={!online ? 'warning' : 'danger'} heading="h1" title={!online ? 'No saved copy on this device' : 'Unable to load sessions'} summary={!online ? 'Offline. No saved sessions are stored on this device yet. Reconnect to load your sessions.' : undefined} role={!online ? 'status' : undefined} className="workspace-load-status">{online && <ErrorText text={sessionsLoadError} />}<div className="status-actions"><button type="button" onClick={() => { setSessionsLoadError(''); setSelectionRound(value => value + 1); }}>Retry</button><button type="button" onClick={boundOpenSessions}>Open sessions</button></div></StatusPanel> : !sessionId && sessionsResolved ? <div className="welcome"><h1>No active sessions</h1><p className="hint">Start one with New session.</p><Suspense fallback={null}><DeletedSessions choose={boundChoose} /></Suspense></div> : <TableSkeleton />}{visiblePending.length > 0 && <StatusPanel tone="warning" title="Not saved yet" ariaLabel="Unsent entries" className="outbox" summary="These entries are awaiting confirmation. A lost reply can mean an entry is already saved and included in totals. Check its saved result before entering it again."><ul className="status-list">{visiblePending.map(item => {
+        <main className="workspace">{state ? <SessionView state={state} tableVisible={screen === 'workspace'} /> : sessionId && sessionError ? <StatusPanel tone={!online && sessionErrorKind !== 'not_found' ? 'warning' : 'danger'} heading="h1" title={!online && sessionErrorKind !== 'not_found' ? 'No saved copy on this device' : sessionErrorKind === 'not_found' ? 'Session unavailable' : 'Unable to load this session'} summary={!online && sessionErrorKind !== 'not_found' ? 'This session is not stored on this device. Reconnect to load it, or open Sessions to view games saved on this device.' : undefined} role={!online && sessionErrorKind !== 'not_found' ? 'status' : undefined} className="workspace-load-status">{(online || sessionErrorKind === 'not_found') && <ErrorText text={sessionError} />}<div className="status-actions">{sessionErrorKind !== 'not_found' && <button type="button" onClick={() => sessionRetry.current?.()}>Retry</button>}<button type="button" onClick={boundOpenSessions}>Open sessions</button></div></StatusPanel> : !sessionId && sessionsLoadError ? <StatusPanel tone={!online ? 'warning' : 'danger'} heading="h1" title={!online ? 'No saved copy on this device' : 'Unable to load sessions'} summary={!online ? 'Offline. No saved sessions are stored on this device yet. Reconnect to load your sessions.' : undefined} role={!online ? 'status' : undefined} className="workspace-load-status">{online && <ErrorText text={sessionsLoadError} />}<div className="status-actions"><button type="button" onClick={() => { setSessionsLoadError(''); setSelectionRound(value => value + 1); }}>Retry</button><button type="button" onClick={boundOpenSessions}>Open sessions</button></div></StatusPanel> : mountFirstTable ? <section className="first-table" data-testid="first-table" aria-label="Start a game"><div className="first-table-brand"><PBChip /><span>Poker Banker</span></div><header className="first-table-header"><h1>Start a game</h1><p className="hint">Name the session, then tap Create session.</p></header><SessionFormBody creating layout="inline" formRef={inlineFormRef} showSubmit={false} headingLevel="h2" rosterHint="You can seat players now or when they arrive." onStatusChange={handleInlineFormStatus} created={next => { if (sameAccount()) { setInlineFormActive(false); update(next); choose(next.session.id); } }} /></section> : !sessionId && sessionsResolved && (hasDeletedSessions || workState !== 'loading') ? <div className="welcome"><h1>No active sessions</h1><p className="hint">Start one with New session.</p><Suspense fallback={null}><DeletedSessions choose={boundChoose} attempt={selectionRound} /></Suspense></div> : <TableSkeleton />}{visiblePending.length > 0 && <StatusPanel tone="warning" title="Not saved yet" ariaLabel="Unsent entries" className="outbox" summary="These entries are awaiting confirmation. A lost reply can mean an entry is already saved and included in totals. Check its saved result before entering it again."><ul className="status-list">{visiblePending.map(item => {
           const otherSession = item.status === 'rejected' && item.session_id !== sessionId;
           const detail = item.status === 'rejected'
             ? (otherSession ? `${item.error ? /[.!?]$/.test(item.error.trim()) ? item.error.trim() : `${item.error.trim()}.` : ''} This entry belongs to another or deleted session. Restore that session to retry it, or discard it.` : item.error)

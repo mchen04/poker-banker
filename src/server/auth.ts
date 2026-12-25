@@ -57,6 +57,13 @@ async function accountBootstrap(pool: Database, banker: Banker, requested: strin
         if (!(problem instanceof ApiError) || problem.status !== 404) throw problem;
       }
     }
+    if (sessions.length === 0) {
+      const deleted = await db.query<{ has_deleted: boolean }>(
+        'SELECT EXISTS(SELECT 1 FROM game_sessions WHERE banker_id = $1 AND deleted_at IS NOT NULL) AS has_deleted',
+        [banker.id],
+      );
+      return { sessions, initial_session, has_deleted_sessions: deleted.rows[0]!.has_deleted };
+    }
     return { sessions, initial_session };
   });
 }
