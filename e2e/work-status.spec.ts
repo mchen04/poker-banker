@@ -176,7 +176,7 @@ test.describe('shared status recovery and press stability', () => {
     expect(duringOffline.y).toBe(beforeRebuy.y);
     expect(duringOffline.x).toBe(beforeRebuy.x);
     await page.mouse.up();
-    await expect(page.getByRole('dialog', { name: 'Rebuy', exact: true })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: `Rebuy · ${maya.display_name}`, exact: true })).toBeVisible();
     await expect(page.locator('.offline-banner')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog')).toHaveCount(0);

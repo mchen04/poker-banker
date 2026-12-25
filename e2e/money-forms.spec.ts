@@ -308,6 +308,120 @@ test.describe("Draft cancellation and remembered buy-ins", () => {
     await page.getByTestId(`repeat-buy-in-${fresh.id}`).click();
     await pressed('Unpaid');
   });
+
+  // Approved money sheet rework: player in title, unified Unpaid/method choices, shortcuts, partial payment and stored minor units.
+  test('money sheets put the player in the title, replace the Paid switch with Unpaid or a method, and preserve all money flows', async ({ page }) => {
+    await page.setViewportSize({ width: 393, height: 659 });
+    await createAccount(page);
+    await newSession(page, 'Friday night');
+    const maya = await addPlayer(page, 'Maya');
+    const amount = page.getByTestId('money-amount');
+    const submit = page.getByTestId('money-submit');
+    const methods = page.getByRole('group', { name: 'Payment method', exact: true });
+    const saved = async () => {
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      await expect(page.getByText('Not saved yet', { exact: true })).toHaveCount(0);
+    };
+
+    await page.getByTestId(`buy-in-${maya.id}`).click();
+    const buyDialog = page.getByRole('dialog', { name: 'Buy-in · Maya', exact: true });
+    await expect(buyDialog).toBeVisible();
+    await expect(buyDialog.getByRole('heading', { level: 2, name: 'Buy-in · Maya', exact: true })).toBeVisible();
+    await expect(buyDialog.getByTestId('money-player')).toHaveText('Maya');
+    await expect(buyDialog.locator('.money-who')).toHaveCount(0);
+    await expect(methods.getByRole('button')).toHaveText(['Unpaid', 'Cash', 'Venmo', 'Zelle']);
+    await expect(buyDialog.getByRole('button', { name: 'Paid', exact: true })).toHaveCount(0);
+    await expect(methods.getByRole('button', { name: 'Unpaid', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await typeInput(amount, '12,50');
+    await expect(buyDialog.getByText('Will record $12.50', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '$100', exact: true }).click();
+    await expect(amount).toHaveValue('100.00');
+    await expect(submit).toHaveText('Record $100.00 buy-in · Maya · Unpaid');
+    await submit.click();
+    await saved();
+    let state = await current(page);
+    expect(state.players.find(p => p.id === maya.id)).toMatchObject({ bought_in_minor: '10000', payment_in_minor: '0', balance_minor: '10000' });
+
+    await page.getByTestId(`repeat-buy-in-${maya.id}`).click();
+    const rebuyDialog = page.getByRole('dialog', { name: 'Rebuy · Maya', exact: true });
+    await expect(rebuyDialog).toBeVisible();
+    await expect(methods.getByRole('button')).toHaveText(['Unpaid', 'Cash', 'Venmo', 'Zelle']);
+    await expect(methods.getByRole('button', { name: 'Unpaid', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await rebuyDialog.getByRole('button', { name: '×2 $200.00', exact: true }).click();
+    await expect(amount).toHaveValue('200.00');
+    await methods.getByRole('button', { name: 'Venmo', exact: true }).click();
+    await expect(methods.getByRole('button', { name: 'Venmo', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(methods.getByRole('button', { name: 'Unpaid', exact: true })).toHaveAttribute('aria-pressed', 'false');
+    await expect(submit).toHaveText('Record $200.00 rebuy · Maya · Venmo');
+    await methods.getByRole('button', { name: 'Unpaid', exact: true }).click();
+    await expect(submit).toHaveText('Record $200.00 rebuy · Maya · Unpaid');
+    await methods.getByRole('button', { name: 'Venmo', exact: true }).click();
+    await submit.click();
+    await saved();
+    state = await current(page);
+    expect(state.players.find(p => p.id === maya.id)).toMatchObject({ bought_in_minor: '30000', payment_in_minor: '20000', balance_minor: '10000' });
+    expect(state.entries.filter(e => e.kind === 'buy_in' && e.amount_minor === '20000')).toHaveLength(1);
+    expect(state.entries.filter(e => e.kind === 'payment_in' && e.amount_minor === '20000' && e.method === 'venmo')).toHaveLength(1);
+
+    await openMoney(page, maya.id, 'Record payment');
+    const payDialog = page.getByRole('dialog', { name: 'Record payment · Maya', exact: true });
+    await expect(payDialog).toBeVisible();
+    await expect(payDialog.locator('.money-who')).toHaveCount(0);
+    await expect(payDialog.getByRole('group', { name: 'Payment direction', exact: true }).getByRole('button')).toHaveText(['Player pays bank', 'Bank pays player']);
+    await expect(methods.getByRole('button')).toHaveText(['Cash', 'Venmo', 'Zelle']);
+    await typeInput(amount, '40');
+    await methods.getByRole('button', { name: 'Zelle', exact: true }).click();
+    await expect(submit).toHaveText('Collect $40.00 from Maya · Zelle');
+    await submit.click();
+    await saved();
+    state = await current(page);
+    expect(state.players.find(p => p.id === maya.id)).toMatchObject({ payment_in_minor: '24000', balance_minor: '6000' });
+    await money(page, maya.id, '60', { kind: 'Record payment', method: 'cash' });
+    state = await current(page);
+    expect(state.players.find(p => p.id === maya.id)!.balance_minor).toBe('0');
+    await page.getByTestId(`repeat-buy-in-${maya.id}`).click();
+    await expect(methods.getByRole('button', { name: 'Venmo', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('payment-default')).toHaveText('Venmo, same as their last buy-in');
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+
+    await openMoney(page, maya.id, 'Tips and meals');
+    const expenseDialog = page.getByRole('dialog', { name: 'Tips and meals · Maya', exact: true });
+    await expect(expenseDialog).toBeVisible();
+    await typeInput(amount, '15.25');
+    await typeInput(expenseDialog.getByLabel('Expense detail', { exact: true }), 'Dealer tip');
+    await expect(submit).toHaveText('Record $15.25 expense · Maya');
+    await submit.click();
+    await saved();
+    state = await current(page);
+    expect(state.entries.some(e => e.kind === 'expense' && e.amount_minor === '1525' && e.note === 'Dealer tip')).toBe(true);
+
+    await page.getByTestId(`cash-out-${maya.id}`).click();
+    const cashDialog = page.getByRole('dialog', { name: 'Cash out · Maya', exact: true });
+    await expect(cashDialog).toBeVisible();
+    await expect(methods.getByRole('button')).toHaveText(['Unpaid', 'Cash', 'Venmo', 'Zelle']);
+    await expect(cashDialog.getByRole('button', { name: 'Paid', exact: true })).toHaveCount(0);
+    await expect(cashDialog.getByTestId('photo-cashout-open')).toHaveText('Count chips from photo');
+    await cashDialog.getByRole('button', { name: 'No chips left · $0.00', exact: true }).click();
+    await expect(submit).toHaveText('Record $0.00 cash-out · Maya · No chips');
+    await submit.click();
+    await saved();
+    state = await current(page);
+    expect(state.players.find(p => p.id === maya.id)).toMatchObject({ state: 'cashed_out', cashed_out_minor: '0', result_minor: '-30000' });
+    expect(state.entries.filter(e => e.kind === 'payment_out')).toHaveLength(0);
+
+    await page.getByRole('button', { name: 'Add player', exact: true }).click();
+    await typeInput(page.getByLabel('Search players', { exact: true }), 'Maya');
+    await page.getByRole('checkbox', { name: 'This is a different person', exact: true }).check();
+    await page.getByRole('button', { name: "Add 'Maya' as new", exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    const secondMaya = (await current(page)).players.find(p => p.id !== maya.id)!;
+    const expectedLabel = `Maya · ${secondMaya.id.slice(0, 8)}`;
+    await page.getByTestId(`buy-in-${secondMaya.id}`).click();
+    await expect(page.getByRole('dialog', { name: `Buy-in · ${expectedLabel}`, exact: true })).toBeVisible();
+    await expect(page.getByTestId('money-player')).toHaveText(expectedLabel);
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  });
 });
 
 test.describe('Edited drafts and pre-filled amounts', () => {
