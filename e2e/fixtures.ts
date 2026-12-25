@@ -1,6 +1,6 @@
 import { createServer } from 'node:net';
 import { mkdir } from 'node:fs/promises';
-import { spawnOwned } from '../scripts/owned-process';
+import { playwrightBrowserLaunchOptions, spawnOwned } from '../scripts/owned-process';
 import { ownedMain } from '../scripts/owned-command';
 import { test as base, expect, type Browser, type Page, type TestInfo } from '@playwright/test';
 
@@ -16,7 +16,7 @@ export const test = base.extend({
   browser: [async ({ playwright, browserName, launchOptions, channel, headless }, use) => ownedMain(async owner => {
     let browser: Browser | undefined;
     owner.addCleanup('Browser test browser close', 'cleanup', () => browser?.close());
-    browser = await owner.launch(async () => browser = await playwright[browserName].launch({ ...launchOptions, channel, headless, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }));
+    browser = await owner.launch(async () => browser = await playwright[browserName].launch({ ...launchOptions, channel, headless, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }), playwrightBrowserLaunchOptions(playwright[browserName], launchOptions.executablePath));
     await use(browser);
   }), { scope: 'worker' }],
   baseURL: async ({}, use) => ownedMain(async owner => {

@@ -3,15 +3,21 @@ import { ChildProcess, spawn, type SpawnOptions } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { writeSync } from 'node:fs';
 import { Socket } from 'node:net';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { Duplex } from 'node:stream';
 
 export const SHUTDOWN_GRACE_MS = 3000;
 type Phase = 'process' | 'database';
 type CleanupPhase = 'pool' | 'database' | 'cleanup';
-type Group = { id: string; pid: number; phase: Phase; child?: ChildProcess; closed?: Promise<void>; control?: Duplex; intents?: Map<string, { group: Group; expected: string; resolve: (gone: boolean) => void; reject: (error: Error) => void }>; descendants: Group[]; parent?: Group; retired?: boolean; handedOff?: boolean; termRequested?: boolean; error?: Error; stopping?: Promise<void> };
+export type OwnedSpawnInfo = { file: string; args: readonly string[]; cwd?: string };
+export type OwnedExitInfo = { code: number | null; signal: NodeJS.Signals | null };
+export type OwnedExitRule = (spawn: OwnedSpawnInfo, exit: OwnedExitInfo) => boolean;
+export type OwnedLaunchOptions = { phase?: Phase; allowExit?: OwnedExitRule };
+type PlaywrightBrowserLike = { name?: () => string; executablePath?: () => string };
+type Group = { id: string; pid: number; phase: Phase; child?: ChildProcess; closed?: Promise<void>; control?: Duplex; intents?: Map<string, { group: Group; expected: string; resolve: (gone: boolean) => void; reject: (error: Error) => void }>; descendants: Group[]; parent?: Group; retired?: boolean; handedOff?: boolean; termRequested?: boolean; error?: Error; stopping?: Promise<void>; spawn?: OwnedSpawnInfo; allowExit?: OwnedExitRule };
 type Cleanup = { label: string; phase: CleanupPhase; action: () => unknown | Promise<unknown>; pending?: Promise<unknown> };
-type NativeOptions = { file: string; detached?: boolean; stdio?: SpawnOptions['stdio']; envPairs?: string[] };
-type SharedState = { scope: AsyncLocalStorage<{ owner: ProcessOwner; phase: Phase }>; registered: WeakMap<ChildProcess, Group>; capture: WeakMap<ProcessOwner, (child: ChildProcess, phase: Phase, token: string, controlFd: number) => void>; groups: Map<string, Group>; upstream?: Socket; upstreamDetached?: boolean; installed: boolean };
+type NativeOptions = { file: string; args?: readonly string[]; cwd?: string; detached?: boolean; stdio?: SpawnOptions['stdio']; envPairs?: string[] };
+type SharedState = { scope: AsyncLocalStorage<{ owner: ProcessOwner; phase: Phase; allowExit?: OwnedExitRule }>; registered: WeakMap<ChildProcess, Group>; capture: WeakMap<ProcessOwner, (child: ChildProcess, phase: Phase, token: string, controlFd: number, spawn?: OwnedSpawnInfo, allowExit?: OwnedExitRule) => void>; groups: Map<string, Group>; upstream?: Socket; upstreamDetached?: boolean; installed: boolean };
 const sharedKey = Symbol.for('poker-banker.owned-process');
 const shared = (globalThis as typeof globalThis & { [key: symbol]: SharedState })[sharedKey] ??= { scope: new AsyncLocalStorage(), registered: new WeakMap(), capture: new WeakMap(), groups: new Map(), installed: false };
 const { scope, registered, capture } = shared;
@@ -85,8 +91,11 @@ async function authorizeTerm(group: Group): Promise<boolean> {
 function stopGroup(group: Group): Promise<void> {
   return group.stopping ??= (async () => {
     const errors: unknown[] = [];
+    let forcedKill = false;
+    let exitedWithLiveGroup = false;
     try {
       if (exists(group)) {
+        exitedWithLiveGroup = group.child?.exitCode !== null && group.child?.exitCode !== undefined;
         try { await authorizeTerm(group); } catch (error) { errors.push(error); }
         try {
           if (signal(group, 'SIGTERM')) group.termRequested = true;
@@ -99,6 +108,7 @@ function stopGroup(group: Group): Promise<void> {
           await waitGone(group);
         }
         catch (error) {
+          forcedKill = true;
           errors.push(error, new Error(`Owned process group ${group.pid} required SIGKILL`));
           try { signal(group, 'SIGKILL'); await waitGone(group); } catch (failure) { errors.push(failure); }
         }
@@ -108,8 +118,11 @@ function stopGroup(group: Group): Promise<void> {
       try { await withShutdownDeadline('Owned process channels', () => group.closed!); } catch (error) { errors.push(error); }
     }
     if (group.error) errors.push(group.error);
-    if (group.child?.exitCode !== null && group.child?.exitCode !== undefined && group.child.exitCode !== 0 && !(group.termRequested && group.child.exitCode === 143)) errors.push(new Error(`Owned process exited ${group.child.exitCode}`));
-    if (group.child?.signalCode && !(group.termRequested && group.child.signalCode === 'SIGTERM')) errors.push(new Error(`Owned process exited ${group.child.signalCode}`));
+    const exitCode = group.child?.exitCode;
+    const signalCode = group.child?.signalCode;
+    const allowedExit = !forcedKill && !exitedWithLiveGroup && !!group.spawn && group.allowExit?.(group.spawn, { code: exitCode ?? null, signal: signalCode ?? null }) === true;
+    if (exitCode !== null && exitCode !== undefined && exitCode !== 0 && !(group.termRequested && exitCode === 143) && !allowedExit) errors.push(new Error(`Owned process exited ${exitCode}`));
+    if (signalCode && !(group.termRequested && signalCode === 'SIGTERM') && !allowedExit) errors.push(new Error(`Owned process exited ${signalCode}`));
     if (errors.length) throw new AggregateError(errors, errors.map(error => error instanceof Error ? error.message : String(error)).join('; '));
   })();
 }
@@ -157,7 +170,7 @@ export class ProcessOwner {
   readonly signal = this.controller.signal;
 
   constructor(options: { phase?: Phase; parent?: ProcessOwner } = {}) {
-    capture.set(this, (child, phase, token, controlFd) => this.register(child, phase, token, controlFd));
+    capture.set(this, (child, phase, token, controlFd, spawnInfo, allowExit) => this.register(child, phase, token, controlFd, spawnInfo, allowExit));
     this.parent = options.parent ?? scope.getStore()?.owner;
     this.phase = options.phase ?? scope.getStore()?.phase ?? 'process';
     this.parent?.children.add(this);
@@ -179,10 +192,12 @@ export class ProcessOwner {
     return scope.run({ owner: this, phase }, () => spawn(executable, args, options));
   }
 
-  launch<T>(action: () => Promise<T> | T, phase: Phase = this.phase): Promise<T> {
+  launch<T>(action: () => Promise<T> | T, options: Phase | OwnedLaunchOptions = this.phase): Promise<T> {
     this.checkpoint();
+    const phase = typeof options === 'string' ? options : options.phase ?? this.phase;
+    const allowExit = typeof options === 'string' ? undefined : options.allowExit;
     let pending: Promise<T>;
-    try { pending = Promise.resolve(scope.run({ owner: this, phase }, action)); }
+    try { pending = Promise.resolve(scope.run({ owner: this, phase, allowExit }, action)); }
     catch (error) { pending = Promise.reject(error); }
     this.track(pending);
     return new Promise<T>((resolve, reject) => {
@@ -209,8 +224,8 @@ export class ProcessOwner {
     this.parent?.track(pending);
   }
 
-  private register(child: ChildProcess, phase: Phase, token: string, controlFd: number) {
-    const group: Group = { id: token, pid: child.pid!, phase, child, control: child.stdio[controlFd] as Duplex | undefined, closed: new Promise(resolve => child.once('close', () => resolve())), descendants: [] };
+  private register(child: ChildProcess, phase: Phase, token: string, controlFd: number, spawnInfo?: OwnedSpawnInfo, allowExit?: OwnedExitRule) {
+    const group: Group = { id: token, pid: child.pid!, phase, child, control: child.stdio[controlFd] as Duplex | undefined, closed: new Promise(resolve => child.once('close', () => resolve())), descendants: [], spawn: spawnInfo, allowExit };
     registered.set(child, group);
     child.on('error', error => { group.error = error; });
     if (!child.pid) { group.error = new Error('Owned process failed to start'); this.groups.set(-this.groups.size - 1, group); return; }
@@ -374,6 +389,48 @@ export class ProcessOwner {
 export function createProcessOwner(options: ConstructorParameters<typeof ProcessOwner>[0] = {}) { return new ProcessOwner(options); }
 export function spawnOwned(owner: ProcessOwner, executable: string, args: readonly string[] = [], options: SpawnOptions = {}) { return owner.spawn(executable, args, options); }
 
+function pathWithin(root: string, candidate: string) {
+  const rel = relative(root, candidate);
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+}
+
+export function playwrightBrowserDirectories(browser: PlaywrightBrowserLike, executablePath?: string): string[] {
+  const candidate = executablePath ?? (typeof browser.executablePath === 'function' ? browser.executablePath() : '');
+  if (!candidate) return [];
+  const resolved = resolve(candidate);
+  const direct = dirname(resolved);
+  const name = typeof browser.name === 'function' ? browser.name() : '';
+  if (name === 'webkit') return [direct];
+  const parent = dirname(direct);
+  if (name === 'chromium') {
+    const match = basename(parent).match(/^chromium-(.+)$/);
+    return match ? [parent, join(dirname(parent), `chromium_headless_shell-${match[1]}`)] : [parent, direct];
+  }
+  if (name === 'firefox') return [parent];
+  return [direct];
+}
+
+// Playwright's Linux validateDependenciesLinux runs ldd on every +x file in the browser bundle,
+// including wrapper and install scripts where ldd exits 1 ("not a dynamic executable"), and ignores
+// non-zero /sbin/ldconfig -p exits. Keep those probes owned while not failing teardown on them.
+export function linuxPlaywrightDependencyExit(browserDirectories: readonly string[], platform: NodeJS.Platform = process.platform): OwnedExitRule {
+  const roots = browserDirectories.filter(Boolean).map(directory => resolve(directory));
+  return (spawnInfo, exit) => {
+    if (platform !== 'linux' || exit.signal !== null || !roots.length) return false;
+    if (basename(spawnInfo.file) === 'ldd' && exit.code === 1 && spawnInfo.args.length === 2) {
+      const target = spawnInfo.args[1];
+      if (!target || !isAbsolute(target) || !spawnInfo.cwd) return false;
+      const resolvedTarget = resolve(target);
+      return resolve(spawnInfo.cwd) === dirname(resolvedTarget) && roots.some(root => pathWithin(root, resolvedTarget));
+    }
+    return spawnInfo.file === '/sbin/ldconfig' && spawnInfo.args.length === 2 && spawnInfo.args[1] === '-p' && exit.code !== null && exit.code !== 0;
+  };
+}
+
+export function playwrightBrowserLaunchOptions(browser: PlaywrightBrowserLike, executablePath?: string): OwnedLaunchOptions {
+  return { allowExit: linuxPlaywrightDependencyExit(playwrightBrowserDirectories(browser, executablePath)) };
+}
+
 if (!shared.installed) nativePrototype.spawn = function (options: NativeOptions) {
   const active = scope.getStore();
   if (!active) return nativeSpawn.call(this, options);
@@ -385,8 +442,9 @@ if (!shared.installed) nativePrototype.spawn = function (options: NativeOptions)
   stdio.push('pipe');
   const ownedOptions = { ...options, detached: true, stdio: stdio as SpawnOptions['stdio'], envPairs: (options.envPairs ?? []).filter(value => !value.startsWith('PB_OWNED_CONTROL_') && !value.startsWith('PB_OWNED_PROCESS_TOKEN=')) };
   ownedOptions.envPairs.push(`PB_OWNED_CONTROL_TOKEN=${token}`, `PB_OWNED_CONTROL_FD=${controlFd}`, `PB_OWNED_CONTROL_PARENT_PID=${process.pid}`);
+  const spawnInfo: OwnedSpawnInfo = { file: options.file, args: options.args ? [...options.args] : [], cwd: options.cwd };
   const result = nativeSpawn.call(this, ownedOptions);
-  capture.get(active.owner)!(this, active.phase, token, controlFd);
+  capture.get(active.owner)!(this, active.phase, token, controlFd, spawnInfo, active.allowExit);
   return result;
 };
 shared.installed = true;
