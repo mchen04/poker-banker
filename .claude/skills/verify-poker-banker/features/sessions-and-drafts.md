@@ -30,8 +30,7 @@ Preconditions:
 - This recipe intentionally creates 31 additional empty sessions through the public API as history-pagination setup. That setup does not prove the Create session UI.
 
 - **Create, reuse, switch and restore.** Run `.claude/skills/verify-poker-banker/scripts/verify.sh recipe .claude/skills/verify-poker-banker/scripts/sessions.ts --run RUN_ID --context iphone-webkit`. The two named games share one date, while their typed amounts remain different after reload.
-
-
+- **Check the sheet at keyboard height.** In Session settings for a USD game, enter `1.005` for Big blind and press Save settings. At 380px visual height, check that focus returns to the unchanged input, its explanation follows the field and Save stays above the keyboard. Escape should return focus to Session menu. Use `e2e/sheets.spec.ts` for the quota failure: Shift+Tab from Amount reaches Retry saving draft in the same scroll area. After retry, verify the typed draft in local storage and that the ledger is still empty.
 - **Open from player history.** The report recipe exercises Players → player detail → Past sessions, then proves the session heading and selected session ID. That entry point is not counted by the picker/history proof above.
 
 ## Gotchas

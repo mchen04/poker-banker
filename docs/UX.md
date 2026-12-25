@@ -39,6 +39,12 @@ The components in `src/client/views/ui.tsx` and `reading.css` are opt-in. They d
 - `FieldGroup` leaves 12px between fields. Put one native text input, select or textarea in each `ReadingField`. Its label owns the 4px gap; `amount` opts into the entry type size. Keep IDs, descriptions, validation and focus on the actual control.
 - `StatusText` is quiet by default. Use `role="status"` for an update or `role="alert"` for an urgent error, not on every row.
 
+## Sheets
+
+`Sheet` sizes to its content within the visual viewport. The title wraps beside the 44px close control. If it would take more than a third of the viewport, the title scrolls with the fields instead. The sheet owns the side insets. Use `.sheet-form` with `.form-body` and a sibling `.form-actions` footer, or `.sticky-action` for a plain body. Do not add a second scroller around a form or reserve a fixed footer height.
+
+Keep a field error next to its input and link it with `aria-describedby` and `aria-invalid`. The sheet reveals the field and its error together when they fit. A long confirmation can wrap above the bottom safe area. The form owns whether closing returns directly to the table or asks what to do with a draft.
+
 ## Mobile platform
 
 The bottom bar and every sheet clear the home indicator through the safe-area tokens. A stable centre track keeps Table and Players at the edges on phone and in the desktop header. The expanded order is Table, Sessions, action, Ask, Players. With enlarged text, desktop navigation wraps below the wordmark as a group. Narrow phones can stack the destinations on either side. Until both additional destinations work, keep three positions and open Sessions from the table title or the temporary `Sessions` link on Players. Sheets contain their own overscroll and keep the focused field and pinned primary above the visual viewport; the auth form does the same for its focused field. Every non-root view has a visible 44px back or close control that does not depend on history: Sessions has Back to table or Back to players, the player report has Back to players, and sheets have their 44px close button. Standalone detection accepts `display-mode: standalone`, `display-mode: fullscreen` and `navigator.standalone`. `index.html` sets `format-detection telephone=no`, `viewport-fit=cover` and light/dark theme-color values that match the `--bg` canvas in each scheme. The early inline HTML background follows the same scheme. The manifest has a single fallback: both colours match the light canvas.

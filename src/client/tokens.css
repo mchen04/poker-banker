@@ -37,6 +37,14 @@
   --inset-control: 10px var(--inset-edge);
 
   --rule: 1px;
+  --sheet-viewport-height: 100dvh;
+  --sheet-width: 40rem;
+  --sheet-limit: 92dvh;
+  --sheet-desktop-limit: min(860px, 90dvh);
+  --sheet-heading-min: 56px;
+  --sheet-action-fit: 7cqi;
+  --layer-sheet: 30;
+  --layer-pinned: 1;
   --row-min: 52px;
   --row-detail-min: 60px;
   --target-min: 44px;
