@@ -14,7 +14,7 @@ import { DeletedSessions, SessionsScreen, type SessionSummary } from './views/Se
 import { SessionFormBody, type SessionFormStatus } from './views/SessionForm';
 import { CloseSheet, MenuSheet, ReopenSheet, SessionForm, ShareSheet, TimingSheet } from './views/Settings';
 import { cancelSheetCloseRestore, ClientContext, DraftSaveStatus, entryLabels, entryNouns, ErrorText, isPointerPressed, money, Sheet, StatusPanel, storageFailure, useHoldOutsidePress, type RestoreUndo, type SheetState } from './views/common';
-import { clearBankerDirectOpIds, recoverFocus } from './views/Destructive';
+import { clearBankerDirectOpIds, clearDirectOpPrefix, recoverFocusNow, type FocusRequest } from './views/Destructive';
 import { PBChip, RowsSkeleton, StatusText, TableSkeleton } from './views/ui';
 
 let loadedPhotoCashout: ComponentType<{ title: string; playerId: string }> | null = null;
@@ -127,6 +127,11 @@ export function App() {
   const inlineFormRef = useRef<HTMLFormElement>(null);
   const mountFirstTableRef = useRef(false);
   const sessionsCheckId = useRef(0);
+  const [focusPlan, setFocusPlan] = useState<(FocusRequest & { id: number }) | null>(null);
+  const focusSeq = useRef(0);
+  const requestFocus = useCallback((request: FocusRequest) => {
+    setFocusPlan({ ...request, id: ++focusSeq.current });
+  }, []);
   const remembered = useRef<string | null>(null);
   const sessionRetry = useRef<(() => void) | null>(null);
   const current = useRef(state);
@@ -239,7 +244,7 @@ export function App() {
     hydrated.current = null; seededSessions.current = false; sessionsCheckId.current++;
     tabScroll.current = { workspace: 0, sessions: 0, players: 0 }; setVisitedSessions(false); setVisitedPlayers(false); setSessionsReturn('workspace');
     setBanker(null); setState(null); setSessionId(null); setSessionsResolved(false); setHasDeletedSessions(false); setRecoveredCount(0); setWorkState('loading'); setInlineFormStatus(initialInlineFormStatus); setInlineFormActive(false); remembered.current = null; setPending([]); setSubmittedForms([]); setCheckingForm(false);
-    setSheet(null); setChildDialog(false); setFormBusy(false); setNotice(''); setUndoSave(null); setRestoreUndo(null); setNoticeTiming(false); setUndoBusy(false); setError(''); setSessionError(''); setSessionErrorKind(''); setSessionsLoadError(''); setOutboxError(''); setSubmittedFormError(''); setUpdateError(''); setScreen('workspace'); setLastUpdated(null);
+    setSheet(null); setChildDialog(false); setFormBusy(false); setNotice(''); setUndoSave(null); setRestoreUndo(null); setNoticeTiming(false); setUndoBusy(false); setError(''); setSessionError(''); setSessionErrorKind(''); setSessionsLoadError(''); setOutboxError(''); setSubmittedFormError(''); setUpdateError(''); setScreen('workspace'); setLastUpdated(null); setFocusPlan(null);
     setAccountChanged(false);
     setRecovery(null); setAuthCodesVisible(false);
     let cleared = Promise.resolve();
@@ -371,6 +376,10 @@ export function App() {
   const update = useCallback((next: SessionState, persist = true) => {
     if (epoch.current !== renderEpoch || (!viewerToken && (!banker || activeBanker.current?.id !== banker.id || !client?.isCurrent()))) return;
     if (current.current?.session.id === next.session.id && (BigInt(current.current.revision) > BigInt(next.revision) || (current.current.revision === next.revision && Date.parse(current.current.server_now) > Date.parse(next.server_now)))) return;
+    if (banker && !viewerToken) {
+      if (!next.session.deleted_at) clearDirectOpPrefix(`${banker.id}:restore-session:${next.session.id}:`);
+      for (const player of next.players) clearDirectOpPrefix(`${banker.id}:restore-seat:${next.session.id}:${player.id}:`);
+    }
     setUndoSave(saved => saved?.sessionId === next.session.id && saved.revision !== next.revision ? null : saved);
     if (persist && banker && !viewerToken) void storeSnapshot(banker.id, next).catch(storageFailure);
     if (chosen.current === next.session.id || viewerToken) { setState(next); current.current = next; setLastUpdated(new Date().toISOString()); setError(''); setSessionError(''); setSessionErrorKind(''); setViewerRevoked(false); }
@@ -473,7 +482,12 @@ export function App() {
         else {
           offerUndo(deletion.text, deletion.undo, fresh ? { entryId: deletion.entryId, selector: deletion.selector } : undefined, submitted?.scrollY);
           if (deletion.selector === '[data-testid="removed-players"]') {
-            recoverFocus(['[data-testid="removed-players"] summary', '[data-testid^="player-"]', '.section-heading .text-button', 'main'], { fromNotice: true, cancelSheet: true });
+            requestFocus({
+              selectors: ['[data-testid="removed-players"] summary', '[data-testid^="player-"]', '.section-heading .text-button', 'main'],
+              waitFor: '[data-testid="removed-players"] summary',
+              fromNotice: true,
+              cancelSheet: true,
+            });
           }
         }
         return;
@@ -577,7 +591,13 @@ export function App() {
         setSessionsLoadError(result.confirmed ? '' : result.error || 'Unable to load sessions.');
       }
       choose(remaining, deletion.text);
-      recoverFocus(['button[aria-label="Switch session"]', '[data-testid="recently-deleted-sessions"] summary', 'button.primary', 'main'], { fromNotice: true, cancelSheet: true });
+      requestFocus({
+        selectors: ['button[aria-label="Switch session"]', '[data-testid="recently-deleted-sessions"] summary', 'button.primary', 'main'],
+        waitSession: remaining,
+        waitScreen: 'workspace',
+        fromNotice: true,
+        cancelSheet: true,
+      });
     }
     offerUndo(deletion.text, deletion.undo);
   }
@@ -601,13 +621,16 @@ export function App() {
       const rosterMatch = /^\/api\/players\/([^/]+)\/restore$/.exec(undo.path);
       if (entryMatch && sessionResult) {
         const restored = sessionResult.entries.find(row => row.restores_entry_id === entryMatch[1]);
-        recoverFocus([...(restored ? [`[data-testid="entry-${restored.id}"] button`] : []), 'main'], true);
+        const rowSelector = restored ? `[data-testid="entry-${restored.id}"] button` : undefined;
+        requestFocus({ selectors: [...(rowSelector ? [rowSelector] : []), 'main'], waitFor: rowSelector, fromNotice: true });
       } else if (seatMatch) {
-        recoverFocus([`[data-testid="player-${seatMatch[1]}"]`, 'main'], true);
+        const playerSelector = `[data-testid="player-${seatMatch[1]}"]`;
+        requestFocus({ selectors: [playerSelector, 'main'], waitFor: playerSelector, fromNotice: true });
       } else if (undo.reopen) {
-        recoverFocus(['button[aria-label="Switch session"]', 'main'], true);
+        requestFocus({ selectors: ['button[aria-label="Switch session"]', 'main'], waitSession: undo.reopen, waitScreen: 'workspace', fromNotice: true });
       } else if (rosterMatch) {
-        recoverFocus([`[data-testid="roster-player-${rosterMatch[1]}"]`, 'input[aria-label="Find a player"]', 'main'], true);
+        clearDirectOpPrefix(`${undo.bankerId}:player-restore:${rosterMatch[1]}:`);
+        requestFocus({ selectors: [`[data-testid="roster-player-${rosterMatch[1]}"]`, '.players-search input', 'main'], fromNotice: true });
       }
     } catch (problem) {
       if (epoch.current !== startingEpoch) return;
@@ -722,10 +745,37 @@ export function App() {
     catch (problem) { if (epoch.current === generation) { if ((problem as { status?: number })?.status === 401) await resetAuth({ bankerId: savedAtStart }); else setError(problem instanceof Error ? problem.message : 'Could not reload account state'); } }
     finally { setReloadingAccount(false); }
   }
+  useEffect(() => {
+    if (!focusPlan) return;
+    const cancel = () => setFocusPlan(null);
+    window.addEventListener('pointerdown', cancel, true);
+    window.addEventListener('keydown', cancel, true);
+    return () => {
+      window.removeEventListener('pointerdown', cancel, true);
+      window.removeEventListener('keydown', cancel, true);
+    };
+  }, [focusPlan]);
+  useEffect(() => {
+    if (!focusPlan) return;
+    if (error) { setFocusPlan(null); return; }
+    if (sheet) return;
+    if (focusPlan.waitScreen && screen !== focusPlan.waitScreen) return;
+    if (focusPlan.waitSession !== undefined) {
+      if (focusPlan.waitSession === null ? state !== null : state?.session.id !== focusPlan.waitSession) return;
+    }
+    if (focusPlan.waitFor && !document.querySelector(focusPlan.waitFor)) return;
+    setFocusPlan(null);
+    recoverFocusNow(focusPlan.selectors, {
+      fromNotice: focusPlan.fromNotice,
+      fromSelector: focusPlan.fromSelector,
+      cancelSheet: focusPlan.cancelSheet,
+      allowMain: !!focusPlan.waitFor || focusPlan.waitSession !== undefined,
+    });
+  }, [focusPlan, error, sheet, screen, state?.session.id, state?.revision, sessionsResolved]);
   const sameAccount = () => !loggingOut && !accountChanged && epoch.current === renderEpoch && (!!viewerToken || (activeBanker.current?.id === banker?.id && !!client?.isCurrent()));
   const openSessions = () => showTab('sessions');
-  const handlers = useRef({ sameAccount, open, openSessions, update, notify, offerUndo, choose, mutate });
-  handlers.current = { sameAccount, open, openSessions, update, notify, offerUndo, choose, mutate };
+  const handlers = useRef({ sameAccount, open, openSessions, update, notify, offerUndo, choose, mutate, requestFocus });
+  handlers.current = { sameAccount, open, openSessions, update, notify, offerUndo, choose, mutate, requestFocus };
   const guarded = useCallback(() => handlers.current.sameAccount(), []);
   const boundUpdate = useCallback((next: SessionState) => { if (guarded()) handlers.current.update(next); }, [guarded]);
   const boundOpen = useCallback((next: SheetState) => { if (guarded()) handlers.current.open(next); }, [guarded]);
@@ -734,6 +784,7 @@ export function App() {
   const boundMutate = useCallback((path: string, body: Record<string, unknown>, method?: string) => guarded() ? handlers.current.mutate(path, body, method) : Promise.reject(new Error('Account changed. Sign in to continue.')), [guarded]);
   const boundOfferUndo = useCallback((text: string, undo: RestoreUndo) => { if (guarded()) handlers.current.offerUndo(text, undo); }, [guarded]);
   const boundChoose = useCallback((id: string | null, carried?: string) => { if (guarded()) handlers.current.choose(id, carried); }, [guarded]);
+  const boundRecoverFocus = useCallback((request: FocusRequest) => { if (guarded()) handlers.current.requestFocus(request); }, [guarded]);
   const openCreated = (next: SessionState) => {
     if (!sameAccount()) return;
     setInlineFormActive(false);
@@ -816,7 +867,7 @@ export function App() {
   const authStatus = useHoldOutsidePress('auth', { updateBanner, error });
   const visiblePending = pending.filter(item => item.session_id === sessionId || item.status === 'rejected');
   const submittedFormLabels: Record<string, string> = { 'new-session': 'New session', settings: 'Session settings', reopen: 'Reopen session', timing: 'Correct times', correction: 'Entry correction', 'add-player': 'Add player', rename: 'Rename player' };
-  const provider = useMemo(() => ({ banker: viewerToken ? null : banker, client, state, online, pending, open: boundOpen, openSessions: boundOpenSessions, update: boundUpdate, notify: boundNotify, mutate: boundMutate, offerUndo: boundOfferUndo, choose: boundChoose, updateBanner, formBusy: formBusy || undoBusy || loggingOut, setFormBusy, isCurrent: guarded }), [banker, viewerToken, client, state, online, pending, boundOpen, boundOpenSessions, boundUpdate, boundNotify, boundMutate, boundOfferUndo, boundChoose, updateBanner, formBusy, undoBusy, loggingOut, setFormBusy, guarded]);
+  const provider = useMemo(() => ({ banker: viewerToken ? null : banker, client, state, online, pending, open: boundOpen, openSessions: boundOpenSessions, update: boundUpdate, notify: boundNotify, mutate: boundMutate, offerUndo: boundOfferUndo, choose: boundChoose, recoverFocus: boundRecoverFocus, updateBanner, formBusy: formBusy || undoBusy || loggingOut, setFormBusy, isCurrent: guarded }), [banker, viewerToken, client, state, online, pending, boundOpen, boundOpenSessions, boundUpdate, boundNotify, boundMutate, boundOfferUndo, boundChoose, boundRecoverFocus, updateBanner, formBusy, undoBusy, loggingOut, setFormBusy, guarded]);
   useShellClearance(backgroundRef, !!banker && !viewerToken && !checking && !accountChanged && recovery?.kind !== 'unresolved', !!notice, !!sheet || childDialog, `${screen}/${sessionId}`, `${shellStatus.online ? 1 : 0}/${shellStatus.updateBanner ? 1 : 0}/${shellStatus.updateError}`);
   if (checking) {
     let known = false;

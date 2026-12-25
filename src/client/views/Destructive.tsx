@@ -1,12 +1,13 @@
 import { useEffect, useId, useRef, type ReactNode, type RefObject } from 'react';
 import type { EntryKind, PlayerState } from '../../domain/session';
-import { isProvenNotApplied } from '../data';
+import { AccountChangedError, isProvenNotApplied } from '../data';
 import { cancelSheetCloseRestore, ErrorText, money } from './common';
 
 const directOpIds = new Map<string, string>();
 
-// Keep one op_id across retries after an unconfirmed/lost reply so the server's
-// idempotency cache replays the committed outcome instead of returning a 409 conflict.
+// Keep one op_id per deletion/removal instance across uncertain replies so the server's
+// idempotency cache replays that committed write instead of returning a 409 conflict,
+// while distinct delete/restore cycles use distinct keys and never replay a stale 200.
 export function directOpId(scope: string): string {
   let id = directOpIds.get(scope);
   if (!id) {
@@ -20,11 +21,14 @@ export function clearDirectOpId(scope: string, problem?: unknown): void {
   if (problem === undefined || isProvenNotApplied(problem)) directOpIds.delete(scope);
 }
 
-export function clearBankerDirectOpIds(bankerId: string): void {
-  const prefix = `${bankerId}:`;
+export function clearDirectOpPrefix(prefix: string): void {
   for (const key of directOpIds.keys()) {
     if (key.startsWith(prefix)) directOpIds.delete(key);
   }
+}
+
+export function clearBankerDirectOpIds(bankerId: string): void {
+  clearDirectOpPrefix(`${bankerId}:`);
 }
 
 export function entryDeleteBalanceAfter(
@@ -38,60 +42,61 @@ export function entryDeleteBalanceAfter(
   return balance + amount;
 }
 
-export function formatUnsettledSums(owedToMinor: string, owedByMinor: string, currency: string): string[] {
-  const parts: string[] = [];
-  if (BigInt(owedToMinor) > 0n) parts.push(`${money(owedToMinor, currency)} owed to you`);
-  if (BigInt(owedByMinor) > 0n) parts.push(`${money(owedByMinor, currency)} you owe`);
+export type UnsettledPart = { key: 'to' | 'by'; amount: string; label: 'owed to you' | 'you owe' };
+
+export function unsettledSumParts(owedToMinor: string, owedByMinor: string, currency: string): UnsettledPart[] {
+  const parts: UnsettledPart[] = [];
+  if (BigInt(owedToMinor) > 0n) parts.push({ key: 'to', amount: money(owedToMinor, currency), label: 'owed to you' });
+  if (BigInt(owedByMinor) > 0n) parts.push({ key: 'by', amount: money(owedByMinor, currency), label: 'you owe' });
   return parts;
 }
 
 export function unsettledSumNodes(owedToMinor: string, owedByMinor: string, currency: string): ReactNode[] {
-  const nodes: ReactNode[] = [];
-  if (BigInt(owedToMinor) > 0n) {
-    nodes.push(<span key="to"><span className="money-value">{money(owedToMinor, currency)}</span> owed to you</span>);
-  }
-  if (BigInt(owedByMinor) > 0n) {
-    if (nodes.length) nodes.push(', ');
-    nodes.push(<span key="by"><span className="money-value">{money(owedByMinor, currency)}</span> you owe</span>);
-  }
-  return nodes;
+  return unsettledSumParts(owedToMinor, owedByMinor, currency).flatMap((part, index) => [
+    ...(index > 0 ? [', '] : []),
+    <span key={part.key}><span className="money-value">{part.amount}</span> {part.label}</span>,
+  ]);
 }
 
-export function directFailureMessage(problem: unknown, fallback: string, uncertain: string): string {
+export function directFailureMessage(problem: unknown, uncertain: string): string {
   if (isProvenNotApplied(problem) && problem instanceof Error && problem.message) return problem.message;
-  if (problem instanceof Error && problem.message && !/failed to fetch|networkerror|load failed|abort/i.test(problem.message)) {
+  const status = (problem as { status?: number } | null)?.status;
+  if ((status === 401 || status === 403 || problem instanceof AccountChangedError) && problem instanceof Error && problem.message) {
     return problem.message;
   }
-  return uncertain || fallback;
+  return uncertain;
 }
 
-// Recover keyboard focus only when the previous control unmounted or stayed inside a
-// dismissing toast, avoiding stealing focus if the user already moved elsewhere.
-export function recoverFocus(selectors: string[], options: boolean | { fromNotice?: boolean; cancelSheet?: boolean } = false): void {
-  const fromNotice = typeof options === 'boolean' ? options : !!options.fromNotice;
-  const cancelSheet = typeof options === 'object' && !!options.cancelSheet;
-  const run = () => {
-    if (cancelSheet) cancelSheetCloseRestore();
-    const active = document.activeElement;
-    const lost = !active || active === document.body || active === document.documentElement || !active.isConnected
-      || (cancelSheet && active.tagName === 'MAIN')
-      || (fromNotice && active instanceof HTMLElement && !!active.closest('.notice'));
-    if (!lost) return;
-    for (const selector of selectors) {
-      for (const target of document.querySelectorAll<HTMLElement>(selector)) {
-        if (!target.isConnected || target.closest('[inert]') || target.closest('[hidden]') || !target.getClientRects().length) continue;
-        if (target.tagName === 'MAIN' && target.tabIndex < 0) target.tabIndex = -1;
-        target.focus({ preventScroll: true });
-        return;
-      }
+export type FocusRequest = {
+  selectors: string[];
+  waitFor?: string;
+  waitSession?: string | null;
+  waitScreen?: 'workspace' | 'sessions' | 'players';
+  fromNotice?: boolean;
+  fromSelector?: string;
+  cancelSheet?: boolean;
+};
+
+// Recover keyboard focus after React commits when the previous control unmounted,
+// remained in a dismissing toast, or stayed inside a finished recovery surface.
+export function recoverFocusNow(
+  selectors: string[],
+  options: { fromNotice?: boolean; fromSelector?: string; cancelSheet?: boolean; allowMain?: boolean } = {},
+): void {
+  if (options.cancelSheet) cancelSheetCloseRestore();
+  const active = document.activeElement;
+  const lost = !active || active === document.body || active === document.documentElement || !active.isConnected
+    || ((options.cancelSheet || options.allowMain) && active.tagName === 'MAIN')
+    || (!!options.fromNotice && active instanceof HTMLElement && !!active.closest('.notice'))
+    || (!!options.fromSelector && active instanceof HTMLElement && !!active.closest(options.fromSelector));
+  if (!lost) return;
+  for (const selector of selectors) {
+    for (const target of document.querySelectorAll<HTMLElement>(selector)) {
+      if (!target.isConnected || target.closest('[inert]') || target.closest('[hidden]') || !target.getClientRects().length) continue;
+      if (target.tagName === 'MAIN' && target.tabIndex < 0) target.tabIndex = -1;
+      target.focus({ preventScroll: true });
+      return;
     }
-  };
-  if (cancelSheet) {
-    // Wait two frames so React commits closing <Sheet> and registers its unmount cleanup
-    // before we cancel that fallback and focus the replacement control.
-    requestAnimationFrame(() => requestAnimationFrame(run));
-  } else {
-    requestAnimationFrame(run);
   }
 }
 
@@ -211,7 +216,17 @@ export function DestructiveBlocked({
   unsettled?: ReactNode;
   initialFocus?: boolean;
 }) {
-  return <section className="confirmation-panel delete-blocked" role="alert" tabIndex={initialFocus ? -1 : undefined} data-initial-focus={initialFocus ? '' : undefined}>
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (initialFocus) panel.current?.focus({ preventScroll: true });
+  }, [initialFocus]);
+  return <section
+    ref={panel}
+    className="confirmation-panel delete-blocked"
+    role="alert"
+    tabIndex={initialFocus ? -1 : undefined}
+    data-initial-focus={initialFocus ? '' : undefined}
+  >
     <h3>{title}</h3>
     <p>{message}</p>
     {unsettled && <p className="confirm-unsettled">{unsettled}</p>}

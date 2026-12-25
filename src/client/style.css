@@ -1109,7 +1109,7 @@ button.report-action.danger { color: var(--danger); }
 .confirm-actions button.danger:active:not(:disabled), .confirmation-panel button.danger:active:not(:disabled) { background: var(--pressed-danger); }
 .confirm-actions button.danger:disabled, .confirmation-panel button.danger:disabled { opacity: var(--opacity-full); color: var(--muted); background: var(--disabled-fill); border-color: transparent; box-shadow: inset 0 0 0 var(--rule) var(--control-border); }
 .confirm-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--confirm-action-min)), 1fr)); gap: var(--gap-controls); }
-.confirm-actions button { min-height: var(--primary-min); padding: 0 var(--gap-controls); font-size: var(--text-callout); white-space: nowrap; }
+.confirm-actions button { min-height: var(--primary-min); padding: var(--gap-controls) var(--gap-fields); font-size: var(--text-callout); line-height: var(--leading-callout); white-space: normal; }
 .form-actions .confirm-actions button + button { margin-top: 0 !important; }
 button.quiet-danger { display: block; width: 100%; min-height: var(--primary-min); margin: var(--gap-section) 0 var(--gap-controls); border: 0; background: transparent; color: var(--danger); font-size: var(--text-callout); font-weight: var(--weight-medium); }
 .remove-pending { margin: var(--gap-section) 0 var(--gap-controls); text-align: center; }

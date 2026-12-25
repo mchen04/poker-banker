@@ -713,7 +713,8 @@ test.describe('stale state and lost-reply recovery across destructive paths', ()
   async function dropFirstCommittedPost(page: Page, path: string) {
     const opIds: string[] = [];
     let dropped = false;
-    await page.route(url => url.pathname === path, async route => {
+    const matcher = (url: URL) => url.pathname === path;
+    await page.route(matcher, async route => {
       if (route.request().method() !== 'POST') { await route.continue(); return; }
       const body = route.request().postDataJSON() as { op_id?: string };
       if (body.op_id) opIds.push(body.op_id);
@@ -725,7 +726,7 @@ test.describe('stale state and lost-reply recovery across destructive paths', ()
       }
       await route.continue();
     });
-    return opIds;
+    return { opIds, stop: () => page.unroute(matcher) };
   }
 
   test('handles cross-tab stale state without crashes and replays lost replies with the same op_id', async ({ page }) => {
@@ -742,6 +743,7 @@ test.describe('stale state and lost-reply recovery across destructive paths', ()
     await page.evaluate(() => window.dispatchEvent(new Event('pb-session-stale')));
     const playerDialog = page.getByRole('dialog');
     await expect(playerDialog).toContainText('Player removed from this game');
+    await expect(playerDialog.getByRole('alert')).toBeFocused();
     await expect(playerDialog.getByRole('button', { name: 'Confirm remove', exact: true })).toHaveCount(0);
     await playerDialog.getByRole('button', { name: 'Close sheet', exact: true }).click();
 
@@ -758,6 +760,19 @@ test.describe('stale state and lost-reply recovery across destructive paths', ()
     await restoreDialog.getByRole('button', { name: 'Close sheet', exact: true }).click();
 
     const latestBuy = state.entries.find(entry => entry.restores_entry_id === activeBuy.id)!;
+    const paidBuyState = await money(page, sam.id, '25', { paid: true, method: 'cash' });
+    const paidBuy = paidBuyState.entries.find(entry => entry.player_id === sam.id && entry.kind === 'buy_in' && entry.amount_minor === '2500')!;
+    await activityRow(page, paidBuy.id).getByRole('button').click();
+    await page.getByRole('button', { name: 'Delete entry', exact: true }).click();
+    const voidedEntryConfirm = page.getByRole('alertdialog', { name: 'Delete entry', exact: true });
+    await expect(voidedEntryConfirm).toContainText('Not settled after delete:');
+    await call(page, `/sessions/${sessionId}/entries/${paidBuy.id}/void`, 'POST', { op_id: randomUUID() });
+    await page.evaluate(() => window.dispatchEvent(new Event('pb-session-stale')));
+    await expect(voidedEntryConfirm.getByRole('button', { name: 'Confirm delete', exact: true })).toBeDisabled();
+    await expect(voidedEntryConfirm).toContainText('This entry is no longer active.');
+    await expect(voidedEntryConfirm).not.toContainText('Not settled after delete:');
+    await page.getByRole('button', { name: 'Close sheet', exact: true }).click();
+
     await activityRow(page, latestBuy.id).getByRole('button').click();
     await page.getByRole('button', { name: 'Delete entry', exact: true }).click();
     const cashState = await call<SessionState>(page, `/sessions/${sessionId}/entries`, 'POST', { op_id: randomUUID(), player_id: sam.id, kind: 'cash_out', amount_minor: '5000', paid_now: false, occurred_at: state.server_now });
@@ -770,13 +785,27 @@ test.describe('stale state and lost-reply recovery across destructive paths', ()
     await call(page, `/sessions/${sessionId}/reopen`, 'POST', { op_id: randomUUID(), reason: 'Continue checks' });
 
     const devon = (await call<{ player: { id: string } }>(page, '/players', 'POST', { op_id: randomUUID(), display_name: 'Devon' })).player;
+    const casey = (await call<{ player: { id: string } }>(page, '/players', 'POST', { op_id: randomUUID(), display_name: 'Casey' })).player;
     await players(page);
+    await page.getByTestId(`roster-player-${casey.id}`).click();
+    await page.getByRole('button', { name: 'Delete player', exact: true }).click();
+    await call(page, `/players/${casey.id}/delete`, 'POST', { op_id: randomUUID() });
+    await page.getByRole('button', { name: 'Confirm delete', exact: true }).click();
+    const alreadyDeleted = page.getByRole('dialog', { name: 'Delete player', exact: true });
+    await expect(alreadyDeleted).toContainText('Player already deleted');
+    await expect(alreadyDeleted.getByRole('alert')).toBeFocused();
+    await expect(page.getByText(/Record not found/)).toHaveCount(0);
+    await alreadyDeleted.getByRole('button', { name: 'Close sheet', exact: true }).click();
+    await expect(page.getByRole('searchbox', { name: 'Find a player', exact: true })).toBeFocused();
+    await expect(page.getByText(/Record not found/)).toHaveCount(0);
+
     await page.getByTestId(`roster-player-${devon.id}`).click();
     await page.getByRole('button', { name: 'Delete player', exact: true }).click();
     await call(page, `/sessions/${sessionId}/players`, 'POST', { op_id: randomUUID(), player_id: devon.id });
     await page.getByRole('button', { name: 'Confirm delete', exact: true }).click();
     const staleRoster = page.getByRole('dialog', { name: 'Delete player', exact: true });
     await expect(staleRoster).toContainText('Remove them from their games first');
+    await expect(staleRoster.getByRole('alert')).toBeFocused();
     await expect(staleRoster.getByRole('button', { name: 'Confirm delete', exact: true })).toHaveCount(0);
     await staleRoster.getByRole('button', { name: 'Close sheet', exact: true }).click();
     await call(page, `/sessions/${sessionId}/players/${devon.id}/remove`, 'POST', { op_id: randomUUID() });
@@ -784,48 +813,72 @@ test.describe('stale state and lost-reply recovery across destructive paths', ()
 
     await page.getByTestId(`roster-player-${devon.id}`).click();
     await page.getByRole('button', { name: 'Delete player', exact: true }).click();
-    const deletePlayerOps = await dropFirstCommittedPost(page, `/api/players/${devon.id}/delete`);
+    const deletePlayer = await dropFirstCommittedPost(page, `/api/players/${devon.id}/delete`);
     await page.getByRole('button', { name: 'Confirm delete', exact: true }).click();
     await expect(page.getByRole('alertdialog', { name: 'Delete player', exact: true })).toContainText('Could not confirm player deletion');
     await page.getByRole('button', { name: 'Confirm delete', exact: true }).click();
     await expect(toast(page)).toContainText('Deleted Devon');
-    expect(deletePlayerOps).toHaveLength(2);
-    expect(deletePlayerOps[1]).toBe(deletePlayerOps[0]);
+    expect(deletePlayer.opIds).toHaveLength(2);
+    expect(deletePlayer.opIds[1]).toBe(deletePlayer.opIds[0]);
 
-    const restorePlayerOps = await dropFirstCommittedPost(page, `/api/players/${devon.id}/restore`);
+    const restorePlayer = await dropFirstCommittedPost(page, `/api/players/${devon.id}/restore`);
     const recentPlayers = page.getByTestId('recently-deleted-players');
-    await recentPlayers.getByText('Recently deleted (1)', { exact: true }).click();
+    await recentPlayers.getByText('Recently deleted (2)', { exact: true }).click();
     await recentPlayers.getByRole('button', { name: 'Restore Devon', exact: true }).click();
     await expect(recentPlayers).toContainText('Could not confirm player restore');
     await recentPlayers.getByRole('button', { name: 'Restore Devon', exact: true }).click();
     await expect(page.getByTestId(`roster-player-${devon.id}`)).toBeVisible();
-    expect(restorePlayerOps).toHaveLength(2);
-    expect(restorePlayerOps[1]).toBe(restorePlayerOps[0]);
+    expect(restorePlayer.opIds).toHaveLength(2);
+    expect(restorePlayer.opIds[1]).toBe(restorePlayer.opIds[0]);
+
+    await deletePlayer.stop();
+    await restorePlayer.stop();
+    const secondDeleteOps: string[] = [];
+    const secondDeleteMatcher = (url: URL) => url.pathname === `/api/players/${devon.id}/delete`;
+    await page.route(secondDeleteMatcher, async route => {
+      const body = route.request().postDataJSON() as { op_id?: string };
+      if (body.op_id) secondDeleteOps.push(body.op_id);
+      await route.continue();
+    });
+    await page.getByTestId(`roster-player-${devon.id}`).click();
+    await page.getByRole('button', { name: 'Delete player', exact: true }).click();
+    await page.getByRole('button', { name: 'Confirm delete', exact: true }).click();
+    await expect(toast(page)).toContainText('Deleted Devon');
+    expect(secondDeleteOps).toHaveLength(1);
+    expect(secondDeleteOps[0]).not.toBe(deletePlayer.opIds[0]);
+    expect((await call<{ players: { id: string }[] }>(page, '/players')).players.map(row => row.id)).not.toContain(devon.id);
+    await page.unroute(secondDeleteMatcher);
 
     await table(page);
     await call(page, `/sessions/${sessionId}/entries/${latestBuy.id}/void`, 'POST', { op_id: randomUUID() });
     await page.evaluate(() => window.dispatchEvent(new Event('pb-session-stale')));
     await activityRow(page, latestBuy.id).getByRole('button', { name: /^Deleted Buy-in \$50\.00 · Sam · / }).click();
-    const restoreEntryOps = await dropFirstCommittedPost(page, `/api/sessions/${sessionId}/entries/${latestBuy.id}/restore`);
+    // Hold background revision polls during the two-click lost-reply check so polling cannot auto-reconcile before the manual retry.
+    const holdPolls = (url: URL) => url.pathname === `/api/sessions/${sessionId}` && url.searchParams.has('revision');
+    await page.route(holdPolls, route => route.fulfill({ status: 304 }));
+    const restoreEntry = await dropFirstCommittedPost(page, `/api/sessions/${sessionId}/entries/${latestBuy.id}/restore`);
     await page.getByRole('button', { name: 'Restore entry', exact: true }).click();
     await expect(page.getByRole('dialog', { name: 'Deleted entry', exact: true })).toContainText('Could not confirm restore');
     await page.getByRole('button', { name: 'Restore entry', exact: true }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(toast(page)).toContainText('Restored buy-in · Sam · $50.00');
-    expect(restoreEntryOps).toHaveLength(2);
-    expect(restoreEntryOps[1]).toBe(restoreEntryOps[0]);
+    expect(restoreEntry.opIds).toHaveLength(2);
+    expect(restoreEntry.opIds[1]).toBe(restoreEntry.opIds[0]);
 
+    await page.unroute(holdPolls);
     await call(page, `/sessions/${sessionId}/players/${sam.id}/remove`, 'POST', { op_id: randomUUID() });
     await page.evaluate(() => window.dispatchEvent(new Event('pb-session-stale')));
     const removed = page.getByTestId('removed-players');
     await removed.getByText('Removed (2)', { exact: true }).click();
-    const restoreSeatOps = await dropFirstCommittedPost(page, `/api/sessions/${sessionId}/players/${sam.id}/restore`);
+    await page.route(holdPolls, route => route.fulfill({ status: 304 }));
+    const restoreSeat = await dropFirstCommittedPost(page, `/api/sessions/${sessionId}/players/${sam.id}/restore`);
     await removed.getByRole('button', { name: 'Restore Sam', exact: true }).click();
     await expect(removed).toContainText('Could not confirm restore');
     await removed.getByRole('button', { name: 'Restore Sam', exact: true }).click();
     await expect(page.getByTestId(`player-${sam.id}`)).toBeVisible();
-    expect(restoreSeatOps).toHaveLength(2);
-    expect(restoreSeatOps[1]).toBe(restoreSeatOps[0]);
+    expect(restoreSeat.opIds).toHaveLength(2);
+    expect(restoreSeat.opIds[1]).toBe(restoreSeat.opIds[0]);
+    await page.unroute(holdPolls);
 
     const deleteSessionOps: string[] = [];
     let deleteCommitted = false;
@@ -864,12 +917,12 @@ test.describe('stale state and lost-reply recovery across destructive paths', ()
     const picker = page.getByTestId('sessions-screen');
     const recentSessions = picker.getByTestId('recently-deleted-sessions');
     await recentSessions.getByText('Recently deleted (1)', { exact: true }).click();
-    const restoreSessionOps = await dropFirstCommittedPost(page, `/api/sessions/${sessionId}/restore`);
+    const restoreSession = await dropFirstCommittedPost(page, `/api/sessions/${sessionId}/restore`);
     await recentSessions.getByRole('button', { name: 'Restore Stale safety game', exact: true }).click();
     await expect(recentSessions).toContainText('Could not confirm restore');
     await recentSessions.getByRole('button', { name: 'Restore Stale safety game', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Stale safety game', exact: true })).toBeVisible();
-    expect(restoreSessionOps).toHaveLength(2);
-    expect(restoreSessionOps[1]).toBe(restoreSessionOps[0]);
+    expect(restoreSession.opIds).toHaveLength(2);
+    expect(restoreSession.opIds[1]).toBe(restoreSession.opIds[0]);
   });
 });

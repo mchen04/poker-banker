@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { listDeletedSessions, listSnapshots, type DeletedSession } from '../data';
 import type { SessionState } from '../../domain/session';
 import { ErrorText, sessionLabel, useClient, useFormBusy } from './common';
-import { clearDirectOpId, directFailureMessage, directOpId, recoverFocus, RecoveryDisclosure } from './Destructive';
+import { clearDirectOpId, directFailureMessage, directOpId, RecoveryDisclosure } from './Destructive';
 import { ChevronLeftIcon, ChevronRightIcon, EmptyState, FlatList, FlatRow, PlusIcon, ReadingSection, ReadingSurface, RowsSkeleton, SearchIcon, StatusText } from './ui';
 
 export type SessionSummary = { id: string; name: string; played_on: string; currency: string; status: string; revision: string };
@@ -19,7 +19,7 @@ function monthHeading(month: string) {
 }
 
 export function DeletedSessions({ choose, attempt = 0 }: { choose: (id: string | null, notice?: string) => void; attempt?: number }) {
-  const { banker, client, online, update } = useClient();
+  const { banker, client, online, update, recoverFocus } = useClient();
   const [deleted, setDeleted] = useState<DeletedSession[]>([]);
   const [next, setNext] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -92,7 +92,7 @@ export function DeletedSessions({ choose, attempt = 0 }: { choose: (id: string |
 
   async function restore(session: DeletedSession) {
     if (restoring || !online) return;
-    const scope = `${banker?.id ?? ''}:restore-session:${session.id}`;
+    const scope = `${banker?.id ?? ''}:restore-session:${session.id}:${session.deleted_at}:${session.revision}`;
     const opId = directOpId(scope);
     deletedGeneration.current++;
     moreController.current?.abort();
@@ -105,10 +105,15 @@ export function DeletedSessions({ choose, attempt = 0 }: { choose: (id: string |
       setDeleted(current => current.filter(item => item.id !== session.id));
       update(result);
       choose(session.id, `Restored ${session.name}`);
-      recoverFocus(['button[aria-label="Switch session"]', 'main']);
+      recoverFocus?.({
+        selectors: ['button[aria-label="Switch session"]', 'main'],
+        waitSession: session.id,
+        waitScreen: 'workspace',
+        fromSelector: '[data-testid="sessions-screen"]',
+      });
     } catch (problem) {
       clearDirectOpId(scope, problem);
-      if (client!.isCurrent()) setError(directFailureMessage(problem, 'Could not restore session', 'Could not confirm restore. Check your sessions or retry.'));
+      if (client!.isCurrent()) setError(directFailureMessage(problem, 'Could not confirm restore. Check your sessions or retry.'));
     } finally {
       if (client!.isCurrent()) setRestoring(null);
     }

@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { ApiError, UnverifiedResponseError } from '../src/client/data';
+import { AccountChangedError, ApiError, UnverifiedResponseError } from '../src/client/data';
 import {
   clearBankerDirectOpIds,
   clearDirectOpId,
+  clearDirectOpPrefix,
   directFailureMessage,
   directOpId,
   entryDeleteBalanceAfter,
-  formatUnsettledSums,
+  unsettledSumParts,
 } from '../src/client/views/Destructive';
 
 describe('destructive confirmation and recovery helpers', () => {
@@ -21,50 +22,68 @@ describe('destructive confirmation and recovery helpers', () => {
     expect(entryDeleteBalanceAfter({ kind: 'buy_in', amount_minor: '5000' }, undefined)).toBeNull();
   });
 
-  it('formats non-zero unsettled sums with direction in words', () => {
-    expect(formatUnsettledSums('0', '0', 'USD')).toEqual([]);
-    expect(formatUnsettledSums('8000', '0', 'USD')).toEqual(['$80.00 owed to you']);
-    expect(formatUnsettledSums('0', '4550', 'USD')).toEqual(['$45.50 you owe']);
-    expect(formatUnsettledSums('8000', '4550', 'USD')).toEqual(['$80.00 owed to you', '$45.50 you owe']);
-    expect(formatUnsettledSums('15000', '2000', 'JPY')).toEqual(['¥15,000 owed to you', '¥2,000 you owe']);
+  it('derives unsettled sum parts with direction in words for the rendered warning', () => {
+    expect(unsettledSumParts('0', '0', 'USD')).toEqual([]);
+    expect(unsettledSumParts('8000', '0', 'USD')).toEqual([{ key: 'to', amount: '$80.00', label: 'owed to you' }]);
+    expect(unsettledSumParts('0', '4550', 'USD')).toEqual([{ key: 'by', amount: '$45.50', label: 'you owe' }]);
+    expect(unsettledSumParts('8000', '4550', 'USD')).toEqual([
+      { key: 'to', amount: '$80.00', label: 'owed to you' },
+      { key: 'by', amount: '$45.50', label: 'you owe' },
+    ]);
+    expect(unsettledSumParts('15000', '2000', 'JPY')).toEqual([
+      { key: 'to', amount: '¥15,000', label: 'owed to you' },
+      { key: 'by', amount: '¥2,000', label: 'you owe' },
+    ]);
   });
 
-  it('reuses one op_id across uncertain replies and rotates only on success, proven refusal or sign-out', () => {
-    const scope = 'banker-a:restore-entry:s1:e1';
-    const otherScope = 'banker-b:restore-entry:s1:e1';
+  it('reuses one op_id per instance across uncertain replies and rotates on new cycles, refusals or sign-out', () => {
+    const firstRemoval = 'banker-a:restore-seat:s1:p1:2026-12-25T10:00:00.000Z:rem1';
+    const secondRemoval = 'banker-a:restore-seat:s1:p1:2026-12-25T10:05:00.000Z:rem2';
+    const otherBanker = 'banker-b:restore-seat:s1:p1:2026-12-25T10:00:00.000Z:rem1';
     clearBankerDirectOpIds('banker-a');
     clearBankerDirectOpIds('banker-b');
 
-    const first = directOpId(scope);
-    const other = directOpId(otherScope);
-    expect(directOpId(scope)).toBe(first);
+    const first = directOpId(firstRemoval);
+    const other = directOpId(otherBanker);
+    expect(directOpId(firstRemoval)).toBe(first);
 
     // Uncertain failures keep the same op_id so the server idempotency cache replays a committed write.
-    clearDirectOpId(scope, new TypeError('Failed to fetch'));
-    clearDirectOpId(scope, new UnverifiedResponseError(502));
-    clearDirectOpId(scope, new ApiError('Gateway timeout', 408, 'timeout'));
-    clearDirectOpId(scope, new ApiError('Server error', 500, 'request_failed'));
-    expect(directOpId(scope)).toBe(first);
+    clearDirectOpId(firstRemoval, new TypeError('Failed to fetch'));
+    clearDirectOpId(firstRemoval, new UnverifiedResponseError(502));
+    clearDirectOpId(firstRemoval, new ApiError('Gateway timeout', 408, 'timeout'));
+    clearDirectOpId(firstRemoval, new ApiError('Server error', 500, 'request_failed'));
+    expect(directOpId(firstRemoval)).toBe(first);
 
-    clearDirectOpId(scope, new ApiError('Remove them from their games first', 409, 'player_seated'));
-    const afterRefusal = directOpId(scope);
-    expect(afterRefusal).not.toBe(first);
+    // A later removal instance gets a distinct op_id even if the first reply was lost.
+    expect(directOpId(secondRemoval)).not.toBe(first);
 
-    clearDirectOpId(scope);
-    const afterSuccess = directOpId(scope);
-    expect(afterSuccess).not.toBe(afterRefusal);
+    // Prefix cleanup clears cached restore scopes once the entity is observed active again.
+    clearDirectOpPrefix('banker-a:restore-seat:s1:p1:');
+    expect(directOpId(firstRemoval)).not.toBe(first);
+
+    const beforeRefusal = directOpId(secondRemoval);
+    clearDirectOpId(secondRemoval, new ApiError('Remove them from their games first', 409, 'player_seated'));
+    expect(directOpId(secondRemoval)).not.toBe(beforeRefusal);
+
+    const beforeSuccess = directOpId(secondRemoval);
+    clearDirectOpId(secondRemoval);
+    expect(directOpId(secondRemoval)).not.toBe(beforeSuccess);
 
     clearBankerDirectOpIds('banker-a');
-    expect(directOpId(scope)).not.toBe(afterSuccess);
-    expect(directOpId(otherScope)).toBe(other);
-    clearBankerDirectOpIds('banker-a');
+    expect(directOpId(otherBanker)).toBe(other);
     clearBankerDirectOpIds('banker-b');
   });
 
-  it('distinguishes proven server refusals from uncertain network failures', () => {
-    expect(directFailureMessage(new ApiError('Reopen this session first', 409, 'session_closed'), 'Fallback', 'Uncertain')).toBe('Reopen this session first');
-    expect(directFailureMessage(new TypeError('Failed to fetch'), 'Fallback', 'Uncertain')).toBe('Uncertain');
-    expect(directFailureMessage(new Error('Load failed'), 'Fallback', 'Uncertain')).toBe('Uncertain');
-    expect(directFailureMessage(null, 'Fallback', 'Uncertain')).toBe('Uncertain');
+  it('shows uncertain retry guidance for non-proven failures and server messages for proven refusals or auth errors', () => {
+    expect(directFailureMessage(new ApiError('Reopen this session first', 409, 'session_closed'), 'Uncertain')).toBe('Reopen this session first');
+    expect(directFailureMessage(new ApiError('Sign in to continue', 401, 'unauthorized'), 'Uncertain')).toBe('Sign in to continue');
+    expect(directFailureMessage(new AccountChangedError('banker-a'), 'Uncertain')).toContain('Account changed');
+    expect(directFailureMessage(new TypeError('Failed to fetch'), 'Uncertain')).toBe('Uncertain');
+    expect(directFailureMessage(new Error('Load failed'), 'Uncertain')).toBe('Uncertain');
+    expect(directFailureMessage(new UnverifiedResponseError(502), 'Uncertain')).toBe('Uncertain');
+    expect(directFailureMessage(new ApiError('Timed out', 408, 'timeout'), 'Uncertain')).toBe('Uncertain');
+    expect(directFailureMessage(new ApiError('Server failed', 500, 'request_failed'), 'Uncertain')).toBe('Uncertain');
+    expect(directFailureMessage(new ApiError('Too many requests', 429, 'rate_limited'), 'Uncertain')).toBe('Uncertain');
+    expect(directFailureMessage(null, 'Uncertain')).toBe('Uncertain');
   });
 });
