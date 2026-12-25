@@ -48,6 +48,14 @@ session_events(id uuid pk, session_id fk, banker_id fk, kind 'created'|'renamed'
                detail jsonb, created_at, revision bigint)
 idempotency_keys(banker_id fk, key uuid, request_hash bytea, response jsonb, status int, created_at,
                  pk(banker_id, key))
+proposals(id uuid pk, banker_id fk, title text, answer text null,
+          status 'waiting'|'approved'|'cancelled'|'replaced'|'undone',
+          proposal_now timestamptz, steps jsonb, preview jsonb, warnings jsonb,
+          fingerprint text check (64-hex), created_by_source 'http'|'cli'|'assistant',
+          replaced_by_id uuid null composite fk -> proposals(id, banker_id),
+          expires_at timestamptz, created_at, updated_at, approved_at null, approved_op_id uuid null,
+          approval_result jsonb null, cancelled_at null,
+          unique (id, banker_id), unique partial (banker_id) where status = 'waiting')
 schema_migrations(version text pk, applied_at)
 ```
 
@@ -158,7 +166,7 @@ GET  /api/players/:id            -> {player, cumulative[], outstanding[], sessio
 GET  /api/players/:id/report     ?group=&location=&game=&weekday=&month=&from=&to= -> {groups[]}
 GET  /api/suggestions            -> {locations[], games[]}
 
-POST /api/ops/:op                {op_id?, ...input} -> op result (shared banker domain registry: sessions, seats, entries, players, suggestions; keyset paging via limit/page_token with total, has_more, next_page_token; source='assistant' refuses mutations, runs reads in REPEATABLE READ READ ONLY, and replaces share_token with sharing_enabled)
+POST /api/ops/:op                {op_id?, ...input} -> op result (shared banker domain registry: sessions, seats, entries, players, suggestions, proposals; keyset paging via limit/page_token with total, has_more, next_page_token; source='assistant' refuses mutations except proposals.create, runs reads in REPEATABLE READ READ ONLY, and replaces share_token with sharing_enabled; see docs/proposals.md for multi-step approval semantics)
 
 GET  /api/view/:token            ?since=<revision> -> ViewerState | 304 | 404
 ```

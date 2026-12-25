@@ -3,6 +3,7 @@ import { currencyExponent, MAX_MINOR } from '../domain/money.js';
 
 export const id = z.uuid();
 export const opId = z.uuidv4();
+export const fingerprint = z.string().regex(/^[0-9a-f]{64}$/, 'Fingerprint must be a 64-character lowercase hex SHA-256 digest');
 export const name = z.string().trim().min(1).max(100);
 export const username = z.string().toLowerCase().regex(/^[a-z0-9_.-]{3,32}$/);
 export const loginPassword = z.string().min(1).max(256);

@@ -49,7 +49,12 @@ export function createApp(pool: Database, config: Config = {}) {
     await next();
   });
   app.onError((error, c) => {
-    if (error instanceof ApiError) return c.json({ error: { code: error.code, message: error.message } }, error.status);
+    if (error instanceof ApiError) {
+      return c.json(
+        { error: error.details !== undefined ? { code: error.code, message: error.message, details: error.details } : { code: error.code, message: error.message } },
+        error.status,
+      );
+    }
     if (error instanceof z.ZodError || error instanceof SyntaxError) return c.json({ error: { code: 'invalid_request', message: 'Request validation failed' } }, 400);
     config.onError?.(error);
     return c.json({ error: { code: 'internal_error', message: 'Something went wrong' } }, 500);
@@ -84,7 +89,7 @@ export function createApp(pool: Database, config: Config = {}) {
       throw new ApiError(400, 'invalid_request', 'Request validation failed');
     }
     const bankerId = c.get('banker').id;
-    if (op.kind === 'mutation') {
+    if (op.kind === 'mutation' && !op.managesTransaction) {
       const record = rawBody as Record<string, unknown>;
       if (record.op_id !== undefined) {
         const opId = v.opId.parse(record.op_id);

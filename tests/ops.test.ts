@@ -53,11 +53,14 @@ async function opFail(res: Response, status: number, code?: string) {
 
 // Intent (POB-28 / POB-25): every registered op carries CLI metadata and Zod descriptions for help, CLI, and docs.
 describe('registry metadata and Zod descriptions', () => {
-  it('registers all 30 ops with unique CLI paths, valid positionals, examples, and field descriptions', () => {
-    expect(OP_LIST).toHaveLength(30);
-    expect(listOps({ kind: 'read' })).toHaveLength(9);
-    expect(listOps({ kind: 'mutation' })).toHaveLength(21);
+  it('registers all 35 ops with unique CLI paths, valid positionals, examples, and field descriptions', () => {
+    expect(OP_LIST).toHaveLength(35);
+    expect(listOps({ kind: 'read' })).toHaveLength(11);
+    expect(listOps({ kind: 'mutation' })).toHaveLength(24);
     expect(OPS['entries.undo'].assistant).toBe('deny');
+    expect(OPS['proposals.create'].assistant).toBe('create_proposal');
+    expect(OPS['proposals.approve'].assistant).toBe('deny');
+    expect(OPS['proposals.cancel'].assistant).toBe('deny');
     expect(OPS['suggestions.list'].cli.path).toEqual(['suggestions']);
     const paths = new Set<string>();
     for (const op of OP_LIST) {
@@ -248,11 +251,13 @@ describe('POST /api/ops/:op security boundaries and cross-banker isolation', () 
 
 // Intent (POB-28 / POB-25): source='assistant' refuses every mutating op, runs reads in REPEATABLE READ READ ONLY, and strips share_token.
 describe('assistant enforcement in runOp', () => {
-  it('refuses source=assistant on every mutating operation with zero DB side effects', async () => {
+  it('refuses source=assistant on every mutating operation except proposals.create with zero DB side effects', async () => {
     const owner = await signup();
     const mutations = listOps({ kind: 'mutation' });
-    expect(mutations).toHaveLength(21);
-    for (const op of mutations) {
+    expect(mutations).toHaveLength(24);
+    const allowed = mutations.filter(op => op.assistant === 'create_proposal');
+    expect(allowed.map(op => op.name)).toEqual(['proposals.create']);
+    for (const op of mutations.filter(op => op.assistant !== 'create_proposal')) {
       await expect(runOp({ pool: database.pool, bankerId: owner.id, source: 'assistant' }, op.name as OpName, {}))
         .rejects.toMatchObject({ status: 403, code: 'assistant_write_forbidden' });
     }
