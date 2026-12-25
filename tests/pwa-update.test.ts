@@ -457,6 +457,11 @@ it('tracks the brief activation quiet window after posting ACTIVATE and clears i
   try {
     await settled();
     expect(harness.update.isActivating()).toBe(false);
+    harness.data.hasAnyOutbox.mockResolvedValueOnce(true);
+    await harness.update.activate();
+    expect(harness.worker.postMessage).not.toHaveBeenCalled();
+    expect(harness.update.isActivating()).toBe(false);
+
     await harness.update.activate();
     expect(harness.worker.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'ACTIVATE', updateProtocol: 1 });
     expect(harness.update.isActivating()).toBe(true);

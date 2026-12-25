@@ -27,7 +27,7 @@ export function usePwaUpdate(holds: Holds) {
   const activationQuietUntil = useRef(0);
   const pendingReload = useRef(false);
   const manualReload = useRef(false);
-  const isActivating = useCallback(() => Date.now() < activationQuietUntil.current, []);
+  const isActivating = useCallback(() => activating.current || Date.now() < activationQuietUntil.current, []);
 
   const canReload = useCallback((manual: boolean, preparingManual = false) => !navigationStarted && document.visibilityState === 'visible' && !current.current.busy && (preparingManual || !hasInFlightRequests()) && current.current.outboxCount === 0 && (manual || manualReload.current || (!current.current.sheetOpen && !hasVisibleInput())), []);
   const reload = useCallback(async (manual: boolean) => {
