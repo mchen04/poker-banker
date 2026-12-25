@@ -16,7 +16,7 @@ The roster shows finalized results and outstanding payments by currency. Player 
 
 - Choose `Players`, search `Find a player`, then choose a roster row.
 - In detail choose `Rename player` or a Past sessions button.
-- Under Cash game report choose a grouping or `Filter · Off`; apply or clear filters.
+- Under Cash game report choose a grouping or `Filter · Off` (`Filter · N` when active); apply or clear filters in the sheet or choose `Clear` on the active filter row.
 - In Table choose `Total`, `Per hour` or `BB` beside Players.
 
 ## Driving it with Playwright
@@ -58,11 +58,11 @@ export default async function ({ page, runId, step, checkState }: RecipeContext)
     else await typeInput(page.getByLabel(label, { exact: true }), value);
     await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
     await expect(page.getByTestId('report-profit_loss_minor').locator('dd')).toHaveText(expected);
-    if (label === 'Filter weekday') await expect(page.getByRole('button', { name: 'Filter · weekday Tuesday', exact: true })).toBeVisible();
-    if (label === 'Filter month') await expect(page.getByRole('button', { name: 'Filter · month November 2026', exact: true })).toBeVisible();
+    if (label === 'Filter weekday') await expect(page.getByTestId('active-report-filters')).toContainText('Weekday Tuesday');
+    if (label === 'Filter month') await expect(page.getByTestId('active-report-filters')).toContainText('Month November 2026');
     if (label === 'From date' || label === 'To date') await expect(page.getByTestId('report-variation_per_hour_minor')).toContainText('Unavailable · needs two sessions');
     await step(`reports-filter-${label.toLowerCase().replaceAll(' ', '-')}`);
-    await page.getByRole('button', { name: /^Filter · / }).click();
+    await page.getByRole('button', { name: 'Filter · 1', exact: true }).click();
     await page.getByRole('button', { name: 'Clear filters', exact: true }).click();
   }
   const renamed = `Report ${runId.slice(-8)}`;

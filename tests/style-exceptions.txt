@@ -45,8 +45,6 @@ style.css .count-stepper { border: 1px solid var(--line-strong) }
 style.css .denomination-field input { padding: 8px var(--space-2); border: 1px solid var(--line-strong); font-size: 1rem }
 style.css .eyebrow { font-weight: 600 }
 style.css .field-currency { font-weight: 400 }
-style.css .filter-trigger { font-weight: 600 }
-style.css .filter-trigger.is-active { box-shadow: inset 0 0 0 1px var(--accent-border) }
 style.css .fit-text { padding-block-end: .1em }
 style.css .flag-jump-mark { width: 24px; height: 24px; line-height: 1 }
 style.css .flag-jump-reason, .flag-jump-more { font-weight: 600 }
@@ -59,11 +57,6 @@ style.css .line-total { height: 44px; line-height: 44px; font-weight: 650 }
 style.css .line-total.is-incomplete { font-weight: 600 }
 style.css .line-total.is-long { letter-spacing: -.02em }
 style.css .line-total.is-too-large { font-weight: 600 }
-style.css .metric-list > div { border-bottom: 1px solid var(--line) }
-style.css .metric-list dd { font-weight: 650 }
-style.css .metric-list dd.unavailable { font-weight: 400 }
-style.css .metric-list dt small { margin-top: 2px }
-style.css .metric-list dt { min-width: 8rem }
 style.css .money-actions { z-index: 2 }
 style.css .money-amount-error { padding: 6px var(--space-2) }
 style.css .money-fields, .form-body, .close-blockers { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent) }
@@ -126,14 +119,6 @@ style.css .recovery-actions.has-retry { border-top: 1px solid var(--line) }
 style.css .recovery-codes + .error { border: 1px solid color-mix(in srgb, var(--warning) 32%, transparent) }
 style.css .recovery-codes code { font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: clamp(11px, 3.4vw, var(--text-footnote)) }
 style.css .recovery-codes { border: 1px solid var(--line) }
-style.css .report-action { min-width: 44px; font-weight: 500 }
-style.css .report-bucket > .hint { margin: 2px 0 0 }
-style.css .report-bucket { border: 1px solid var(--line) }
-style.css .report-empty { border: 1px solid var(--line) }
-style.css .report-groups { grid-template-columns: repeat(auto-fit, minmax(5.5em, 1fr)) }
-style.css .report-heading .icon-button { margin-left: -12px }
-style.css .report-heading h1 { padding: 6px 0 }
-style.css .report-summary { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)) }
 style.css .section-heading .count, .activity h2 .count { font-weight: 500 }
 style.css .segmented button { min-width: 44px }
 style.css .segmented button:focus-visible { z-index: 1 }
@@ -142,11 +127,6 @@ style.css .segmented { gap: 2px }
 style.css .segmented { padding: 3px; box-shadow: inset 0 0 0 1px var(--control-border) }
 style.css .segments button { border-radius: 8px; font-weight: 600 }
 style.css .segments { gap: 2px; padding: 3px; box-shadow: inset 0 0 0 1px var(--control-border) }
-style.css .session-choice .icon { width: 18px; height: 18px }
-style.css .session-choice small { margin-top: 2px }
-style.css .session-choice-name { font-weight: 600 }
-style.css .session-list button.session-choice { min-height: 64px; box-shadow: inset 0 0 0 1px var(--line); font-weight: 400 }
-style.css .session-list button.session-choice[aria-current='true'] { box-shadow: inset 0 0 0 1px var(--accent-border), var(--elevation-1) }
 style.css .setting-pair .setting-label, .setting-stack .setting-label { font-weight: 600 }
 style.css .setting-pair .setting-row select, .form-body .setting-stack .setting-row select { padding-right: 36px; background-position: right 10px center }
 style.css .setting-pair { grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)) }
@@ -201,9 +181,6 @@ style.css .stack-tag-rail { height: 26px; margin: 0 0 2px }
 style.css .stack-tag-rail.is-flow { gap: 3px; min-height: 26px }
 style.css .stack-tag.is-removed { opacity: .45 }
 style.css .stack-tag.is-selected, .stack-badge.is-selected { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--selected-ring) }
-style.css .summary-card { border: 1px solid var(--line) }
-style.css .summary-label { margin-bottom: 2px; font-weight: 600 }
-style.css .summary-value { font-weight: 700; letter-spacing: -.02em }
 style.css .uncertain-note { gap: 2px }
 style.css .viewer-label { padding: 2px var(--space-3); box-shadow: inset 0 0 0 1px var(--line); font-weight: 600 }
 style.css .viewer-label::before { width: 6px; height: 6px }
@@ -229,13 +206,10 @@ style.css @media (max-width: 374px) .photo-review .denomination-field input { pa
 style.css @media (max-width: 374px) .photo-review .line-total { letter-spacing: -.02em }
 style.css @media (max-width: 374px) .photo-review .stack-index { border-width: 2px }
 style.css @media (max-width: 374px) .photo-review { --chip-mark: 20px; --chip-columns: var(--chip-mark) minmax(44px, 1fr) 134px 64px; --chip-gap: 2px }
-style.css @media (max-width: 374px) .report-groups button { padding: 0 2px }
-style.css @media (max-width: 374px) .report-groups { grid-template-columns: repeat(auto-fit, minmax(5.5em, 1fr)) }
 style.css @media (max-width: 430px) .photo-cashout { --photo-stage-height: clamp(108px, calc(30vh - 148px), 168px) }
 style.css @media (max-width: 430px) .photo-review .denomination-field input { padding-inline: 2px }
 style.css @media (max-width: 430px) .photo-review { --chip-columns: var(--chip-mark) minmax(48px, 1fr) 10px 134px 10px minmax(72px, 1fr) }
 style.css @media (max-width: 430px) .photo-review-caption button.photo-inspect-open { width: 44px }
-style.css @media (max-width: 699px) .report-title .player-avatar.avatar-lg { width: 44px; height: 44px }
 style.css @media (max-width: 699px) .sheet.photo-cashout { max-height: calc(var(--sheet-viewport-height, 100dvh) - max(var(--space-2), var(--safe-top))) }
 style.css @media (min-width: 380px) .photo-extra .photo-note { grid-template-columns: 5.5rem minmax(0, 1fr) }
 style.css @media (min-width: 700px) .money-sheet .money-fields > .money-who, .photo-cashout .photo-fields:not(.photo-review) > .money-who { z-index: 3 }
