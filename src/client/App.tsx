@@ -4,6 +4,7 @@ import type { SessionState } from '../domain/session';
 import { bankerClient, blockBankerWork, clearBankerData, discoverAccount, discardItem, draftKey, enqueuedAt, outboxUncertain, invalidateBankerWork, listOutbox, listSubmittedDrafts, listSnapshots, pollSession, readBankerWork, readDraft, readSnapshot, replaySubmittedDraft, requestPersistence, resumeBankerWork, retryItem, storeSnapshot, syncOutbox, verifyBankerWork, warmStorage, type AccountSessions, type Banker, type BankerWork, type DraftCursor, type OutboxItem, type SubmittedDraft } from './data';
 import { TableNavigation, useShellClearance } from './views/Navigation';
 import { usePwaUpdate } from './pwa';
+import { createSessionRefresh } from './session-refresh';
 import { autoStartedTimer, retainedTimerAfterUndo } from './undo-timing';
 import { Auth, type PendingRecoveryCodes } from './views/Auth';
 import { PlayersScreen } from './views/Players';
@@ -364,42 +365,45 @@ export function App() {
   useEffect(() => {
     if (loggingOut || accountChanged || (!viewerToken && (!banker || !sessionId || !client))) return;
     let active = true;
-    let requestRunning = false;
-    let pendingForce = false;
     const visible = () => document.visibilityState !== 'hidden';
     const generation = epoch.current;
-    const isCurrent = () => active && epoch.current === generation && (viewerToken || activeBanker.current?.id === banker?.id);
+    const isCurrent = () => active && epoch.current === generation && (!!viewerToken || activeBanker.current?.id === banker?.id);
     const path = viewerToken ? `/api/view/${viewerToken}` : `/api/sessions/${sessionId}`;
     const hydratedHere = !viewerToken && hydrated.current === sessionId && current.current?.session.id === sessionId;
     if (hydrated.current === sessionId) hydrated.current = null;
     if (!viewerToken && !hydratedHere) { setState(null); current.current = null; void readSnapshot(banker!.id, sessionId!).then(saved => { if (isCurrent() && saved && !current.current) { setState(saved); current.current = saved; } }).catch(storageFailure); }
-    async function refresh(event?: Event) {
-      if (!isCurrent()) return;
-      if (event) pendingForce = true;
-      if (requestRunning || !visible() || (current.current && pwaActivating.current())) return;
-      const force = pendingForce; pendingForce = false;
-      requestRunning = true;
-      try { const revision = !force && (current.current?.session.id === sessionId || viewerToken) ? current.current?.revision : undefined; const result = viewerToken ? await pollSession(path, revision) : await client!.pollSession(path, revision); if (isCurrent() && result) update(result); if (isCurrent()) setLastUpdated(new Date().toISOString()); }
-      catch (problem) {
-        if (!isCurrent()) return;
-        const failure = problem as Error & { status?: number };
-        if (failure.status === 401 && !viewerToken) resetAuth();
-        else if (failure.status === 404 && !viewerToken && current.current?.session.id === sessionId && current.current.session.deleted_at) return;
-        else if (failure.status === 404 && !viewerToken && sessionId === remembered.current) { remembered.current = null; current.current = null; chosen.current = null; setState(null); setSessionId(null); setSessionsResolved(false); try { localStorage.removeItem(`pb-session-${banker!.id}`); } catch {} setSelectionRound(value => value + 1); }
-        else if (failure.status === 404) { setState(null); current.current = null; if (viewerToken) setViewerRevoked(true); setError(viewerToken ? 'This viewer link is unavailable. Ask the banker for a current link.' : 'Session not found. It may belong to another account.'); }
-        else if (!current.current) setError('Unable to load this session. Reconnect to try again.');
-      } finally { requestRunning = false; if (isCurrent() && pendingForce && visible()) void refresh(); }
-    }
+    const refresher = createSessionRefresh({
+      isCurrent,
+      isVisible: visible,
+      isPaused: () => Boolean(current.current && pwaActivating.current()),
+      async run(force) {
+        try { const revision = !force && (current.current?.session.id === sessionId || viewerToken) ? current.current?.revision : undefined; const result = viewerToken ? await pollSession(path, revision) : await client!.pollSession(path, revision); if (isCurrent() && result) update(result); if (isCurrent()) setLastUpdated(new Date().toISOString()); }
+        catch (problem) {
+          if (!isCurrent()) return;
+          const failure = problem as Error & { status?: number };
+          if (failure.status === 401 && !viewerToken) resetAuth();
+          else if (failure.status === 404 && !viewerToken && current.current?.session.id === sessionId && current.current.session.deleted_at) return;
+          else if (failure.status === 404 && !viewerToken && sessionId === remembered.current) { remembered.current = null; current.current = null; chosen.current = null; setState(null); setSessionId(null); setSessionsResolved(false); try { localStorage.removeItem(`pb-session-${banker!.id}`); } catch {} setSelectionRound(value => value + 1); }
+          else if (failure.status === 404) { setState(null); current.current = null; if (viewerToken) setViewerRevoked(true); setError(viewerToken ? 'This viewer link is unavailable. Ask the banker for a current link.' : 'Session not found. It may belong to another account.'); }
+          else if (!current.current) setError('Unable to load this session. Reconnect to try again.');
+        }
+      },
+    });
+    const onLifecycle = () => refresher.lifecycle();
+    const onStale = () => refresher.stale();
+    const onOffline = () => refresher.resetLifecycle();
     const syncSnapshot = () => {
       if (viewerToken || !isCurrent()) return;
       void readSnapshot(banker!.id, sessionId!).then(saved => { if (isCurrent() && saved) update(saved, false); }).catch(() => {});
     };
-    if (!hydratedHere) void refresh();
-    const timer = window.setInterval(() => { void refresh(); }, 2000);
-    for (const event of ['visibilitychange', 'pageshow', 'focus', 'online', 'pb-session-stale']) window.addEventListener(event, refresh);
+    if (!hydratedHere) refresher.poll();
+    const timer = window.setInterval(() => { refresher.poll(); }, 2000);
+    for (const event of ['pageshow', 'focus', 'online']) window.addEventListener(event, onLifecycle);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('pb-session-stale', onStale);
     window.addEventListener('pb-snapshot', syncSnapshot);
-    document.addEventListener('visibilitychange', refresh);
-    return () => { active = false; clearInterval(timer); for (const event of ['visibilitychange', 'pageshow', 'focus', 'online', 'pb-session-stale']) window.removeEventListener(event, refresh); window.removeEventListener('pb-snapshot', syncSnapshot); document.removeEventListener('visibilitychange', refresh); };
+    document.addEventListener('visibilitychange', onLifecycle);
+    return () => { active = false; clearInterval(timer); for (const event of ['pageshow', 'focus', 'online']) window.removeEventListener(event, onLifecycle); window.removeEventListener('offline', onOffline); window.removeEventListener('pb-session-stale', onStale); window.removeEventListener('pb-snapshot', syncSnapshot); document.removeEventListener('visibilitychange', onLifecycle); };
   }, [banker, client, sessionId, loggingOut, accountChanged, update, resetAuth]);
   function choose(id: string | null, carried?: string) {
     if (carried && (id !== chosen.current || screen !== 'workspace')) carryNotice.current = true;

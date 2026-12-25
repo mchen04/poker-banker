@@ -245,6 +245,7 @@ async function http<T>(path: string, method: string, body: unknown, consume: (re
       requests?.delete(controller);
       if (!requests?.size) ownerRequests.delete(banker);
     }
+    if (inFlightRequests === 0) window.dispatchEvent?.(new Event('pb-requests-idle'));
   }
 }
 async function parse<T>(response: Response): Promise<T> {

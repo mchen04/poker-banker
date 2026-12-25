@@ -8,7 +8,7 @@ type Handler = (event: Record<string, unknown>) => void;
 type WorkerFetch = (request: Request | string, options?: RequestInit) => Promise<Response>;
 type WorkerClient = { id: string; release?: string; updateProtocol?: number | null; unresponsive?: boolean; replyId?: string; messages?: unknown[] };
 type WorkerReference = { postMessage?: (data: unknown, ports: { postMessage: (data: unknown) => void }[]) => void };
-type SharedWorkerState = { stores?: Map<string, Map<string, Response>>; database?: ReturnType<typeof updatePolicyDatabase>; release?: string; precache?: string[]; locks?: boolean; onLine?: boolean; onSkipWaiting?: () => Promise<void> };
+type SharedWorkerState = { stores?: Map<string, Map<string, Response>>; database?: ReturnType<typeof updatePolicyDatabase>; release?: string; precache?: string[]; locks?: boolean; onLine?: boolean; onSkipWaiting?: () => Promise<void>; onClaim?: () => void };
 
 function worker(fetcher: WorkerFetch = async () => new Response('asset', { headers: { 'cache-control': 'public, max-age=31536000, immutable' } }), stamp = true, clients: WorkerClient[] = [], shared: SharedWorkerState = {}) {
   const origin = 'https://poker.test';
@@ -48,7 +48,7 @@ function worker(fetcher: WorkerFetch = async () => new Response('asset', { heade
     self: {
       location: { origin },
       navigator: navigatorState,
-      clients: { claim: async () => { claims++; }, matchAll, get: async (id: string) => { const client = clients.find(client => client.id === id); return client ? asClient(client) : undefined; } },
+      clients: { claim: async () => { claims++; shared.onClaim?.(); }, matchAll, get: async (id: string) => { const client = clients.find(client => client.id === id); return client ? asClient(client) : undefined; } },
       registration,
       skipWaiting: async () => { activations++; await shared.onSkipWaiting?.(); },
       addEventListener: (name: string, handler: Handler) => handlers.set(name, handler),
@@ -883,4 +883,44 @@ it('denies activation when an unguarded newcomer window opens during ACTIVATE', 
   });
   await instance.lifecycle('message', { data: { type: 'ACTIVATE', updateProtocol: 1 }, source: { id: 'guarded' } });
   expect(instance.activations()).toBe(0);
+});
+
+// Intent (POB-69 / R1-stalled-navigation): stray CLIENT_RELEASE messages arriving while skipWaiting
+// is pending must not trigger cleanCaches() and query the outgoing active worker.
+it('skips CLIENT_RELEASE cache cleanup while skipWaiting is pending', async () => {
+  let releaseSkip!: () => void;
+  const activePostMessage = vi.fn((_data: unknown, ports: { postMessage: (data: unknown) => void }[]) => {
+    ports[0]?.postMessage({ version: 'old-active' });
+  });
+  const instance = worker(undefined, true, [{ id: 'page', release: 'old-active' }], {
+    onSkipWaiting: () => new Promise<void>(resolve => { releaseSkip = resolve; }),
+  });
+  instance.registration.active = { postMessage: activePostMessage };
+  await instance.lifecycle('install');
+  activePostMessage.mockClear();
+
+  const activating = instance.lifecycle('message', { data: { type: 'ACTIVATE', updateProtocol: 1 }, source: { id: 'page' } });
+  await vi.waitFor(() => expect(instance.activations()).toBe(1));
+  await instance.lifecycle('message', { data: { type: 'CLIENT_RELEASE', release: 'old-active', updateProtocol: 1 }, source: { id: 'page' } });
+  expect(activePostMessage).not.toHaveBeenCalled();
+
+  releaseSkip();
+  await activating;
+});
+
+// Intent (POB-69 / R1-stalled-navigation): activate must finish cache cleanup before clients.claim()
+// so a controllerchange-triggered reload is not queried as an unresponsive newcomer while activate holds fetch.
+it('runs cache cleanup before clients.claim() during activate', async () => {
+  const reloadingClient: WorkerClient = { id: 'reloading-page', release: 'new', unresponsive: true };
+  const clients: WorkerClient[] = [{ id: 'page', release: 'old' }];
+  const instance = worker(undefined, true, clients, {
+    release: 'new',
+    onClaim: () => { clients.push(reloadingClient); },
+  });
+  instance.stores.set('poker-banker-old', new Map());
+  await instance.lifecycle('install');
+  await instance.lifecycle('activate');
+
+  expect(instance.claims()).toBe(1);
+  expect(reloadingClient.messages ?? []).toEqual([]);
 });
