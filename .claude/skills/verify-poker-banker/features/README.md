@@ -48,9 +48,11 @@ export default async function (context: RecipeContext) {
 }
 ```
 
-The helpers also drive `e2e/table-experience.spec.ts`. They retain fourteen control counts and light/dark captures: eight-player four/six-row visibility at 393×659/393×852, money sheets and focused validation above a 380px visual viewport, settings/picker, 1440×1000 desktop, live/revoked viewer, stable Table/Players footer, two-line names and Owes/Paid up contrast. Independent report fixtures require the grouped variation `$1,414.21`.
+The helpers also drive `e2e/table-experience.spec.ts`. They retain fourteen control counts and light/dark captures: eight-player four/six-row visibility at 393×659/393×852, money sheets and focused validation above a 380px visual viewport, settings/picker, 1440×1000 desktop, live/revoked viewer, stable Table/Players bar with a separate session action, two-line names and Owes/Paid up contrast. Independent report fixtures require the grouped variation `$1,414.21`.
 
-Undo keeps eight unpaused seconds; pointer/focus/sheets pause without resetting the remaining budget. Held-response/session-switch checks reject wrong-session feedback. Undo retains the timer; its lasting Correct times cue survives reload and clears only after timing correction or a new buy-in. Ready-close and create-another each take two controls; closed desktop has one New action and its 420px toast clears Activity and the last player row.
+Undo keeps eight unpaused seconds; press, hover, focus, open sheets and busy work pause without resetting the remaining budget. Held-response/session-switch checks reject wrong-session feedback. Undo retains the timer; its lasting Correct times cue survives reload and clears only after timing correction or a new buy-in. Ready-close and create-another each take two controls; closed desktop has one New action and its centred notice clears Activity and the last player row.
+
+On either tab, use `session-bottom-bar` for the action, not the Table navigation landmark. Check New session without an open game, Add player before seating and Buy-in with an explicit chooser after seating. Returning to Players resumes an open report. Use Back to players before choosing another player or signing out. Target the roster button by player ID, not the first name match on the hidden table.
 
 Pinned `dc2082b`/`30209c1` update builds keep explicit legacy branches in shared browser helpers; current recipes never fall back to old controls. Browser-evaluated callbacks must be self-contained so `tsx` does not serialize an unavailable function-name helper. Emulation does not prove physical keyboard/touch, Home Screen installation or iOS suspension; seal evidence and clean up every run.
 

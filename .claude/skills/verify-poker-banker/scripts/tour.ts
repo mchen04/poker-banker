@@ -161,8 +161,8 @@ export default async function tour({ page, evidence, step }: RecipeContext) {
   await page.getByRole('navigation', { name: 'Table navigation', exact: true }).getByRole('button', { name: 'Players', exact: true }).click();
   await page.waitForTimeout(800);
   await shoot(page, dir, '12-players');
-  await page.getByText(names[1]!, { exact: true }).first().click();
-  await page.waitForTimeout(800);
+  await page.getByTestId(`roster-player-${players[1]!.id}`).click();
+  await expect(page.getByTestId('player-report')).toHaveAttribute('aria-busy', 'false');
   await shoot(page, dir, '13-player-report');
   await page.goto(page.url().replace(/[?#].*$/, ''));
   await step('reloaded');

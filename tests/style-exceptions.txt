@@ -11,9 +11,6 @@ style.css .amount-field input::placeholder { font-weight: 400; opacity: .65 }
 style.css .amount-field { font-weight: 600 }
 style.css .amount-input-wrap input { padding-right: 52px }
 style.css .amount-input-wrap { margin-top: 6px }
-style.css .app-bar { border-bottom: 1px solid var(--line) }
-style.css .app-shell { max-width: 76rem }
-style.css .app-shell:has(.notice):has(.outbox) { padding-bottom: calc(var(--space-4) + 72px) }
 style.css .auth .auth-secondary { font-weight: 600 }
 style.css .auth > p.brand-wordmark, .brand-wordmark { font-size: 1.625rem; line-height: 2rem; font-weight: 500; letter-spacing: .22em; text-indent: .22em }
 style.css .auth h1 { font-weight: 600; letter-spacing: -.01em }
@@ -21,11 +18,6 @@ style.css .auth label { font-weight: 500 }
 style.css .auth { max-width: 26rem; min-height: 100dvh }
 style.css .avatar-sm .player-avatar-badge svg { width: 10px; height: 10px }
 style.css .avatar-sm .player-avatar-badge { width: 14px; height: 14px; right: -3px }
-style.css .bottom-navigation > button { min-height: 56px; gap: 2px; font-weight: 500 }
-style.css .bottom-navigation button[aria-pressed='true'] svg { stroke-width: 2.5 }
-style.css .bottom-navigation button[aria-pressed='true'] { font-weight: 700 }
-style.css .bottom-navigation svg { width: 22px; height: 22px; stroke-width: 1.8 }
-style.css .bottom-navigation { z-index: 25; border-top: 1px solid var(--line) }
 style.css .button-like { box-shadow: inset 0 0 0 1px var(--control-border); font-weight: 600 }
 style.css .button-like.primary { font-weight: 650 }
 style.css .button-like[aria-disabled='true'] { opacity: .5 }
@@ -122,11 +114,6 @@ style.css .money-fields, .form-body, .close-blockers { -webkit-mask-image: linea
 style.css .money-player { font-weight: 650 }
 style.css .money-submit .submit-name { min-width: 2ch }
 style.css .money-submit { min-height: 52px }
-style.css .notice button { font-weight: 700 }
-style.css .notice { z-index: 24; min-height: 52px; border-top: 1px solid var(--control-border); font-weight: 500 }
-style.css .notice-name { min-width: min(6ch, max-content) }
-style.css .offline-banner { top: var(--safe-top, 0px); z-index: 20; border-bottom: 1px solid color-mix(in srgb, var(--warning) 35%, var(--line)); font-weight: 600 }
-style.css .offline-banner::before { width: 8px; height: 8px }
 style.css .outbox h2::before { width: 8px; height: 8px }
 style.css .outbox li { border-top: 1px solid var(--line) }
 style.css .outbox { border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent) }
@@ -337,7 +324,6 @@ style.css .totals-hero-amount { line-height: 1.625rem; font-weight: 650; letter-
 style.css .totals-label { font-weight: 600 }
 style.css .totals-strip { border-top: 1px solid var(--line) }
 style.css .totals.skeleton-card { gap: 2px var(--space-3); padding: 6px var(--space-3) 4px }
-style.css .transaction-slot svg { width: 20px; height: 20px }
 style.css .uncertain-note { gap: 2px }
 style.css .update-banner { font-weight: 600 }
 style.css .viewer-label { padding: 2px var(--space-3); box-shadow: inset 0 0 0 1px var(--line); font-weight: 600 }
@@ -349,7 +335,6 @@ style.css .welcome button { min-height: 48px }
 style.css .welcome h1 { font-weight: 600 }
 style.css .welcome { border: 1px solid var(--line) }
 style.css .wordmark { font-weight: 500; letter-spacing: .2em }
-style.css .workspace { max-width: 76rem; padding: var(--space-1) var(--space-4) calc(var(--space-6) + var(--navigation-height) + 96px) }
 style.css ::placeholder { opacity: 1 }
 style.css :is(.money-fields, .form-body, .photo-fields, .sheet-fields)[data-scrolled='false'][data-at-bottom='false'] { -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent) }
 style.css :is(.money-fields, .form-body, .photo-fields, .sheet-fields)[data-scrolled='true'][data-at-bottom='false'] { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 calc(100% - 18px), transparent) }
@@ -379,16 +364,9 @@ style.css @media (max-width: 430px) .photo-review { --chip-columns: var(--chip-m
 style.css @media (max-width: 430px) .photo-review-caption button.photo-inspect-open { width: 44px }
 style.css @media (max-width: 699px) .report-title .player-avatar.avatar-lg { width: 44px; height: 44px }
 style.css @media (max-width: 699px) .sheet.photo-cashout { max-height: calc(var(--sheet-viewport-height, 100dvh) - max(var(--space-2), var(--safe-top))) }
-style.css @media (max-width: 699px) .workspace { padding-bottom: calc(128px + var(--navigation-height)) }
-style.css @media (max-width: 699px) html { scroll-padding-bottom: calc(var(--navigation-height) + 96px) }
 style.css @media (min-width: 380px) .photo-extra .photo-note { grid-template-columns: 5.5rem minmax(0, 1fr) }
-style.css @media (min-width: 700px) .app-bar { min-height: 72px }
-style.css @media (min-width: 700px) .banker-shell .workspace { padding-bottom: 144px }
-style.css @media (min-width: 700px) .bottom-navigation > button { min-height: 48px; gap: 6px }
-style.css @media (min-width: 700px) .bottom-navigation { width: min(32rem, 65%); height: 71px }
 style.css @media (min-width: 700px) .money-sheet .money-fields > .money-who, .photo-cashout .photo-fields:not(.photo-review) > .money-who { z-index: 3 }
 style.css @media (min-width: 700px) .money-sheet .money-fields:has(> .money-who), .photo-cashout .photo-fields:not(.photo-review):has(> .money-who) { scroll-padding-top: 80px }
-style.css @media (min-width: 700px) .notice { max-width: 560px; border: 1px solid var(--control-border) }
 style.css @media (min-width: 700px) .photo-cashout { --photo-stage-height: min(34vh, 340px) }
 style.css @media (min-width: 700px) .session-board { grid-template-columns: minmax(0, 1.7fr) minmax(24rem, 1fr) }
 style.css @media (min-width: 700px) .session-overview { grid-template-columns: minmax(0, 1fr) minmax(24rem, 1fr) }
@@ -426,7 +404,6 @@ style.css details[open].recover-list.deleted-card > summary { border-bottom: 1px
 style.css h1 { font-weight: 700; letter-spacing: -.02em }
 style.css h2 { font-weight: 650; letter-spacing: -.01em }
 style.css h3 { font-weight: 650 }
-style.css html { scroll-padding-bottom: calc(var(--navigation-height) + 96px) }
 style.css input:not([type='checkbox']), select, textarea { margin-top: 6px; border: 1px solid var(--line-strong); line-height: 1.5rem; font-weight: 400 }
 style.css input[type='checkbox'] { width: 22px; height: 22px }
 style.css label { font-weight: 600 }
