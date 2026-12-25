@@ -1655,3 +1655,198 @@ it('does not freeze a stale render request against a newer visible edit in the s
     expect(send).not.toHaveBeenCalled();
   } finally { harness.close(); }
 });
+
+it.each([false, true])('discardOnClose cleans up an uncontested cleared draft after unmount and keeps a newer cross-tab draft with a conflict notice (conflict=%s)', async conflict => {
+  const bus = new EventTarget();
+  const storageErrors: Event[] = [];
+  bus.addEventListener('pb-storage-error', event => storageErrors.push(event));
+  vi.stubGlobal('window', { setTimeout, clearTimeout, dispatchEvent: bus.dispatchEvent.bind(bus), addEventListener: bus.addEventListener.bind(bus), removeEventListener: bus.removeEventListener.bind(bus) });
+  const storage = sharedStorage();
+  const editing = await freshTab();
+  const other = await freshTab();
+  const harness = draftForm(editing, key, original);
+  let form = harness.render();
+  await vi.waitFor(() => { form = harness.render(); expect(form.ready).toBe(true); });
+  form.update(original);
+  await vi.waitFor(() => expect(storage.draft(key)).toEqual(original));
+  await editing.flushDraftWrites();
+  await editing.readDraft(key);
+  form = harness.render();
+  let otherWrite: Promise<void> | undefined;
+  const held = storage.holdNextWrite();
+  if (conflict) {
+    const otherCursor: import('../src/client/data').DraftCursor = {};
+    await other.readDraft(key, otherCursor);
+    otherWrite = other.writeDraft(key, newer, otherCursor);
+    await held.started;
+  }
+  form.update(edited);
+  if (!conflict) await held.started;
+  form = harness.render();
+  form.update({ ...original, amount: '' });
+  form = harness.render();
+  form.discardOnClose();
+  harness.close();
+  held.release();
+  await otherWrite;
+  await editing.flushDraftWrites();
+  expect(storageErrors).toEqual([]);
+  expect(editing.draftSaveFailed(key)).toBe(false);
+  expect(editing.hasPendingLocalWrites()).toBe(false);
+  if (conflict) {
+    expect(storage.draft(key)).toEqual(newer);
+    expect(editing.draftConflictNotice(key)?.message).toContain('edited in another tab');
+  } else {
+    expect(storage.draft(key)).toBeUndefined();
+    expect(editing.draftConflictNotice(key)).toBeUndefined();
+  }
+});
+
+it('dispatches pb-session-stale on outbox and frozen idempotency mismatches and broadcasts snapshot advances across tabs', async () => {
+  const bus = new EventTarget();
+  const staleEvents: Event[] = [];
+  const snapshotEvents: Event[] = [];
+  bus.addEventListener('pb-session-stale', event => staleEvents.push(event));
+  bus.addEventListener('pb-snapshot', event => snapshotEvents.push(event));
+  const channels: { postMessage: (data: unknown) => void; onmessage: ((event: { data: unknown }) => void) | null }[] = [];
+  class MockBroadcastChannel {
+    onmessage: ((event: { data: unknown }) => void) | null = null;
+    constructor() { channels.push(this); }
+    postMessage(data: unknown) { for (const peer of channels) if (peer !== this) peer.onmessage?.({ data }); }
+  }
+  vi.stubGlobal('BroadcastChannel', MockBroadcastChannel);
+  vi.stubGlobal('window', { BroadcastChannel: MockBroadcastChannel, setTimeout, clearTimeout, setInterval, clearInterval, dispatchEvent: bus.dispatchEvent.bind(bus), addEventListener: bus.addEventListener.bind(bus), removeEventListener: bus.removeEventListener.bind(bus) });
+  vi.stubGlobal('navigator', { onLine: true });
+  sharedStorage();
+  operationServer();
+  await fetch(request.path, { method: request.method, body: JSON.stringify(request.body) });
+  const a = await freshTab();
+  const b = await freshTab();
+  const stopB = b.syncOutbox(owner, () => {}, () => {});
+  try {
+    const settings: SessionSettings = {
+      id: 'session', name: 'Game', played_on: '2026-11-10', currency: 'USD', status: 'open',
+      location: null, game: null, big_blind_minor: null, started_at: null, ended_at: null,
+      closed_balanced: null, closed_at: null, share_token: null, deleted_at: null, created_at: '', updated_at: '',
+    };
+    const rev1 = deriveSession(settings, '1', [], [], [], '2026-11-10T00:00:00.000Z');
+    await a.storeSnapshot(owner, rev1);
+    expect(snapshotEvents).toHaveLength(1);
+    await a.storeSnapshot(owner, rev1);
+    expect(snapshotEvents).toHaveLength(1);
+    await a.storeSnapshot(owner, deriveSession(settings, '2', [], [], [], '2026-11-10T00:01:00.000Z'));
+    expect(snapshotEvents).toHaveLength(2);
+    const cursor: import('../src/client/data').DraftCursor = {};
+    await a.readDraft(key, cursor);
+    await a.writeDraft(key, edited, cursor);
+    await a.enqueue({ ...enqueueInput, body: { ...request.body, amount_minor: '5000' }, draft_cursor: cursor, draft_value: edited });
+    await drainApplied(a);
+    expect(staleEvents).toHaveLength(1);
+  } finally { stopB(); }
+});
+
+it('releases an outbox sending lease when local acknowledgement fails', async () => {
+  const bus = new EventTarget();
+  const storageErrors: Event[] = [];
+  bus.addEventListener('pb-storage-error', event => storageErrors.push(event));
+  vi.stubGlobal('window', { setTimeout, clearTimeout, setInterval, clearInterval, dispatchEvent: bus.dispatchEvent.bind(bus), addEventListener: bus.addEventListener.bind(bus), removeEventListener: bus.removeEventListener.bind(bus) });
+  vi.stubGlobal('navigator', { onLine: true });
+  const storage = sharedStorage();
+  const server = operationServer();
+  const send = globalThis.fetch;
+  let failAck = true;
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    const response = await send(path, init);
+    if (failAck && path === request.path) { failAck = false; storage.failNextGet(); }
+    return response;
+  }));
+  const tab = await freshTab();
+  await tab.enqueue({ ...enqueueInput, draft_key: undefined });
+  const stop = tab.syncOutbox(owner, () => {}, () => {});
+  try {
+    await vi.waitFor(() => expect(storageErrors).toHaveLength(1));
+    const [item] = await tab.listOutbox(owner);
+    expect(item).toMatchObject({ status: 'uncertain', delivery: 'uncertain', lease_until: 0 });
+    expect(server.writes()).toBe(1);
+  } finally { stop(); }
+});
+
+it('lets the enqueuing tab claim its own outbox item before a peer tab notified via BroadcastChannel, and lets the peer take over after 250 ms', async () => {
+  const busA = new EventTarget();
+  const busB = new EventTarget();
+  const peerTimers: { id: number; delay: number; run: () => void; cleared: boolean }[] = [];
+  let nextTimerId = 1;
+  const channels: { ownerWindow: unknown; postMessage: (data: unknown) => void; onmessage: ((event: { data: unknown }) => void) | null }[] = [];
+  class MockBroadcastChannel {
+    ownerWindow: unknown;
+    onmessage: ((event: { data: unknown }) => void) | null = null;
+    constructor() { this.ownerWindow = globalThis.window; channels.push(this); }
+    postMessage(data: unknown) {
+      const previous = globalThis.window;
+      for (const peer of channels) {
+        if (peer === this) continue;
+        try {
+          vi.stubGlobal('window', peer.ownerWindow);
+          peer.onmessage?.({ data });
+        } finally {
+          vi.stubGlobal('window', previous);
+        }
+      }
+    }
+  }
+  const peerWindow = {
+    BroadcastChannel: MockBroadcastChannel,
+    setTimeout: (fn: () => void, delay = 0) => {
+      const entry = { id: nextTimerId++, delay, run: fn, cleared: false };
+      peerTimers.push(entry);
+      return entry.id;
+    },
+    clearTimeout: (id: number) => { const entry = peerTimers.find(t => t.id === id); if (entry) entry.cleared = true; },
+    setInterval, clearInterval,
+    dispatchEvent: busA.dispatchEvent.bind(busA), addEventListener: busA.addEventListener.bind(busA), removeEventListener: busA.removeEventListener.bind(busA),
+  };
+  const senderWindow = {
+    BroadcastChannel: MockBroadcastChannel, setTimeout, clearTimeout, setInterval, clearInterval,
+    dispatchEvent: busB.dispatchEvent.bind(busB), addEventListener: busB.addEventListener.bind(busB), removeEventListener: busB.removeEventListener.bind(busB),
+  };
+  vi.stubGlobal('BroadcastChannel', MockBroadcastChannel);
+  vi.stubGlobal('navigator', { onLine: true });
+  sharedStorage();
+  const server = operationServer();
+  vi.stubGlobal('window', peerWindow);
+  const peer = await freshTab();
+  const peerChanges = vi.fn();
+  const peerSaved = vi.fn();
+  const stopPeer = peer.syncOutbox(owner, peerSaved, peerChanges);
+  vi.stubGlobal('window', senderWindow);
+  const sender = await freshTab();
+  const senderSaved = vi.fn();
+  const stopSender = sender.syncOutbox(owner, senderSaved, () => {});
+  try {
+    const changesBeforeEnqueue = peerChanges.mock.calls.length;
+    await sender.enqueue({ ...enqueueInput, draft_key: undefined });
+    await vi.waitFor(() => expect(senderSaved).toHaveBeenCalledTimes(1));
+    expect(peerSaved).not.toHaveBeenCalled();
+    expect(peerChanges.mock.calls.length).toBeGreaterThan(changesBeforeEnqueue);
+    expect(peerTimers.some(t => t.delay === 250)).toBe(true);
+    expect(await sender.listOutbox(owner)).toEqual([]);
+    vi.stubGlobal('window', peerWindow);
+    for (const timer of peerTimers.splice(0)) if (!timer.cleared) timer.run();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(server.writes()).toBe(1);
+    expect(peerSaved).not.toHaveBeenCalled();
+
+    stopSender();
+    vi.stubGlobal('window', senderWindow);
+    const secondOp = '00000000-0000-4000-8000-000000000099';
+    await sender.enqueue({ ...enqueueInput, body: { ...request.body, op_id: secondOp }, draft_key: undefined });
+    expect(peerSaved).not.toHaveBeenCalled();
+    expect(peerTimers).toHaveLength(1);
+    expect(peerTimers[0]!.delay).toBe(250);
+    vi.stubGlobal('window', peerWindow);
+    peerTimers[0]!.run();
+    await vi.waitFor(() => expect(peerSaved).toHaveBeenCalledTimes(1));
+    expect(server.writes()).toBe(2);
+    expect(await peer.listOutbox(owner)).toEqual([]);
+  } finally { stopSender(); stopPeer(); }
+});

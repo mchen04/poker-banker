@@ -177,3 +177,30 @@ test('a mismatched entry and a newer saved draft both remain reviewable and pres
     await expect(recovery).toHaveCount(0);
   } finally { release(); await other.close(); }
 });
+
+test('a background poll while the player sheet is open does not swap Buy-in to Cash out under the click', async ({ page }) => {
+  const account = await createAccount(page);
+  const session = await newSession(page, 'Stable player sheet action');
+  const player = await addPlayer(page, 'Stable action player');
+  const key = `${account.banker.id}/${session.session.id}/buy_in/${player.id}`;
+  await openMoney(page, player.id);
+  await typeInput(page.getByTestId('money-amount'), '50');
+  await expect.poll(() => storedAmount(page, key)).toBe('50');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByRole('button', { name: 'Keep draft and close', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.route(`**/api/sessions/${session.session.id}?since=*`, route => route.fulfill({ status: 304 }));
+  await call(page, `/sessions/${session.session.id}/entries`, 'POST', { op_id: crypto.randomUUID(), player_id: player.id, kind: 'buy_in', amount_minor: '1000', paid_now: false, occurred_at: null });
+  await page.getByTestId(`player-${player.id}`).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.locator('.sticky-action button')).toHaveText('Buy-in');
+  await page.unroute(`**/api/sessions/${session.session.id}?since=*`);
+  const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === `/api/sessions/${session.session.id}` && response.request().method() === 'GET' && response.status() === 200);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await refreshed;
+  await expect(dialog).toContainText('Playing');
+  await expect(dialog.locator('.sticky-action button')).toHaveText('Buy-in');
+  await dialog.locator('.sticky-action button').click();
+  await expect(page.getByRole('dialog', { name: 'Rebuy', exact: true })).toBeVisible();
+  await expect(page.getByTestId('money-amount')).toHaveValue('50');
+});
