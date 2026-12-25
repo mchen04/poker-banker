@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, bankerClient, isProvenNotApplied, newerSnapshot } from '../src/client/data';
+import { resetEntryClock, submittedAt } from '../src/client/clock';
+import { ApiError, api, bankerClient, discoverAccount, isProvenNotApplied, newerSnapshot } from '../src/client/data';
 import { deriveSession, type SessionSettings } from '../src/domain/session';
 
 const settings: SessionSettings = {
@@ -9,7 +10,7 @@ const settings: SessionSettings = {
 };
 const client = bankerClient('client-owner');
 const snapshot = (revision: string, time: string) => deriveSession(settings, revision, [], [], [], time);
-afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); resetEntryClock(); });
 
 it('retains the fresher server clock when a lost-response replay has the same revision', () => {
   const initial = snapshot('3', '2026-11-10T01:00:00.000Z');
@@ -68,6 +69,31 @@ describe('HTTP boundaries', () => {
     } as unknown as AbortSignal;
     await client.api('/api/sessions', 'GET', undefined, signal);
     expect(listeners.size).toBe(0);
+  });
+  it('calibrates the entry clock from bootstrap session payloads on /api/auth/me and /api/auth/login', async () => {
+    const serverNow = '2026-11-10T18:00:00.000Z';
+    vi.useFakeTimers({ now: Date.parse(serverNow), toFake: ['Date', 'performance'] });
+    vi.stubGlobal('window', { setTimeout, clearTimeout });
+    const initial = snapshot('1', serverNow);
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ banker: { id: 'client-owner', username: 'justin' }, sessions: [], initial_session: initial })));
+    await discoverAccount({ bootstrap: true, session: 's' });
+    expect(submittedAt()).toBe(serverNow);
+    resetEntryClock();
+    expect(submittedAt()).toBeNull();
+    await api('/api/auth/login', 'POST', { username: 'justin', password: 'secret', bootstrap: true, session: 's' });
+    expect(submittedAt()).toBe(serverNow);
+  });
+  it('leaves the entry clock uncalibrated after idempotent mutation replies or empty bootstrap payloads', async () => {
+    const serverNow = '2026-11-10T18:00:00.000Z';
+    vi.useFakeTimers({ now: Date.parse(serverNow), toFake: ['Date', 'performance'] });
+    vi.stubGlobal('window', { setTimeout, clearTimeout });
+    const initial = snapshot('2', serverNow);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(initial), { headers: { 'Content-Type': 'application/json', 'X-PB-Banker-ID': 'client-owner' } })));
+    await client.api('/api/sessions/s/entries', 'POST', { op_id: 'op-1' });
+    expect(submittedAt()).toBeNull();
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ banker: { id: 'client-owner', username: 'justin' }, sessions: [], initial_session: null })));
+    await discoverAccount({ bootstrap: true });
+    expect(submittedAt()).toBeNull();
   });
 });
 
