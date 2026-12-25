@@ -100,7 +100,7 @@ export type ProposalPreview = {
 };
 export type ProposalStepFailure = {
   index: number; step_number: number; name: string | null; op: ProposableOpName;
-  status: 400 | 401 | 403 | 404 | 409 | 415 | 429; code: string; message: string;
+  status: ApiError['status']; code: string; message: string;
 };
 export type StepExecResult = {
   index: number; name: string | null; op: ProposableOpName; session_id: string | null;

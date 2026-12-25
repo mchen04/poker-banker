@@ -14,8 +14,9 @@ import {
   runPlayersDeleted, runPlayersList, runSessionGet, runSessionsDeleted, runSessionsList,
   type MutationOpName,
 } from './ops/index.js';
+import { mountChatRoutes, type ChatRuntimeOptions } from './chat/index.js';
 
-type Config = { origin?: string; clientIp?: (c: AppContext) => string; onError?: (error: unknown) => void };
+type Config = { origin?: string; clientIp?: (c: AppContext) => string; onError?: (error: unknown) => void; chat?: ChatRuntimeOptions };
 
 async function mutateOp<T extends { op_id: string }, K extends MutationOpName>(
   c: AppContext,
@@ -80,6 +81,7 @@ export function createApp(pool: Database, config: Config = {}) {
     return result ? c.json(result) : c.body(null, 304);
   });
   app.use('/api/*', async (c, next) => { await authenticate(pool, c); await next(); });
+  mountChatRoutes(app, pool, config.chat);
   app.post('/api/ops/:op', async c => {
     const opName = c.req.param('op');
     if (!isOpName(opName)) throw new ApiError(404, 'unknown_operation', 'Unknown operation');
