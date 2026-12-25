@@ -8,7 +8,7 @@ type Handler = (event: Record<string, unknown>) => void;
 type WorkerFetch = (request: Request | string, options?: RequestInit) => Promise<Response>;
 type WorkerClient = { id: string; release?: string; updateProtocol?: number | null; unresponsive?: boolean; replyId?: string; messages?: unknown[] };
 type WorkerReference = { postMessage?: (data: unknown, ports: { postMessage: (data: unknown) => void }[]) => void };
-type SharedWorkerState = { stores?: Map<string, Map<string, Response>>; database?: ReturnType<typeof updatePolicyDatabase>; release?: string; precache?: string[]; locks?: boolean };
+type SharedWorkerState = { stores?: Map<string, Map<string, Response>>; database?: ReturnType<typeof updatePolicyDatabase>; release?: string; precache?: string[]; locks?: boolean; onLine?: boolean };
 
 function worker(fetcher: WorkerFetch = async () => new Response('asset', { headers: { 'cache-control': 'public, max-age=31536000, immutable' } }), stamp = true, clients: WorkerClient[] = [], shared: SharedWorkerState = {}) {
   const origin = 'https://poker.test';
@@ -43,10 +43,11 @@ function worker(fetcher: WorkerFetch = async () => new Response('asset', { heade
     keys: async () => [...stores.keys()],
     delete: async (name: string) => stores.delete(name),
   };
+  const navigatorState = { locks: shared.locks === false ? undefined : database.locks, onLine: shared.onLine ?? true };
   const context = createContext({
     self: {
       location: { origin },
-      navigator: { locks: shared.locks === false ? undefined : database.locks },
+      navigator: navigatorState,
       clients: { claim: async () => { claims++; }, matchAll, get: async (id: string) => { const client = clients.find(client => client.id === id); return client ? asClient(client) : undefined; } },
       registration,
       skipWaiting: async () => { activations++; },
@@ -58,14 +59,14 @@ function worker(fetcher: WorkerFetch = async () => new Response('asset', { heade
       port2 = { postMessage: (data: unknown) => queueMicrotask(() => this.port1.onmessage?.({ data })) };
     },
     Request: class extends Request { constructor(input: Request | string, init?: RequestInit) { super(typeof input === 'string' ? new URL(input, origin) : input, init); } },
-    Response, URL, AbortController,
+    Response, URL, AbortController, Date,
     fetch: async (request: Request | string, options?: RequestInit) => { fetches++; return fetcher(request, options); },
     setTimeout: (handler: () => void, delay: number) => setTimeout(handler, Math.min(delay, 10)), clearTimeout,
   });
   const source = stamp ? template.replace('__PB_RELEASE__', JSON.stringify(shared.release ?? 'test-release')).replace('__PB_PRECACHE__', JSON.stringify(shared.precache ?? ['/index.html', '/assets/main-test.js'])) : template;
   runInContext(source, context);
   return {
-    stores, clients, database, update, registration, matchAll, background: () => Promise.all(background), fetches: () => fetches, claims: () => claims, activations: () => activations,
+    stores, clients, database, update, registration, matchAll, setOnLine: (value: boolean) => { navigatorState.onLine = value; }, background: () => Promise.all(background), fetches: () => fetches, claims: () => claims, activations: () => activations,
     async lifecycle(name: string, extra: Record<string, unknown> = {}) {
       const pending: Promise<unknown>[] = [];
       handlers.get(name)?.({ ...extra, waitUntil: (promise: Promise<unknown>) => pending.push(promise) });
@@ -123,28 +124,35 @@ describe('response cache restrictions', () => {
   });
 });
 
-it('uses network-first navigation and falls back to its release shell when offline', async () => {
+it('serves app navigations cache-first when online or offline and falls back to network on a cache miss', async () => {
   let offline = false;
+  let version = 'cached shell';
   const instance = worker(async () => {
     if (offline) throw new TypeError('offline');
-    return new Response('release shell', { headers: { 'content-type': 'text/html' } });
+    return new Response(version, { headers: { 'content-type': 'text/html' } });
   });
   await instance.lifecycle('install');
-  expect(await (await instance.request('/players', 'GET', true))!.text()).toBe('release shell');
+  version = 'network shell';
+  expect(await (await instance.request('/players', 'GET', true))!.text()).toBe('cached shell');
+  expect(instance.fetches()).toBe(2);
   offline = true;
-  expect(await (await instance.request('/?session=game', 'GET', true))!.text()).toBe('release shell');
+  expect(await (await instance.request('/?session=game', 'GET', true))!.text()).toBe('cached shell');
+  offline = false;
+  instance.stores.get('poker-banker-test-release')!.delete('https://poker.test/index.html');
+  expect(await (await instance.request('/players', 'GET', true))!.text()).toBe('network shell');
+  expect(instance.fetches()).toBe(3);
 });
 
-it('aborts a stalled navigation and serves the precached shell', async () => {
+it('aborts a stalled bootstrap recovery navigation and serves the precached shell', async () => {
   const instance = worker(async (_request, options) => {
     if (!options?.signal) return new Response('offline shell');
     return new Promise<Response>((_resolve, reject) => options.signal!.addEventListener('abort', () => reject(new Error('timeout'))));
   });
   await instance.lifecycle('install');
-  expect(await (await instance.request('/', 'GET', true))!.text()).toBe('offline shell');
+  expect(await (await instance.request('/?__pb_boot=incident.1', 'GET', true))!.text()).toBe('offline shell');
 });
 
-it('keeps the navigation deadline active while the HTML body stalls after headers', async () => {
+it('keeps the bootstrap recovery navigation deadline active while the HTML body stalls after headers', async () => {
   vi.useFakeTimers();
   let aborted = false;
   let body: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -159,7 +167,7 @@ it('keeps the navigation deadline active while the HTML body stalls after header
   try {
     await instance.lifecycle('install');
     let result: string | undefined;
-    const pending = instance.request('/', 'GET', true).then(response => response!.text()).then(text => { result = text; });
+    const pending = instance.request('/?__pb_boot=incident.1', 'GET', true).then(response => response!.text()).then(text => { result = text; });
     await vi.advanceTimersByTimeAsync(11);
     expect(result).toBe('cached shell');
     expect(aborted).toBe(true);
@@ -171,7 +179,7 @@ it('keeps the navigation deadline active while the HTML body stalls after header
   }
 });
 
-it.each([200, 404, 204, 304])('preserves a complete navigation response with status %s without caching it', async status => {
+it.each([200, 404, 204, 304])('preserves a complete network navigation response with status %s without caching it', async status => {
   const bytes = new TextEncoder().encode('<!doctype html><title>Fresh bank €</title>');
   const empty = status === 204 || status === 304;
   const headers = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-navigation': 'unchanged' };
@@ -182,7 +190,7 @@ it.each([200, 404, 204, 304])('preserves a complete navigation response with sta
     return new Response(empty ? null : bytes, { status, statusText: 'Navigation outcome', headers });
   });
   await instance.lifecycle('install');
-  const response = (await instance.request('/players', 'GET', true))!;
+  const response = (await instance.request('/players?__pb_boot=incident.1', 'GET', true))!;
   expect(response.status).toBe(status);
   expect(response.statusText).toBe('Navigation outcome');
   expect(Object.fromEntries(response.headers)).toEqual(headers);
@@ -258,6 +266,7 @@ it.each(['installing', 'waiting'] as const)('does not prune the cache of an %s u
 });
 
 it('checks for a deployment on a precached hashed asset hit and coalesces concurrent asset checks', async () => {
+  vi.useFakeTimers();
   const instance = worker(undefined, true, [{ id: 'page', release: 'test-release' }]);
   await instance.lifecycle('install');
   let release!: () => void;
@@ -271,10 +280,11 @@ it('checks for a deployment on a precached hashed asset hit and coalesces concur
     expect(instance.update).toHaveBeenCalledOnce();
     release();
     await instance.background();
+    vi.advanceTimersByTime(2500);
     await instance.request('/assets/main-test.js', 'GET', false, 'page');
     await instance.background();
     expect(instance.update).toHaveBeenCalledTimes(2);
-  } finally { release?.(); }
+  } finally { release?.(); vi.useRealTimers(); }
 });
 
 it('does not use retained release caches for API data or unhashed files', async () => {
@@ -728,4 +738,91 @@ it('preserves bootstrap release but denies activation until the app has attached
   instance.clients[0]!.updateProtocol = 1;
   await instance.lifecycle('message', { data: { type: 'ACTIVATE', updateProtocol: 1 } });
   expect(instance.activations()).toBe(1);
+});
+
+it('serves a stalled app navigation from the precached shell immediately and checks for updates in the background', async () => {
+  let installed = false;
+  const instance = worker(async (request, options) => {
+    if (installed) {
+      return new Promise<Response>((_resolve, reject) => options?.signal?.addEventListener('abort', () => reject(new Error('timeout'))));
+    }
+    const path = new URL(typeof request === 'string' ? request : request.url, 'https://poker.test').pathname;
+    return new Response(`cached:${path}`, { headers: { 'cache-control': 'no-cache' } });
+  }, true, [], { precache: ['/index.html', '/assets/main-test.js', '/manifest.webmanifest', '/icon-180.png', '/icon-192.png', '/icon-512.png'] });
+  await instance.lifecycle('install');
+  installed = true;
+  const installFetches = instance.fetches();
+  for (const path of ['/', '/players', '/v/shared-token']) {
+    expect(await (await instance.request(path, 'GET', true))!.text()).toBe('cached:/index.html');
+  }
+  expect(instance.fetches()).toBe(installFetches);
+  await instance.background();
+  expect(instance.update).toHaveBeenCalled();
+});
+
+it('serves precached manifest and icons offline without caching queried variants or unlisted files', async () => {
+  let offline = false;
+  const precache = ['/index.html', '/assets/main-test.js', '/manifest.webmanifest', '/icon-180.png', '/icon-192.png', '/icon-512.png'];
+  const instance = worker(async request => {
+    if (offline) throw new TypeError('offline');
+    const path = new URL(typeof request === 'string' ? request : request.url, 'https://poker.test').pathname;
+    return new Response(`body:${path}`, { headers: { 'cache-control': 'no-cache' } });
+  }, true, [], { precache });
+  await instance.lifecycle('install');
+  const installFetches = instance.fetches();
+  offline = true;
+  for (const path of ['/manifest.webmanifest', '/icon-180.png', '/icon-192.png', '/icon-512.png']) {
+    const response = await instance.request(path);
+    expect(response, path).toBeDefined();
+    expect(response!.status).toBe(200);
+    expect(await response!.text()).toBe(`body:${path}`);
+  }
+  expect(await (await instance.request('/manifest.webmanifest', 'GET', true))!.text()).toBe('body:/manifest.webmanifest');
+  expect(await instance.request('/manifest.webmanifest?pb-proof=1')).toBeUndefined();
+  expect(await instance.request('/notes.txt')).toBeUndefined();
+  expect(instance.fetches()).toBe(installFetches);
+});
+
+it('debounces rapid asset update checks after a navigation while still checking after the cooldown and on new opens', async () => {
+  vi.useFakeTimers();
+  try {
+    const instance = worker(undefined, true, [{ id: 'page', release: 'test-release' }], {
+      precache: ['/index.html', '/assets/main-test.js', '/assets/main-test.css'],
+    });
+    await instance.lifecycle('install');
+    expect(await (await instance.request('/', 'GET', true, 'page'))!.text()).toBe('asset');
+    await instance.background();
+    expect(instance.update).toHaveBeenCalledTimes(1);
+    expect(instance.clients[0]!.messages ?? []).not.toContainEqual({ type: 'ASSET_ACCESSED' });
+
+    expect(await (await instance.request('/assets/main-test.js', 'GET', false, 'page'))!.text()).toBe('asset');
+    expect(await (await instance.request('/assets/main-test.css', 'GET', false, 'page'))!.text()).toBe('asset');
+    await instance.background();
+    expect(instance.update).toHaveBeenCalledTimes(1);
+    expect(instance.clients[0]!.messages ?? []).not.toContainEqual({ type: 'ASSET_ACCESSED' });
+
+    vi.advanceTimersByTime(2500);
+    expect(await (await instance.request('/assets/main-test.js', 'GET', false, 'page'))!.text()).toBe('asset');
+    await instance.background();
+    expect(instance.update).toHaveBeenCalledTimes(2);
+    expect(instance.clients[0]!.messages).toContainEqual({ type: 'ASSET_ACCESSED' });
+
+    expect(await (await instance.request('/players', 'GET', true, 'page'))!.text()).toBe('asset');
+    await instance.background();
+    expect(instance.update).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('skips background update checks while offline without blocking the next online open', async () => {
+  const instance = worker(undefined, true, [], { onLine: false });
+  await instance.lifecycle('install');
+  expect(await (await instance.request('/', 'GET', true))!.text()).toBe('asset');
+  await instance.background();
+  expect(instance.update).not.toHaveBeenCalled();
+  instance.setOnLine(true);
+  expect(await (await instance.request('/', 'GET', true))!.text()).toBe('asset');
+  await instance.background();
+  expect(instance.update).toHaveBeenCalledTimes(1);
 });

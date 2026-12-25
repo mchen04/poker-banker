@@ -4,6 +4,7 @@ import { flushDraftWrites, hasAnyOutbox, hasInFlightRequests, hasPendingLocalWri
 declare const __APP_RELEASE__: string;
 
 type Holds = { sheetOpen: boolean; outboxCount: number; busy: boolean };
+const ASSET_CHECK_COOLDOWN_MS = 2000;
 let navigationStarted = false;
 
 function hasVisibleInput() {
@@ -54,6 +55,7 @@ export function usePwaUpdate(holds: Holds) {
     if (!('serviceWorker' in navigator) || import.meta.env.DEV) return;
     let stopped = false;
     let checking = false;
+    let lastCheck = -Infinity;
     let hadController = !!navigator.serviceWorker.controller;
     const workerListeners = new Map<ServiceWorker, () => void>();
     const waitingChanged = () => {
@@ -69,9 +71,16 @@ export function usePwaUpdate(holds: Holds) {
     const check = async () => {
       if (stopped || checking || !registration.current || document.visibilityState !== 'visible') return;
       checking = true;
-      try { await registration.current.update(); } catch {}
+      try {
+        await registration.current.update();
+        lastCheck = Date.now();
+      } catch {}
       finally { checking = false; }
-      if (!stopped) { announceRelease(); waitingChanged(); }
+      if (!stopped) {
+        // Avoid messaging the outgoing controller while a waiting worker is activating, which can restart it mid-skipWaiting in Chromium.
+        if (!registration.current?.waiting && !pendingReload.current) announceRelease();
+        waitingChanged();
+      }
     };
     const announceRelease = () => navigator.serviceWorker.controller?.postMessage({ type: 'CLIENT_RELEASE', release: __APP_RELEASE__, updateProtocol: 1 });
     const controllerChanged = () => {
@@ -94,7 +103,7 @@ export function usePwaUpdate(holds: Holds) {
     const message = (event: MessageEvent) => {
       if (event.data?.type === 'CLIENT_RELEASE_REQUEST') {
         (event.source as ServiceWorker | null)?.postMessage({ type: 'CLIENT_RELEASE', requestId: event.data.requestId, release: __APP_RELEASE__, updateProtocol: 1 });
-      } else if (event.data?.type === 'ASSET_ACCESSED') void check();
+      } else if (event.data?.type === 'ASSET_ACCESSED' && Date.now() - lastCheck >= ASSET_CHECK_COOLDOWN_MS) void check();
     };
     const preloadFailed = (event: Event) => { event.preventDefault(); void check(); };
     const rejected = (event: PromiseRejectionEvent) => {
@@ -115,7 +124,7 @@ export function usePwaUpdate(holds: Holds) {
       result.addEventListener('updatefound', updateFound);
       watchWorker(result.installing);
       waitingChanged();
-      announceRelease();
+      if (!result.waiting || !canReload(false)) announceRelease();
       void check();
     }).catch(() => {});
     const timer = window.setInterval(() => {
@@ -138,7 +147,7 @@ export function usePwaUpdate(holds: Holds) {
       window.removeEventListener('vite:preloadError', preloadFailed);
       window.removeEventListener('unhandledrejection', rejected);
     };
-  }, [activateWorker, reload]);
+  }, [activateWorker, canReload, reload]);
 
   useEffect(() => {
     if (waiting) void activateWorker(false).catch(() => {});

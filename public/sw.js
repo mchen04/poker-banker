@@ -3,12 +3,15 @@ const PRECACHE = __PB_PRECACHE__;
 if (typeof RELEASE !== 'string' || !RELEASE || !Array.isArray(PRECACHE) || !PRECACHE.includes('/index.html')) throw new Error('Worker release and precache stamps are required');
 const CACHE = `poker-banker-${RELEASE}`;
 const RELEASE_URLS = new Set(PRECACHE.map(path => new URL(path, self.location.origin).href));
+const APP_NAV_PATH = /^\/(?:|index\.html|players(?:\/[^/]+)?|sessions\/[^/]+|v\/[^/]+|login|signup|recover)\/?$/;
 const UPDATE_PROTOCOL = 1;
 const MAX_UNKNOWN_RELEASES = 2;
+const ASSET_CHECK_COOLDOWN_MS = 2000;
 const releaseRequests = new Map();
 let releaseRequest = 0;
 let cleaning = Promise.resolve();
 let checking;
+let lastUpdateCheck = -Infinity;
 let policyDatabase;
 
 function policy(change) {
@@ -139,13 +142,19 @@ async function activate(data) {
   if (clients.every(client => state.clients[client.id]?.updateProtocol === UPDATE_PROTOCOL)) await self.skipWaiting();
 }
 
-function checkUpdate(clientId) {
+function checkUpdate(clientId, options = {}) {
+  const { force = false, notifyClient = true } = options;
+  if (self.navigator?.onLine === false) return Promise.resolve();
   if (checking) return checking;
+  if (!force && Date.now() - lastUpdateCheck < ASSET_CHECK_COOLDOWN_MS) return Promise.resolve();
   checking = Promise.resolve().then(async () => {
     try {
-      const client = clientId ? await self.clients.get(clientId) : null;
-      client?.postMessage({ type: 'ASSET_ACCESSED' });
+      if (notifyClient && clientId) {
+        const client = await self.clients.get(clientId);
+        client?.postMessage({ type: 'ASSET_ACCESSED' });
+      }
       await self.registration.update();
+      lastUpdateCheck = Date.now();
     } catch {}
   }).finally(() => { checking = undefined; });
   return checking;
@@ -212,25 +221,51 @@ self.addEventListener('message', event => {
   }
 });
 
+async function networkNavigation(request, cache) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 3000);
+  try {
+    const response = await fetch(request, { signal: controller.signal });
+    await response.clone().arrayBuffer();
+    clearTimeout(timeout);
+    return response;
+  } catch {
+    clearTimeout(timeout);
+    return (await cache.match('/index.html')) || Response.error();
+  }
+}
+
+async function cacheFirstReleaseAsset(request) {
+  const cache = await caches.open(CACHE);
+  const cached = await cache.match(request);
+  if (cached) return cached;
+  const response = await fetch(request);
+  if (cacheable(response)) await cache.put(request, response.clone());
+  return response;
+}
+
 self.addEventListener('fetch', event => {
   const request = event.request;
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin || url.pathname === '/api' || url.pathname.startsWith('/api/')) return;
   if (request.mode === 'navigate') {
-    event.respondWith((async () => {
-      const cache = await caches.open(CACHE);
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 3000);
-      try {
-        const response = await fetch(request, { signal: controller.signal });
-        await response.clone().arrayBuffer();
-        clearTimeout(timeout);
-        return response;
-      } catch {
-        clearTimeout(timeout);
-        return (await cache.match('/index.html')) || Response.error();
-      }
-    })());
+    const isAppShell = APP_NAV_PATH.test(url.pathname);
+    if (!isAppShell && RELEASE_URLS.has(url.href)) {
+      event.respondWith(cacheFirstReleaseAsset(request));
+      return;
+    }
+    // Bootstrap recovery navigations carry __pb_boot to bypass a stale shell when an entry bundle fails.
+    if (isAppShell && !url.searchParams.has('__pb_boot')) {
+      event.waitUntil(checkUpdate(event.clientId, { force: true, notifyClient: false }));
+      event.respondWith((async () => {
+        const cache = await caches.open(CACHE);
+        const cached = await cache.match('/index.html');
+        if (cached) return cached;
+        return networkNavigation(request, cache);
+      })());
+      return;
+    }
+    event.respondWith((async () => networkNavigation(request, await caches.open(CACHE)))());
     return;
   }
   if (/^\/assets\/[^/]+-[^/]+\.(?:js|css)$/.test(url.pathname)) {
@@ -248,5 +283,9 @@ self.addEventListener('fetch', event => {
       if (RELEASE_URLS.has(url.href) && cacheable(response)) await cache.put(request, response.clone());
       return response;
     })());
+    return;
+  }
+  if (RELEASE_URLS.has(url.href)) {
+    event.respondWith(cacheFirstReleaseAsset(request));
   }
 });

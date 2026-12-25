@@ -172,28 +172,39 @@ export async function verifyUpdateReviewCases(options: UpdateJourneyOptions & { 
         let signals = 0;
         await state.page.exposeFunction('__pbProofLifecycleSignal', () => { signals++; });
         await state.page.evaluate(() => {
-          const timer = window.setInterval(() => {
+          const emit = () => {
             void (window as unknown as { __pbProofLifecycleSignal: () => Promise<void> }).__pbProofLifecycleSignal().catch(() => {});
             document.dispatchEvent(new Event('visibilitychange'));
             window.dispatchEvent(new Event('focus'));
             window.dispatchEvent(new Event('pageshow'));
             window.dispatchEvent(new Event('online'));
-          }, 250);
+          };
+          emit();
+          const timer = window.setInterval(emit, 100);
           window.setTimeout(() => clearInterval(timer), 6000);
         });
         await lifecycle(state.page);
-        await expect.poll(() => gate.records.filter(record => record.upstreamFinishedAt).length).toBeGreaterThan(0);
-        await state.page.waitForTimeout(4200);
-        const beforeRelease = [...navigations];
-        expect(signals).toBeGreaterThan(0);
-        const stalledRealResponses = gate.records.filter(record => record.upstreamFinishedAt);
-        expect(stalledRealResponses.every(record => record.status === 200 && record.bodyBytes! > 0 && record.contentType?.includes('text/html'))).toBe(true);
         if (mode === 'fixed') {
-          expect(beforeRelease).toHaveLength(1);
+          const startedAt = Date.now();
           await releaseIs(state.page, b, 10000);
+          const adoptedMs = Date.now() - startedAt;
+          await state.page.waitForTimeout(1500);
+          const beforeRelease = [...navigations];
+          expect(signals).toBeGreaterThan(0);
+          expect(beforeRelease).toHaveLength(1);
+          expect(adoptedMs).toBeLessThan(2500);
+          expect(gate.records.every(record => record.releasedAt === undefined)).toBe(true);
           await capture(state.page, evidence, `R1-${phase}-cached-fallback-completed`);
-        }
+          scenarios.push({ phase, regressionObserved: beforeRelease.length > 1 || adoptedMs >= 2500, before: a, after: b, lifecycleSignals: signals, adoptedMs, actualNavigationRequests: beforeRelease, withheldNetworkNavigations: gate.records.length, cacheFirstBypassedStalledNetwork: gate.records.every(record => record.releasedAt === undefined), finalDocument: await state.page.locator('meta[name="pb-release"]').getAttribute('content') });
+        } else {
+          await expect.poll(() => gate.records.filter(record => record.upstreamFinishedAt).length).toBeGreaterThan(0);
+          await state.page.waitForTimeout(4200);
+          const beforeRelease = [...navigations];
+          expect(signals).toBeGreaterThan(0);
+          const stalledRealResponses = gate.records.filter(record => record.upstreamFinishedAt);
+          expect(stalledRealResponses.every(record => record.status === 200 && record.bodyBytes! > 0 && record.contentType?.includes('text/html'))).toBe(true);
           scenarios.push({ phase, regressionObserved: beforeRelease.length > 1, before: a, after: b, lifecycleSignals: signals, actualNavigationRequests: beforeRelease, fallbackDeadlineMs: 3000, withheldActualHtmlResponses: stalledRealResponses.map(record => ({ status: record.status, contentType: record.contentType, bodySha256: record.bodySha256 })), finalDocument: await state.page.locator('meta[name="pb-release"]').getAttribute('content') });
+        }
           } finally { gate.release(); await close(state.context); }
         }
         return { case: 'R1-stalled-navigation', regressionObserved: scenarios.every(scenario => scenario.regressionObserved), scenarios };
@@ -380,7 +391,9 @@ export async function verifyUpdateReviewCases(options: UpdateJourneyOptions & { 
       const htmlB = await readFile('dist/index.html', 'utf8');
       const entryB = htmlB.match(/<script[^>]*type="module"[^>]*src="([^"]+)"/)?.[1];
       if (!entryB) throw new Error('B production HTML must reference its real hashed initial module');
-      const next = await state.context.newPage();
+      // Cache-first workers serve a matched release shell and bundle; HTML/bundle skew occurs on a cold client without an active worker yet.
+      const skewContext = mode === 'fixed' ? await fresh() : state.context;
+      const next = await skewContext.newPage();
       const gate = proxy.hold({ path: entryB, method: 'GET', phase: 'request' });
       const navigation = next.goto(`/?session=${state.session}`, { waitUntil: 'commit' });
       try {
@@ -405,6 +418,7 @@ export async function verifyUpdateReviewCases(options: UpdateJourneyOptions & { 
         const started = await next.getByRole('navigation', { name: 'Table navigation', exact: true }).isVisible();
         await capture(next, evidence, 'R4-real-initial-module-404-result');
         const result: ReviewRow = { case: 'R4-initial-html-bundle-skew', regressionObserved: finalDocument === b && !started, before: a, deliveredHtml: b, deployedBeforeModuleFetch: c, initialModule: entryB, initialModuleActualHttpStatus: 404, deliveredHtmlSha256: htmlResponse?.decodedBodySha256, moduleForwardedAfterDeployment: gate.records[0], finalDocument, appStarted: started };
+        if (skewContext !== state.context) await close(skewContext);
         await close(state.context);
         if (mode === 'fixed') {
           await build(d);
@@ -437,7 +451,7 @@ export async function verifyUpdateReviewCases(options: UpdateJourneyOptions & { 
           await close(normalContext);
         }
         return result;
-      } finally { gate.release(); await navigation.catch(() => {}); if (contexts.has(state.context)) await close(state.context); }
+      } finally { gate.release(); await navigation.catch(() => {}); if (contexts.has(skewContext)) await close(skewContext); if (contexts.has(state.context)) await close(state.context); }
     });
     await run('R5-slow-successful-initial-entry', async () => {
       const b = `r40-R5-B-${id}`;
