@@ -40,11 +40,6 @@ style.css .chip-line.is-danger { box-shadow: inset 3px 0 0 var(--danger) }
 style.css .chip-line.needs-verification { box-shadow: inset 3px 0 0 var(--warning) }
 style.css .chip-lines { border: 1px solid var(--line) }
 style.css .chip-lines-head { padding: 0 calc(var(--chip-pad) + 1px); font-weight: 600 }
-style.css .choice-list button { min-height: 56px }
-style.css .choice-list button[aria-current='true'] { font-weight: 600 }
-style.css .choice-list li + li { border-top: 1px solid var(--line) }
-style.css .choice-list small { margin-top: 2px }
-style.css .choice-list { border: 1px solid var(--line) }
 style.css .close-blocker strong { font-weight: 600 }
 style.css .close-blocker { font-weight: 400 }
 style.css .close-blocker-action { min-height: 40px; font-weight: 650 }
@@ -158,8 +153,6 @@ style.css .photo-review-bar .money-who { flex: 1 1 7.5rem }
 style.css .photo-secondary-actions > .button-like, .photo-secondary-actions > button { font-weight: 600 }
 style.css .photo-stage-figure { --photo-image-width: min(100%, calc(var(--photo-stage-height, clamp(176px, 26vh, 220px)) * var(--photo-ratio, 1))) }
 style.css .photo-stage::after { z-index: 2; box-shadow: inset 0 0 0 1px var(--photo-frame) }
-style.css .picker-search input { padding-left: 40px; icon.svg width: 18; icon.svg height: 18; icon.svg stroke: #9aa79f; icon.svg stroke-width: 2; background-position: 12px center }
-style.css .picker-status { font-weight: 600 }
 style.css .player-avatar { width: 44px; height: 44px; box-shadow: inset 0 0 0 1px var(--control-border); line-height: 1; font-weight: 600 }
 style.css .player-avatar-badge svg { width: 12px; height: 12px; stroke-width: 3 }
 style.css .player-avatar-badge { top: -2px; right: -4px; width: 18px; height: 18px; box-shadow: 0 0 0 2px var(--surface) }
@@ -223,7 +216,6 @@ style.css .segments { gap: 2px; padding: 3px; box-shadow: inset 0 0 0 1px var(--
 style.css .session-choice .icon { width: 18px; height: 18px }
 style.css .session-choice small { margin-top: 2px }
 style.css .session-choice-name { font-weight: 600 }
-style.css .session-current { font-weight: 650 }
 style.css .session-heading-actions { margin-right: -10px }
 style.css .session-list button.session-choice { min-height: 64px; box-shadow: inset 0 0 0 1px var(--line); font-weight: 400 }
 style.css .session-list button.session-choice[aria-current='true'] { box-shadow: inset 0 0 0 1px var(--accent-border), var(--elevation-1) }
@@ -250,7 +242,6 @@ style.css .share-notice { font-weight: 600 }
 style.css .sheet .amount-input-wrap input[data-testid='money-amount'], .sheet .amount-input-wrap input.amount-input { padding-right: 52px }
 style.css .sheet .money-fields, .sheet .form-body, .sheet .photo-fields, .sheet:not(.money-sheet) .sheet-fields:not(:has(.money-fields, .form-body, .photo-fields, .photo-form, .sheet-form, .cancel-draft)) { margin-inline: -8px; padding-inline: 10px }
 style.css .sheet .money-fields, .sheet .form-body, .sheet .sheet-fields, .photo-cashout .photo-fields { scroll-padding-top: 16px }
-style.css .sheet .picker-section > h3, .form-group-label { font-weight: 600 }
 style.css .sheet input, .sheet select, .sheet textarea { scroll-margin-top: 32px }
 style.css .sheet input[data-testid='money-amount'], .sheet input.amount-input { min-height: 56px; padding: 6px var(--space-3); font-size: 2rem; line-height: 2.5rem; font-weight: 650 }
 style.css .sheet section > h3 { font-weight: 600 }

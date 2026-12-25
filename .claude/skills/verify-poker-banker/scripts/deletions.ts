@@ -135,7 +135,7 @@ export default async function deletions({ page, context, browser, baseURL, runId
   await expect(toast(page)).toContainText(`Deleted ${sessionName}`);
   await page.waitForTimeout(9000);
   await page.getByRole('button', { name: 'Switch session', exact: true }).click();
-  const picker = page.getByRole('dialog', { name: 'Sessions', exact: true });
+  const picker = page.getByTestId('sessions-screen');
   await picker.getByText(/^Recently deleted \(\d+\)$/).click();
   await step('recently-deleted-sessions');
   await picker.getByRole('button', { name: `Restore ${sessionName}`, exact: true }).click();

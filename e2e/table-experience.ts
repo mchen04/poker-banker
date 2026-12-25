@@ -157,7 +157,7 @@ export async function uxApproval({ page, browser, baseURL, evidence, runId }: Ux
   await money(page, playerId, '25', { paid: false });
   await measure('Return to another recent session', async tap => {
     await tap(page.getByRole('button', { name: 'Switch session', exact: true }));
-    await tap(page.getByRole('dialog', { name: 'Sessions', exact: true }).getByTestId(`session-tab-${first.session.id}`));
+    await tap(page.getByTestId('sessions-screen').getByTestId(`session-tab-${first.session.id}`));
     await expect(page.getByRole('heading', { name: firstName, exact: true })).toBeVisible();
   });
   await measure('Open player report and apply a filter', async tap => {
@@ -257,9 +257,9 @@ export async function uxApproval({ page, browser, baseURL, evidence, runId }: Ux
   await page.getByRole('button', { name: 'Close sheet', exact: true }).click();
   await page.getByRole('button', { name: 'Switch session', exact: true }).click();
   await expect(page.getByLabel('Search sessions', { exact: true })).not.toBeFocused();
-  await expect(page.getByRole('dialog', { name: 'Sessions', exact: true }).getByTestId(`session-tab-${second.session.id}`)).toHaveAttribute('aria-current', 'true');
+  await expect(page.getByTestId('sessions-screen').getByTestId(`session-tab-${second.session.id}`)).toHaveAttribute('aria-current', 'true');
   for (const scheme of ['light', 'dark'] as const) { await page.emulateMedia({ colorScheme: scheme }); await capture(page, evidence, `session-picker-${scheme}`); }
-  await page.getByRole('button', { name: 'Close sheet', exact: true }).click();
+  await page.getByRole('button', { name: 'Back to table', exact: true }).click();
   await page.setViewportSize({ width: 1440, height: 1000 });
   expect((await page.locator('.session-board').boundingBox())!.width).toBeGreaterThan(1000);
   expect((await page.getByRole('navigation', { name: 'Table navigation', exact: true }).boundingBox())!.y).toBeLessThan(200);

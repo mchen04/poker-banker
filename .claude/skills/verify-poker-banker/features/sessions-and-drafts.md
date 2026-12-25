@@ -5,7 +5,7 @@ Each game has its own settings and drafts. A banker can create multiple games on
 ## Sub-features
 
 - `sessions-welcome-create` creates through the empty Table.
-- `sessions-header-create` creates through the visible header + New; `sessions-picker-create` creates through Switch session → New session.
+- `sessions-header-create` creates through the visible header + New; `sessions-picker-create` creates through Switch session → New session (on Sessions).
 - `sessions-settings` saves location, game and big blind with past-value suggestions.
 - `sessions-picker-history` switches through searchable month history and player history.
 - `sessions-pagination` loads another history page when more than 30 sessions exist.
@@ -15,7 +15,7 @@ Each game has its own settings and drafts. A banker can create multiple games on
 ## How to get to it (user POV)
 
 - Choose the footer `New session` in an empty Table, or the visible `+ New` button (accessible name `New session`) next to the current title.
-- Choose `Switch session`, then search Sessions and choose a dated game; choose `Load more sessions` for older games.
+- Choose `Switch session` on Table or the direct `Sessions` link on Players, then search Sessions and choose a dated game; use `Clear search` on zero matches, `Retry` on load failure and `Load more sessions` for older games. Back returns to Table or Players.
 - Choose `Session menu` → `Session settings` to edit settings.
 - On an empty open table choose `Add` beside a saved name, or choose `Add player` for the full search. Check that suggestions skip removed and ambiguous names and never exceed four. Confirm the saved ID, empty entries and unchanged timer through `checkState()`.
 - In search, `Clear search` recovers from no matches. Select a named player or choose `Add 'Name' as new`. An exact match requires `This is a different person` before creating another. Seated and removed matches cannot be added. `e2e/seats.spec.ts` covers these states and the explicit buy-in choice.

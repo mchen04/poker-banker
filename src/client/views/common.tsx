@@ -16,6 +16,7 @@ export type ClientState = {
   online: boolean;
   pending: OutboxItem[];
   open: (sheet: SheetState) => void;
+  openSessions: () => void;
   update: (state: SessionState) => void;
   notify: (text: string, target?: { playerId?: string; entryId?: string }, scrollY?: number) => void;
   updateBanner?: ReactNode;

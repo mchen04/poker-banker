@@ -1021,8 +1021,8 @@ export async function listSnapshots(banker: string): Promise<SessionState[]> {
 }
 export type DeletedSession = { id: string; name: string; played_on: string; currency: string; status: 'open' | 'closed'; revision: string; deleted_at: string };
 export type DeletedPlayer = { id: string; display_name: string; deleted_at: string };
-export function listDeletedSessions(client: BankerClient, before?: string | null): Promise<{ sessions: DeletedSession[]; next: string | null }> {
-  return client.api<{ sessions: DeletedSession[]; next: string | null }>(`/api/sessions/deleted${before ? `?before=${encodeURIComponent(before)}` : ''}`);
+export function listDeletedSessions(client: BankerClient, before?: string | null, signal?: AbortSignal): Promise<{ sessions: DeletedSession[]; next: string | null }> {
+  return client.api<{ sessions: DeletedSession[]; next: string | null }>(`/api/sessions/deleted${before ? `?before=${encodeURIComponent(before)}` : ''}`, 'GET', undefined, signal);
 }
 export function listDeletedPlayers(client: BankerClient, before?: string | null): Promise<{ players: DeletedPlayer[]; next: string | null }> {
   return client.api<{ players: DeletedPlayer[]; next: string | null }>(`/api/players/deleted${before ? `?before=${encodeURIComponent(before)}` : ''}`);

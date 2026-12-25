@@ -81,6 +81,7 @@
   flex-wrap: wrap;
   gap: var(--gap-label) var(--gap-controls);
 }
+.flat-row-main .icon { align-self: center; color: var(--muted); }
 .flat-row-label {
   flex: 1 1 min-content;
   min-width: 0;

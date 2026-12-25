@@ -56,7 +56,7 @@ function textMeasureContext() {
 }
 
 export const SessionView = memo(function SessionView({ state, viewer = false, tableVisible = true }: { state: SessionState; viewer?: boolean; tableVisible?: boolean }) {
-  const { open } = useClient();
+  const { open, openSessions } = useClient();
   const [mode, setMode] = useState<DisplayMode>(() => (localStorage.getItem('pb-display') as DisplayMode) || 'total');
   const settings = state.session;
   const currency = settings.currency;
@@ -211,7 +211,7 @@ export const SessionView = memo(function SessionView({ state, viewer = false, ta
     <div className="session-overview">
       <header className="session-heading">
         <div className="session-heading-text">
-          <h1 aria-label={settings.name} title={settings.name}>{viewer ? <span className="session-title">{settings.name}</span> : <button className="session-title" data-testid={`session-tab-${settings.id}`} aria-label="Switch session" aria-haspopup="dialog" onClick={() => open({ kind: 'history' })}><span className="session-title-text"><span className="session-title-head">{titleHead}</span><span className="session-title-end">{titleTail}{'\u2060'}<ChevronDownIcon /></span></span></button>}</h1>
+          <h1 aria-label={settings.name} title={settings.name}>{viewer ? <span className="session-title">{settings.name}</span> : <button className="session-title" data-testid={`session-tab-${settings.id}`} aria-label="Switch session" onClick={openSessions}><span className="session-title-text"><span className="session-title-head">{titleHead}</span><span className="session-title-end">{titleTail}{'\u2060'}<ChevronDownIcon /></span></span></button>}</h1>
         </div>
         {!viewer && <div className="session-heading-actions"><button className={`icon-button${settings.status === 'closed' ? ' closed-session-new' : ''}`} aria-label="New session" title="New session" onClick={() => open({ kind: 'new' })}><PlusIcon /></button><button className="icon-button" aria-label="Session menu" title="Session menu" onClick={() => open({ kind: 'menu' })}><MoreIcon /></button></div>}
         <p className="session-meta"><span className="meta-item meta-info" title={info}>{info}</span><span className="meta-item status-line">{status}</span><Timer state={state} unknownStart={unknownStart} />{!viewer && (unknownStart ? <button className="text-button meta-action" onClick={() => open({ kind: 'timing' })}>Correct times</button> : settings.started_at === null && settings.status === 'open' && <StartTimer />)}</p>

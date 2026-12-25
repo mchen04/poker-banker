@@ -77,13 +77,14 @@ export function ReadingSurface({ children, inset = false }: { children: ReactNod
   return <div className="reading-surface" data-inset={inset}>{children}</div>;
 }
 
-export function ReadingSection({ heading, children, actions, level: Heading = 'h2' }: {
+export function ReadingSection({ heading, children, actions, level: Heading = 'h2', label }: {
   heading: ReactNode;
   children: ReactNode;
   actions?: ReactNode;
   level?: 'h1' | 'h2' | 'h3';
+  label?: string;
 }) {
-  return <section className="reading-section">
+  return <section className="reading-section" aria-label={label}>
     <header className="reading-heading"><Heading>{heading}</Heading>{actions}</header>
     {children}
   </section>;
@@ -93,7 +94,7 @@ export function FlatList({ children, actionsBelow = false }: { children: ReactNo
   return <ul className="flat-list" role="list" data-actions-below={actionsBelow}>{children}</ul>;
 }
 
-export function FlatRow({ label, detail, value, onOpen, disabled, actions, accessibleName, testId }: {
+export function FlatRow({ label, detail, value, onOpen, disabled, actions, accessibleName, testId, current }: {
   label: string;
   detail?: ReactNode;
   value?: ReactNode;
@@ -102,6 +103,7 @@ export function FlatRow({ label, detail, value, onOpen, disabled, actions, acces
   actions?: ReactNode;
   accessibleName?: string;
   testId?: string;
+  current?: boolean;
 }) {
   const content = <>
     <span className="flat-row-line"><span className="flat-row-label">{label}</span>{value}</span>
@@ -109,7 +111,7 @@ export function FlatRow({ label, detail, value, onOpen, disabled, actions, acces
   </>;
   return <li className="flat-row">
     {onOpen
-      ? <button type="button" className="flat-row-main" aria-label={accessibleName} data-testid={testId} onClick={onOpen} disabled={disabled}>{content}</button>
+      ? <button type="button" className="flat-row-main" aria-label={accessibleName} aria-current={current ? 'true' : undefined} data-testid={testId} onClick={onOpen} disabled={disabled}>{content}</button>
       : <div className="flat-row-main">{content}</div>}
     {actions && <div className="flat-row-actions">{actions}</div>}
   </li>;
@@ -163,7 +165,7 @@ export const ChevronLeftIcon = () => <Svg><path d="m15 18-6-6 6-6" /></Svg>;
 export const ChevronRightIcon = () => <Svg><path d="m9 6 6 6-6 6" /></Svg>;
 export const CloseIcon = () => <Svg><path d="M18 6 6 18M6 6l12 12" /></Svg>;
 export const TrashIcon = () => <Svg><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" /></Svg>;
-export const SearchIcon = () => <Svg><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></Svg>;
+export const SearchIcon = () => <Svg><path d="M11 4.5a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13M16 16l4.5 4.5" /></Svg>;
 export const CheckIcon = () => <Svg><path d="m5 12.5 4.5 4.5L19 7.5" /></Svg>;
 
 export function initialOf(name: string) {
