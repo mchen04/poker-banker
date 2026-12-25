@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { expect, type BrowserContext, type Page } from '@playwright/test';
 import { addPlayer, call, captureContextProfile, current, keepMoneyDraft, money, newContextLike, newSession, workerReady, workspaceReady } from '../e2e/helpers';
@@ -504,31 +504,40 @@ export async function verifyUpdateReviewCases(options: UpdateJourneyOptions & { 
 
     await run('R6-held-undo-response', async () => {
       const a = `r40-R6-A-${id}`, b = `r40-R6-B-${id}`;
+      // Stage B and boot the independent reader before Undo so neither consumes the client's 15-second HTTP request deadline or 8-second Undo toast window.
+      await build(b);
+      const staging = await mkdtemp(resolve('.cache/update-r6-'));
+      owner.addCleanup('Update R6 staged release', 'cleanup', () => rm(staging, { recursive: true, force: true }));
+      await cp('dist', join(staging, 'B'), { recursive: true });
       await build(a);
       const state = await seed(await fresh(), a, 'R6 Undo');
       const draftPlayer = await addPlayer(state.page, `R6 durable ${id}`);
       await draft(state.page, draftPlayer.id, '47.', 'Zelle');
       await keepMoneyDraft(state.page);
       const durable = (await databaseSnapshot(state.page)).drafts.find(row => row.value.amount === '47.')!;
-      const saved = await money(state.page, state.player, '25', { method: 'venmo' });
-      const originalBuyIn = saved.entries.find(entry => entry.player_id === state.player && entry.kind === 'buy_in' && !entry.voids_entry_id)!;
-      const originalPayment = saved.entries.find(entry => entry.player_id === state.player && entry.kind === 'payment_in' && !entry.voids_entry_id)!;
-      expect(originalBuyIn).toBeTruthy(); expect(originalPayment).toBeTruthy();
-      expect((await databaseSnapshot(state.page)).outbox).toEqual([]);
-      await expect(state.page.getByRole('dialog')).toHaveCount(0);
-      const path = `/api/sessions/${state.session}/entries/${originalBuyIn.id}/undo`;
-      const gate = proxy.hold({ path, method: 'POST', phase: 'body' });
-      const navigations: { url: string; at: number }[] = [];
-      state.page.on('request', request => { if (request.isNavigationRequest() && request.frame() === state.page.mainFrame()) navigations.push({ url: request.url(), at: Date.now() }); });
       const readerContext = await fresh();
       const reader = await readerContext.newPage();
+      let gate: ReturnType<typeof proxy.hold> | undefined;
       try {
+        await reader.goto(`/?session=${state.session}`);
+        await workspaceReady(reader);
+        await visible(reader, false);
+        const saved = await money(state.page, state.player, '25', { method: 'venmo' });
+        const originalBuyIn = saved.entries.find(entry => entry.player_id === state.player && entry.kind === 'buy_in' && !entry.voids_entry_id)!;
+        const originalPayment = saved.entries.find(entry => entry.player_id === state.player && entry.kind === 'payment_in' && !entry.voids_entry_id)!;
+        expect(originalBuyIn).toBeTruthy(); expect(originalPayment).toBeTruthy();
+        expect((await databaseSnapshot(state.page)).outbox).toEqual([]);
+        await expect(state.page.getByRole('dialog')).toHaveCount(0);
+        const path = `/api/sessions/${state.session}/entries/${originalBuyIn.id}/undo`;
+        gate = proxy.hold({ path, method: 'POST', phase: 'body' });
+        const navigations: { url: string; at: number }[] = [];
+        state.page.on('request', request => { if (request.isNavigationRequest() && request.frame() === state.page.mainFrame()) navigations.push({ url: request.url(), at: Date.now() }); });
         await state.page.getByRole('button', { name: 'Undo', exact: true }).click();
-        await expect.poll(() => gate.records.filter(record => record.upstreamFinishedAt).length).toBe(1);
+        await expect.poll(() => gate!.records.filter(record => record.upstreamFinishedAt).length).toBe(1);
         expect(gate.records[0]!.status).toBe(200);
         await visible(state.page, false);
-        await build(b);
-        await reader.goto(`/?session=${state.session}`); await workspaceReady(reader);
+        await rename(resolve('dist'), join(staging, 'A'));
+        await rename(join(staging, 'B'), resolve('dist'));
         const committed = await current(reader, state.session);
         expect(committed.entries.filter(entry => entry.voids_entry_id === originalBuyIn.id)).toHaveLength(1);
         expect(committed.entries.filter(entry => entry.voids_entry_id === originalPayment.id)).toHaveLength(1);
@@ -538,6 +547,7 @@ export async function verifyUpdateReviewCases(options: UpdateJourneyOptions & { 
         await state.page.waitForTimeout(4200);
         const beforeRelease = [...navigations];
         expect(gate.records[0]!.releasedAt).toBeUndefined();
+        expect(gate.records[0]!.disconnectedAt).toBeUndefined();
         expect(beforeRelease).toEqual([]);
         await expect(state.page.locator('meta[name="pb-release"]')).toHaveAttribute('content', a);
         await expect(state.page.getByRole('dialog')).toHaveCount(0);
@@ -545,9 +555,15 @@ export async function verifyUpdateReviewCases(options: UpdateJourneyOptions & { 
         expect((await databaseSnapshot(state.page)).drafts.find(row => row.key === durable.key)).toEqual(durable);
         await expect(state.page.getByTestId('update-reload')).toBeDisabled();
         await capture(state.page, evidence, 'R6-closed-sheet-empty-outbox-undo-body-still-held');
+        expect(gate.records[0]!.disconnectedAt).toBeUndefined();
+        expect(navigations).toEqual([]);
         gate.release();
         await releaseIs(state.page, b);
         await workspaceReady(state.page);
+        await expect.poll(() => gate!.records[0]!.deliveredAt).toBeGreaterThanOrEqual(gate.records[0]!.releasedAt!);
+        expect(gate.records[0]!.disconnectedAt ?? Infinity).toBeGreaterThanOrEqual(gate.records[0]!.releasedAt!);
+        expect(navigations.length).toBeGreaterThan(0);
+        expect(navigations[0]!.at).toBeGreaterThanOrEqual(gate.records[0]!.releasedAt!);
         const after = await databaseSnapshot(state.page);
         expect(after.drafts.find(row => row.key === durable.key)).toEqual(durable);
         expect(after.outbox).toEqual([]);
@@ -559,8 +575,8 @@ export async function verifyUpdateReviewCases(options: UpdateJourneyOptions & { 
         expect((await call<{ banker: { id: string } }>(state.page, '/auth/me')).banker.id).toBe(banker);
         await restoredDraft(state.page, draftPlayer.id, '47.', 'Zelle');
         await capture(state.page, evidence, 'R6-B-restores-draft-after-one-paid-undo');
-        return { case: 'R6-held-undo-response', regressionObserved: beforeRelease.length > 0, before: a, after: b, originalBuyInId: originalBuyIn.id, originalPaymentId: originalPayment.id, committedBeforeResponseRelease: true, ledgerAndPaymentVoidCounts: [1, 1], postCount: gate.records.length, actualUndoResponse: gate.records[0], observationMs: 4200, navigationsBeforeResponseRelease: beforeRelease, navigationsAfterSafePoint: navigations, closedSheetAndEmptyOutboxDuringHold: true, draftBeforeSha256: sha(durable), draftAfterSha256: sha(after.drafts.find(row => row.key === durable.key)), bankerId: banker, sessionId: state.session };
-      } finally { gate.release(); await close(readerContext); await close(state.context); }
+        return { case: 'R6-held-undo-response', regressionObserved: beforeRelease.length > 0, before: a, after: b, originalBuyInId: originalBuyIn.id, originalPaymentId: originalPayment.id, committedBeforeResponseRelease: true, ledgerAndPaymentVoidCounts: [1, 1], postCount: gate.records.length, actualUndoResponse: gate.records[0], heldUntilReleaseMs: gate.records[0]!.releasedAt! - gate.records[0]!.startedAt, clientConnectedUntilRelease: true, observationMs: 4200, navigationsBeforeResponseRelease: beforeRelease, navigationsAfterSafePoint: navigations, closedSheetAndEmptyOutboxDuringHold: true, draftBeforeSha256: sha(durable), draftAfterSha256: sha(after.drafts.find(row => row.key === durable.key)), bankerId: banker, sessionId: state.session };
+      } finally { gate?.release(); await close(readerContext); await close(state.context); }
     });
     await run('R7-failed-install-cache-bound', async () => {
       const a = `r38-legacy-302-R7-A-${id}`, anchor = `r42-R7-anchor-${id}`, b = `r42-R7-B-${id}`;
