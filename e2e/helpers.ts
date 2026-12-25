@@ -104,7 +104,9 @@ export async function workspaceReady(page: Page) {
   await expect(workspace).toBeVisible();
   await expect(workspace).toHaveAttribute('aria-pressed', 'true');
   const selected = await liveLegacyUpdateFixture(page) ? page.getByRole('tab', { selected: true }) : page.getByRole('button', { name: 'Switch session', exact: true }).and(page.locator('[data-testid^="session-tab-"]'));
-  const welcome = page.getByRole('button', { name: 'Create your first session', exact: true }).or(page.getByRole('heading', { name: 'No active sessions', exact: true }));
+  const welcome = page.getByRole('button', { name: 'Create your first session', exact: true })
+    .or(page.getByRole('heading', { name: 'No active sessions', exact: true }))
+    .or(page.getByRole('heading', { name: 'Start a game', exact: true }));
   await expect(selected.or(welcome)).toBeVisible();
 }
 export async function openNewSession(page: Page) {
@@ -112,6 +114,11 @@ export async function openNewSession(page: Page) {
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.getByRole('navigation', { name: previous ? 'Workspace navigation' : 'Table navigation', exact: true }).getByRole('button', { name: previous ? 'Workspace' : 'Table', exact: true }).click();
   await workspaceReady(page);
+  const inline = page.getByTestId('first-table');
+  if (!previous && await inline.isVisible()) {
+    await expect(inline.getByLabel('Session name', { exact: true }).or(inline.getByRole('button', { name: 'Check saved result', exact: true }))).toBeVisible();
+    return inline;
+  }
   const existing = await call<{ sessions: { id: string }[] }>(page, '/sessions');
   const first = page.getByRole('button', { name: 'Create your first session', exact: true });
   if (!existing.sessions.length) await (await first.count() ? first : page.getByTestId('session-bottom-bar').getByRole('button', { name: 'New session', exact: true })).click();
@@ -124,7 +131,9 @@ export async function openNewSession(page: Page) {
     if (await headerAction.isVisible()) await headerAction.click();
     else await page.getByTestId('session-bottom-bar').getByRole('button', { name: 'New session', exact: true }).click();
   }
-  await expect(page.getByRole('dialog', { name: 'New session', exact: true })).toBeVisible();
+  const dialog = page.getByRole('dialog', { name: 'New session', exact: true });
+  await expect(dialog).toBeVisible();
+  return dialog;
 }
 export async function openSessions(page: Page, from?: 'table' | 'players' | 'nav') {
   const previous = await previousUpdateFixture(page);
@@ -190,9 +199,9 @@ export async function switchSession(page: Page, id: string, from?: 'table' | 'pl
   await expect.poll(() => new URL(page.url()).searchParams.get('session')).toBe(id);
 }
 export async function newSession(page: Page, name: string, testInfo?: TestInfo) {
-  await openNewSession(page);
-  await typeInput(page.getByLabel('Session name', { exact: true }), name);
-  await typeInput(page.getByLabel('Session date', { exact: true }), '2026-11-10');
+  const form = await openNewSession(page);
+  await typeInput(form.getByLabel('Session name', { exact: true }), name);
+  await typeInput(form.getByLabel('Session date', { exact: true }), '2026-11-10');
   if (testInfo) await screen(page, testInfo, 'new-session');
   await page.getByRole('button', { name: 'Create session', exact: true }).click();
   await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();

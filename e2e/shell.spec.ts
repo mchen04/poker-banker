@@ -22,7 +22,15 @@ test('both tabs offer only the next session action, returning to the same search
     }
   }
   await expect(nav.getByRole('button')).toHaveText(['Table', 'Players']);
-  await both('New session', 'New session');
+  await expect(page.getByRole('heading', { name: 'Start a game', exact: true })).toBeVisible();
+  await expect(action).toHaveText('Create session');
+  await tab('Players');
+  await expect(action).toHaveText('New session');
+  await action.click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(nav.locator('[aria-pressed=true]')).toHaveText('Table');
+  await expect(page.getByRole('heading', { name: 'Start a game', exact: true })).toBeVisible();
+  await expect(action).toHaveText('Create session');
   const game = await newSession(page, 'Saturday game');
   await both('Add player', 'Add player');
   const maya = await addPlayer(page, 'Maya');

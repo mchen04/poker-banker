@@ -101,6 +101,23 @@ describe('accounts and recovery', () => {
     const minimal = await ok<{ players: { id: string; display_name: string; created_at: unknown; deleted_at: null }[] }>(await request('/players?minimal=1', 'GET', undefined, a));
     expect(minimal.players).toEqual([{ id: roster.player.id, display_name: 'Justin Tan', created_at: expect.any(String), deleted_at: null }]);
   });
+  // Intent (docs/UX.md): bootstrap reports whether deleted sessions exist when active history is empty.
+  it('distinguishes empty session history from deleted-only session history in bootstrap', async () => {
+    const fresh = await signup();
+    const emptyBoot = await ok<{ sessions: unknown[]; initial_session: SessionState | null; has_deleted_sessions?: boolean }>(await request('/auth/me?bootstrap=1', 'GET', undefined, fresh));
+    expect(emptyBoot).toEqual({ banker: fresh.banker, sessions: [], initial_session: null, has_deleted_sessions: false });
+    const created = await game(fresh);
+    const activeBoot = await ok<{ sessions: { id: string }[]; initial_session: SessionState | null; has_deleted_sessions?: boolean }>(await request('/auth/me?bootstrap=1', 'GET', undefined, fresh));
+    expect(activeBoot.sessions.map(item => item.id)).toEqual([created.session.id]);
+    expect(activeBoot.has_deleted_sessions).toBeUndefined();
+    await ok(await request(`/sessions/${created.session.id}/delete`, 'POST', { op_id: randomUUID() }, fresh));
+    const deletedBoot = await ok<{ sessions: unknown[]; initial_session: SessionState | null; has_deleted_sessions?: boolean }>(await request('/auth/me?bootstrap=1', 'GET', undefined, fresh));
+    expect(deletedBoot).toEqual({ banker: fresh.banker, sessions: [], initial_session: null, has_deleted_sessions: true });
+    await ok(await request(`/sessions/${created.session.id}/restore`, 'POST', { op_id: randomUUID() }, fresh));
+    const restoredBoot = await ok<{ sessions: { id: string }[]; initial_session: SessionState | null; has_deleted_sessions?: boolean }>(await request('/auth/me?bootstrap=1', 'GET', undefined, fresh));
+    expect(restoredBoot.sessions.map(item => item.id)).toEqual([created.session.id]);
+    expect(restoredBoot.has_deleted_sessions).toBeUndefined();
+  });
   it('normalizes usernames and rejects weak credentials and duplicates', async () => {
     const account = await signup();
     const login = await request('/auth/login', 'POST', { username: account.banker.username.toUpperCase(), password: secret }, { cookie: '', ip: randomUUID() });
