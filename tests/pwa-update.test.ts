@@ -193,6 +193,7 @@ it('does not retain explicit Reload intent when a request overlaps a quota-rejec
 async function settled() { for (let i = 0; i < 8; i++) await Promise.resolve(); }
 
 it('discovers on launch, each foreground entry, reconnection and cached asset access', async () => {
+  vi.useFakeTimers();
   const harness = await updateHarness();
   try {
     await settled();
@@ -201,15 +202,17 @@ it('discovers on launch, each foreground entry, reconnection and cached asset ac
       harness.dispatch(name);
       await settled();
     }
+    vi.advanceTimersByTime(2500);
     harness.message({ type: 'ASSET_ACCESSED' });
     await settled();
     expect(harness.registration.update).toHaveBeenCalledTimes(6);
     harness.document.visibilityState = 'hidden';
+    vi.advanceTimersByTime(2500);
     for (const name of ['visibilitychange', 'pageshow', 'focus', 'online']) harness.dispatch(name);
     harness.message({ type: 'ASSET_ACCESSED' });
     await settled();
     expect(harness.registration.update).toHaveBeenCalledTimes(6);
-  } finally { harness.close(); }
+  } finally { harness.close(); vi.useRealTimers(); }
 });
 
 it('checks an untouched visible page every minute while keeping the three-second safe activation retry', async () => {
@@ -251,6 +254,7 @@ it('checks on the first discovery interval even when registration finishes after
 });
 
 it('coalesces discovery while the browser update is still running', async () => {
+  vi.useFakeTimers();
   const harness = await updateHarness();
   let release!: () => void;
   try {
@@ -262,10 +266,11 @@ it('coalesces discovery while the browser update is still running', async () => 
     expect(harness.registration.update).toHaveBeenCalledTimes(2);
     release();
     await settled();
+    vi.advanceTimersByTime(2500);
     harness.message({ type: 'ASSET_ACCESSED' });
     await settled();
     expect(harness.registration.update).toHaveBeenCalledTimes(3);
-  } finally { release?.(); harness.close(); }
+  } finally { release?.(); harness.close(); vi.useRealTimers(); }
 });
 
 it.each(['activation', 'reload'] as const)('waits when an HTTP request starts during the %s draft flush', async phase => {
@@ -382,4 +387,49 @@ it('rechecks the reload guards after the asynchronous outbox read', async () => 
     await settled();
     expect(harness.reload).toHaveBeenCalledOnce();
   } finally { release?.(false); harness.close(); }
+});
+
+it('debounces rapid ASSET_ACCESSED messages after a recent check while keeping lifecycle and timer checks immediate', async () => {
+  vi.useFakeTimers();
+  const harness = await updateHarness();
+  try {
+    await settled();
+    expect(harness.registration.update).toHaveBeenCalledTimes(1);
+    harness.message({ type: 'ASSET_ACCESSED' });
+    await settled();
+    expect(harness.registration.update).toHaveBeenCalledTimes(1);
+    harness.dispatch('focus');
+    await settled();
+    expect(harness.registration.update).toHaveBeenCalledTimes(2);
+    harness.discover();
+    await settled();
+    expect(harness.registration.update).toHaveBeenCalledTimes(3);
+    harness.message({ type: 'ASSET_ACCESSED' });
+    await settled();
+    expect(harness.registration.update).toHaveBeenCalledTimes(3);
+    vi.advanceTimersByTime(2500);
+    harness.message({ type: 'ASSET_ACCESSED' });
+    await settled();
+    expect(harness.registration.update).toHaveBeenCalledTimes(4);
+  } finally {
+    harness.close();
+    vi.useRealTimers();
+  }
+});
+
+it('does not send unsolicited CLIENT_RELEASE to the outgoing controller during check while a waiting worker exists', async () => {
+  const harness = await updateHarness();
+  try {
+    await settled();
+    harness.controller.postMessage.mockClear();
+    harness.dispatch('focus');
+    await settled();
+    expect(harness.controller.postMessage).not.toHaveBeenCalled();
+    harness.registration.waiting = null as unknown as typeof harness.worker;
+    harness.dispatch('focus');
+    await settled();
+    expect(harness.controller.postMessage).toHaveBeenCalledWith({ type: 'CLIENT_RELEASE', release: 'manual-reconciliation', updateProtocol: 1 });
+  } finally {
+    harness.close();
+  }
 });

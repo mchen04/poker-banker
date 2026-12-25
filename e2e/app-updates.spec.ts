@@ -1,10 +1,12 @@
-import { verifyUpdateJourney } from '../scripts/verify-update-journey';
-import { createAccount, addPlayer, current, newSession, openMoney, storedDraft, workerReady, password } from './helpers';
+import { controllerRelease, releaseIs, verifyUpdateJourney } from '../scripts/verify-update-journey';
+import { createAccount, addPlayer, current, keepMoneyDraft, newContextLike, newSession, openMoney, storedDraft, workerReady, workspaceReady, password } from './helpers';
 import { test, expect } from './fixtures';
 import { buildRelease } from './global-setup';
 import { typeInput } from './input';
 import { randomUUID } from 'node:crypto';
 import { verifyUpdateReviewCases } from '../scripts/verify-update-review';
+import { createUpdateProofProxy } from '../scripts/update-proof-proxy';
+import { ownedMain } from '../scripts/owned-command';
 
 test.describe("Automatic adoption", () => {
   test('automatic release adoption preserves previous clients, drafts, offline writes and live old tabs', async ({ page, browser, baseURL }, info) => {
@@ -117,5 +119,93 @@ test.describe("Pending signup", () => {
       await expect(page.getByRole('button', { name: 'Continue to table', exact: true })).toBeDisabled();
       await expect(page.getByRole('button', { name: 'Table', exact: true })).toHaveCount(0);
     } finally { await page.evaluate(() => window.dispatchEvent(new Event('release-signup-reply'))).catch(() => {}); }
+  });
+});
+
+test.describe('Cache-first shell and offline precache', () => {
+  test('opens immediately when HTML stalls, serves icons and manifest offline, and adopts a new release on next open', async ({ page, browser, baseURL }, testInfo) => {
+    if (!baseURL) throw new Error('The owned local TLS server is required');
+    const releaseA = `shell-A-${testInfo.project.name}`;
+    const releaseB = `shell-B-${testInfo.project.name}`;
+    await buildRelease(releaseA);
+    await createAccount(page);
+    const cookies = (await page.context().cookies(baseURL)).filter(cookie => cookie.name === 'pb_session');
+    await ownedMain(async owner => {
+      const proxy = await createUpdateProofProxy(owner, baseURL);
+      const context = await newContextLike(page, browser, proxy.origin);
+      owner.addCleanup('Cache-first browser context', 'cleanup', () => context.close());
+      await context.addCookies(cookies);
+      const warm = await context.newPage();
+      await warm.goto('/');
+      await workspaceReady(warm);
+      const session = await newSession(warm, 'Cache-first table');
+      const player = await addPlayer(warm, 'Justin');
+      await workerReady(warm);
+      await warm.reload();
+      await releaseIs(warm, releaseA);
+      await openMoney(warm, player.id);
+      await typeInput(warm.getByTestId('money-amount'), '89.');
+      await keepMoneyDraft(warm);
+      await warm.close();
+
+      const gate = proxy.hold({ navigation: true, phase: 'headers' });
+      const stalled = await context.newPage();
+      try {
+        const started = Date.now();
+        await stalled.goto(`/?session=${session.session.id}`, { waitUntil: 'domcontentloaded' });
+        await expect(stalled.getByRole('heading', { name: 'Cache-first table', exact: true })).toBeVisible();
+        const elapsedMs = Date.now() - started;
+        expect(elapsedMs).toBeLessThan(2500);
+        expect(gate.records).toEqual([]);
+        await expect(stalled.locator('meta[name="pb-release"]')).toHaveAttribute('content', releaseA);
+      } finally {
+        gate.release();
+      }
+
+      await context.setOffline(true);
+      try {
+        const precached = await stalled.evaluate(async () => {
+          const read = async (path: string) => {
+            try {
+              const response = await fetch(path);
+              const bytes = new Uint8Array(await response.arrayBuffer());
+              return { ok: response.ok, status: response.status, length: bytes.length, head: Array.from(bytes.slice(0, 4)), text: path.endsWith('.webmanifest') ? new TextDecoder().decode(bytes) : '' };
+            } catch (error) {
+              return { ok: false, status: 0, length: 0, head: [] as number[], text: String(error) };
+            }
+          };
+          return {
+            manifest: await read('/manifest.webmanifest'),
+            icon180: await read('/icon-180.png'),
+            icon192: await read('/icon-192.png'),
+            icon512: await read('/icon-512.png'),
+          };
+        });
+        expect(precached.manifest.ok).toBe(true);
+        expect(precached.manifest.status).toBe(200);
+        expect(JSON.parse(precached.manifest.text).short_name).toBe('Poker banker');
+        for (const icon of [precached.icon180, precached.icon192, precached.icon512]) {
+          expect(icon.ok).toBe(true);
+          expect(icon.status).toBe(200);
+          expect(icon.head).toEqual([137, 80, 78, 71]);
+        }
+        await stalled.reload({ waitUntil: 'domcontentloaded' });
+        await expect(stalled.getByRole('heading', { name: 'Cache-first table', exact: true })).toBeVisible();
+      } finally {
+        await context.setOffline(false);
+      }
+      await stalled.close();
+
+      await buildRelease(releaseB);
+      const reopened = await context.newPage();
+      await reopened.goto(`/?session=${session.session.id}`, { waitUntil: 'domcontentloaded' });
+      await releaseIs(reopened, releaseB, 25000);
+      expect(await controllerRelease(reopened)).toBe(releaseB);
+      await expect(reopened.getByRole('heading', { name: 'Cache-first table', exact: true })).toBeVisible();
+      await openMoney(reopened, player.id);
+      await expect(reopened.getByTestId('money-amount')).toHaveValue('89.');
+      expect((await current(reopened, session.session.id)).entries).toEqual([]);
+      expect((await reopened.request.get('/api/auth/me')).status()).toBe(200);
+    });
   });
 });

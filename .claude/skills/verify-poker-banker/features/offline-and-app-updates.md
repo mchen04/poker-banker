@@ -11,7 +11,7 @@ A saved session opens offline with confirmed totals. New entries wait visibly wi
 - `offline-close-signout-guards` prevents closing or silently discarding unsent work.
 - `updates-hidden-visible` discovers a waiting release on foreground return while preserving an editing draft.
 - `updates-safe-activation` waits for visibility, closed editors, drained requests/outbox and successful local persistence, then adopts the release without a tap.
-- `updates-one-navigation` latches a document’s first reload despite lifecycle events and a stalled real HTML response.
+- `updates-one-navigation` latches a document’s first reload despite lifecycle events while serving the cached shell immediately without waiting on a stalled HTML server.
 - `updates-bounded-caches` measures per-cache request keys and decoded body bytes over seven waiting candidates, preserving original assets while collecting later contamination.
 - `updates-failed-install` retains a failed release’s manifest while its document remains open, bounds actual keys/body bytes through seven later releases, then collects unreferenced metadata and unique assets.
 - `updates-live-legacy` keeps exact tracked `30209c1` editing and waiting for a real committed POST; activation waits until those legacy windows close, then preserves its draft and replays its old outbox.
@@ -164,7 +164,7 @@ Proofs in `automatic-updates-summary.json` and `review/review-cases-summary.json
 | Offline | A reloads its cached shell and keeps a queued entry excluded from totals. Reconnection sends the same body/op_id once and the app adopts B. |
 | Stale lazy asset | A first imports one cached, server-deleted module before the idle timer: asset access discovers B without a tap. A second tab activates B while the first edits. A distinct module's first import still succeeds from retained A assets under B; closing the sheet permits B. |
 | Cold launch | A's page is closed before deployment. A new page starts B with authentication, session data and draft unchanged. |
-| Overlapping lifecycle/navigation stall | Native page timers emit foreground/online events during actual header and body holds. Exactly one navigation starts and the cached-shell deadline completes. |
+| Overlapping lifecycle/navigation stall | Native page timers emit foreground/online events while navigation HTTP responses are held. Exactly one navigation starts and the cached shell completes immediately without waiting on the stalled server. |
 | Unknown-client retention | An unmodified legacy client never replies across seven candidate deployments. Record every cache’s request URLs, methods, body bytes and hashes. Obsolete intermediate bundles disappear from retained caches by the next sweep within the derived finite working-set ceilings; original HTML/assets and typed input remain intact. |
 | First live legacy upgrade | Exact `30209c1` is hidden, then resumed with a real Start timer response held after waiting B installs. An explicit test-build observer records legacy ACTIVATE messages, zero waiting-worker fetch events in the same instance and an active-worker positive control. No replacement or reload occurs. All legacy windows close; cold B restores the draft and replays the old offline body once. |
 | Initial HTML/bundle skew | Deliver actual B HTML, hold its real initial-module request, publish staged C, then forward the request to obtain a real 404. The inline guard reaches C without a tap. Persistent 404 stops after two recovery navigations. Actual script/module errors trigger recovery; elapsed time alone does not. |

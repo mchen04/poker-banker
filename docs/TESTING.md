@@ -37,7 +37,7 @@ Real builds, HTTPS, workers, Cache Storage, UI writes and Postgres prove:
 
 - Idle A discovers/adopts B automatically; an editing sheet, offline outbox, active request or held committed Undo blocks unsafe reload. Drafts and authentication survive; replay writes once.
 - Previous `dc2082b` v2 drafts/outbox replay unchanged against the current API, and the actual archived reader accepts current records.
-- Overlapping lifecycle signals and stalled headers/bodies initiate one navigation. The navigation deadline covers the body and falls back to the cached shell.
+- Overlapping lifecycle signals during a stalled HTML response initiate one navigation and open immediately from the active release's cached shell; bootstrap recovery (`__pb_boot`) retains the 3-second header/body network deadline with cached-shell fallback, and precached icons and manifest succeed offline.
 - Server-deleted lazy modules remain reachable from retained release caches. Normal app builds have one static entry; proof-only modules are emitted by the same build/precache path.
 - Real HTML/bundle skew recovers before the entry executes, with at most two recovery navigations. A healthy real module held 18 seconds completes without a timeout reload.
 - Seven deployments, including a failed B installation whose document stays open, retain complete manifests and finite per-cache URL/body-byte inventories. Unknown-client fallback pins clear after identification. Original live assets/drafts remain; closing documents collects unreferenced metadata/assets.
