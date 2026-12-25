@@ -7,6 +7,7 @@ import { moneyOptions } from '../money-options';
 import { SessionOverview } from './SessionOverview';
 import { draftKey, enqueue } from '../data';
 import { amountPlaceholder, decimal, duration, entryLabels, entryNouns, DraftRecovery, ErrorText, methodLabel, money, resultCurrencyDecimal, resultMoney, resultNumber, revealField, Sheet, useClient, useDraft, useEntryTime, useFormBusy, useRevealError } from './common';
+import { clearDirectOpId, DestructiveBlocked, DestructiveConfirm, directFailureMessage, directOpId, entryDeleteBalanceAfter, recoverFocus, RecoveryDisclosure } from './Destructive';
 import { Amount, CameraIcon, ChevronRightIcon, EmptyState, FieldGroup, FitText, FlatList, FlatRow, PlayerAvatar, ReadingField, StatusText } from './ui';
 import { PaymentChoice, PaymentDirection, PaymentMethods } from './PaymentChoice';
 
@@ -319,10 +320,21 @@ export const Activity = memo(function Activity({ state, onlyPlayer }: { state: S
 });
 export function PlayerSheet({ playerId }: { playerId: string }) {
   const { state, open } = useClient();
-  const player = state!.players.find(player => player.id === playerId)!;
+  const player = state!.players.find(player => player.id === playerId);
   const currency = state!.session.currency;
-  const balance = BigInt(player.balance_minor);
-  const computedLead = player.state === 'playing' ? 'cash' : player.state === 'cashed_out' ? balance !== 0n ? 'pay' : '' : 'buy';
+  const balance = BigInt(player?.balance_minor ?? '0');
+  const computedLead = !player ? '' : player.state === 'playing' ? 'cash' : player.state === 'cashed_out' ? balance !== 0n ? 'pay' : '' : 'buy';
+  // Keep the opened primary action fixed while the sheet stays open so a background poll cannot swap Buy-in and Cash out under a tap.
+  const openedLead = useRef({ playerId, lead: computedLead });
+  if (openedLead.current.playerId !== playerId) openedLead.current = { playerId, lead: computedLead };
+  if (!player) {
+    const removed = state!.removed_players?.find(item => item.id === playerId);
+    return <DestructiveBlocked
+      initialFocus
+      title={removed ? 'Player removed from this game' : 'Player unavailable'}
+      message={removed ? `${removed.display_name} was removed from this game. Restore them from Removed to make changes.` : 'This player is no longer in this game.'}
+    />;
+  }
   const cashedOut = player.state === 'cashed_out';
   const hasCashOut = useMemo(() => {
     const mark = entryMarks(state!.entries);
@@ -338,9 +350,6 @@ export function PlayerSheet({ playerId }: { playerId: string }) {
     { key: 'pay', label: paymentWord, amount: absBalance, accessibleName: paymentAccessible, go: () => open({ kind: balance < 0n ? 'payment_out' : 'payment_in', player: playerId, amount: balance === 0n ? undefined : String(balance < 0n ? -balance : balance) }) },
     { key: 'expense', label: 'Tips and meals', go: () => open({ kind: 'expense', player: playerId }) },
   ];
-  // Keep the opened primary action fixed while the sheet stays open so a background poll cannot swap Buy-in and Cash out under a tap.
-  const openedLead = useRef({ playerId, lead: computedLead });
-  if (openedLead.current.playerId !== playerId) openedLead.current = { playerId, lead: computedLead };
   const pinnedLead = openedLead.current.lead;
   const lead = pinnedLead === '' || choices.some(choice => choice.key === pinnedLead) ? pinnedLead : computedLead;
   const primary = choices.find(choice => choice.key === lead);
@@ -379,49 +388,88 @@ export function PlayerSheet({ playerId }: { playerId: string }) {
 }
 function RemovePlayer({ playerId }: { playerId: string }) {
   const { banker, state, pending, open, notify } = useClient();
-  const player = state!.players.find(player => player.id === playerId)!;
+  const player = state!.players.find(player => player.id === playerId);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const panel = useRef<HTMLElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const wasConfirming = useRef(false);
   useFormBusy(busy);
   useEffect(() => {
-    if (!confirming) return;
-    const reveal = () => panel.current?.scrollIntoView({ block: 'nearest' });
-    panel.current?.focus({ preventScroll: true }); reveal();
-    window.addEventListener('resize', reveal);
-    return () => window.removeEventListener('resize', reveal);
+    if (wasConfirming.current && !confirming) trigger.current?.focus();
+    wasConfirming.current = confirming;
   }, [confirming]);
+  if (!player) return null;
+  const who = playerLabels(state!.players)(player);
+  const currency = state!.session.currency;
   const path = `/api/sessions/${state!.session.id}/players/${playerId}/remove`;
   const voided = new Set(state!.entries.flatMap(entry => entry.voids_entry_id ? [entry.voids_entry_id] : []));
   const count = state!.entries.filter(entry => entry.player_id === playerId && !entry.voids_entry_id && !voided.has(entry.id)).length;
-  if (pending.some(item => item.path === path)) return <p className="hint remove-pending">Removal not saved yet</p>;
+  const pendingRemove = pending.some(item => item.path === path);
+  if (pendingRemove && !confirming) return <p className="hint remove-pending">Removal not saved yet</p>;
+  const balance = BigInt(player.balance_minor);
+  const unsettled = balance !== 0n ? <>Not settled yet: <span className="money-value">{money(String(balance > 0n ? balance : -balance), currency)}</span> {balance > 0n ? 'owed to you' : 'you owe'}. This balance leaves totals until you restore {who}.</> : undefined;
+  const disabledReason = pendingRemove ? 'Removal not saved yet.' : state!.session.status !== 'open' ? 'Reopen this session to remove players.' : '';
   async function remove() {
-    if (busy) return;
+    if (busy || disabledReason) return;
     setBusy(true); setError('');
     try {
-      await enqueue({ banker_id: banker!.id, session_id: state!.session.id, path, body: { op_id: crypto.randomUUID() }, label: `Remove ${player.display_name}` });
+      await enqueue({ banker_id: banker!.id, session_id: state!.session.id, path, body: { op_id: crypto.randomUUID() }, label: `Remove ${who}` });
       notify('Not saved yet'); open(null);
     } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not remove player'); setBusy(false); }
   }
-  return confirming ? <section className="confirmation-panel" role="alertdialog" aria-label="Remove player" tabIndex={-1} ref={panel}><h3>Remove {player.display_name} from this game?</h3><p>{count ? `Their ${count} ${count === 1 ? 'entry' : 'entries'} will be deleted.` : 'They have no entries.'} Totals update right away.</p><ErrorText text={error} /><div className="confirm-actions"><button type="button" disabled={busy} onClick={() => setConfirming(false)}>Keep player</button><button type="button" className="danger" disabled={busy} onClick={() => { void remove(); }}>Confirm remove</button></div></section> : <button type="button" className="quiet-danger" onClick={() => setConfirming(true)}>Remove from game</button>;
+  return confirming ? <DestructiveConfirm
+    label="Remove player"
+    question={`Remove ${who} from this game?`}
+    consequence={`${count ? `Their ${count} ${count === 1 ? 'entry' : 'entries'} will be deleted.` : 'They have no entries.'} Totals update right away. You can restore them from Removed.`}
+    unsettled={unsettled}
+    keepLabel="Keep player"
+    confirmLabel="Confirm remove"
+    busyLabel="Removing…"
+    busy={busy}
+    disabledReason={disabledReason}
+    error={error}
+    onKeep={() => setConfirming(false)}
+    onConfirm={() => { void remove(); }}
+  /> : <button ref={trigger} type="button" className="quiet-danger" onClick={() => setConfirming(true)}>Remove from game</button>;
 }
 export function RemovedPlayers({ state }: { state: SessionState }) {
-  const { mutate, notify, online } = useClient();
+  const { banker, mutate, notify, online } = useClient();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState('');
   useFormBusy(busy !== null);
   const removed = state.removed_players ?? [];
   if (!removed.length) return null;
+  const label = playerLabels([...state.players, ...removed]);
+  const closed = state.session.status !== 'open';
+  const disabledReason = closed ? 'Reopen this session to restore removed players.' : !online ? 'Reconnect to restore.' : '';
   async function restore(id: string, name: string) {
-    if (busy) return;
+    if (busy || closed || !online) return;
+    const scope = `${banker?.id ?? ''}:restore-seat:${state.session.id}:${id}`;
+    const opId = directOpId(scope);
     setBusy(id); setError('');
     const y = window.scrollY;
-    try { await mutate(`/api/sessions/${state.session.id}/players/${id}/restore`, { op_id: crypto.randomUUID() }); notify(`Restored ${name}`, { playerId: id }, y); }
-    catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not restore player'); }
-    finally { setBusy(null); }
+    try {
+      await mutate(`/api/sessions/${state.session.id}/players/${id}/restore`, { op_id: opId });
+      clearDirectOpId(scope);
+      notify(`Restored ${name}`, { playerId: id }, y);
+      recoverFocus([`[data-testid="player-${id}"]`, '[data-testid="removed-players"] summary', 'main']);
+    } catch (problem) {
+      clearDirectOpId(scope, problem);
+      setError(directFailureMessage(problem, 'Could not restore player', 'Could not confirm restore. Check the table or retry.'));
+    } finally { setBusy(null); }
   }
-  return <details className="recover-list" data-testid="removed-players" onToggle={event => { const details = event.currentTarget; if (details.open) requestAnimationFrame(() => (details.querySelector('button') ?? details).scrollIntoView({ block: 'center' })); }}><summary>Removed ({removed.length})</summary><ul>{removed.map(player => <li key={player.id}><span className="recover-name" title={player.display_name}>{player.display_name}</span>{state.session.status === 'open' && <button type="button" aria-label={`Restore ${player.display_name}`} disabled={busy !== null || !online} onClick={() => { void restore(player.id, player.display_name); }}>{busy === player.id ? 'Restoring…' : 'Restore'}</button>}</li>)}</ul><ErrorText text={error} /></details>;
+  return <RecoveryDisclosure
+    testId="removed-players"
+    summary={`Removed (${removed.length})`}
+    items={removed.map(player => { const shown = label(player); return { id: player.id, label: shown, title: shown, restoreLabel: `Restore ${shown}` }; })}
+    restoringId={busy}
+    onRestore={id => { const match = removed.find(player => player.id === id); if (match) void restore(match.id, label(match)); }}
+    restoreDisabled={!online}
+    hideRestore={closed}
+    disabledReason={disabledReason}
+    error={error}
+  />;
 }
 type MoneyDraft = { op_id: string; amount: string; paid_now: boolean; method: PaymentMethod; occurred_at: string; note: string; kind: EntryKind; __recovered_occurred_at?: string | null };
 function usePrefilledTap(input: RefObject<HTMLInputElement | null>, initial: string, replace: (value: string) => void) {
@@ -631,16 +679,22 @@ export function MoneySheet({ title, playerId, kind: initialKind, initialAmount }
     <details className="money-extra" ref={timeDetails} onToggle={event => { if (event.currentTarget.open) setTimeBoundsRevision(value => value + 1); }}><summary>Record an earlier time or note</summary><FieldGroup><div className="money-time-field"><ReadingField label="Entry time"><input ref={timeInput} type="datetime-local" step="1" data-testid="money-time" {...timeBounds} aria-invalid={!!timeError} aria-describedby={timeError ? 'money-time-error' : undefined} value={entryTime.value} onChange={event => { entryTime.onChange(event); setTimeError(validateEntryTime(event.target.value, timeWindow)); }} /></ReadingField>{timeError && <p id="money-time-error" className="error field-error" data-testid="money-time-error" role="alert">{timeError}</p>}{draft.value.__recovered_occurred_at !== undefined && <p className="hint">{draft.value.__recovered_occurred_at === null ? 'The original entry time is unknown. It stays unknown unless you enter a time.' : 'The original entry time is kept unless you enter another time.'}</p>}</div>{initialKind !== 'expense' && <ReadingField label="Note"><input value={draft.value.note} onChange={event => updateDraft({ ...draft.value, note: event.target.value })} /></ReadingField>}</FieldGroup></details></div><footer className={`money-actions${below ? ' content-below' : ''}`}><ErrorText text={draft.error || error} /><button className={`primary wide money-submit${committed === null && !saving ? ' is-empty' : ''}${timeError ? ' is-blocked' : ''}`} data-testid="money-submit" aria-describedby={timeError ? 'money-time-error' : undefined} disabled={saving || !draft.ready}>{saving ? 'Saving…' : <><span className="submit-part">{labelStart}</span><span className="submit-name">{labelEnd ? `${shortWho} ` : shortWho}</span>{labelEnd && <span className="submit-part">{labelEnd.trimStart()}</span>}</>}</button></footer></form>}</Sheet>;
 }
 export function CorrectionSheet({ entryId }: { entryId: string }) {
-  const { banker, state, open, notify } = useClient();
-  const entry = state!.entries.find(row => row.id === entryId)!;
-  const player = state!.players.find(row => row.id === entry.player_id);
+  const { banker, state, pending, open, notify } = useClient();
+  const entry = state!.entries.find(row => row.id === entryId);
+  const allPlayers = useMemo(() => [...state!.players, ...(state!.removed_players ?? [])], [state!.players, state!.removed_players]);
+  const player = entry ? allPlayers.find(row => row.id === entry.player_id) : undefined;
+  const seatedPlayer = entry ? state!.players.find(row => row.id === entry.player_id) : undefined;
   const currency = state!.session.currency;
   const [confirmingDelete, setConfirmingDelete] = useState(false);
-  const deletePanel = useRef<HTMLElement>(null);
-  useEffect(() => { if (confirmingDelete) deletePanel.current?.focus(); }, [confirmingDelete]);
+  const deleteTrigger = useRef<HTMLButtonElement>(null);
+  const wasConfirming = useRef(false);
+  useEffect(() => {
+    if (wasConfirming.current && !confirmingDelete) deleteTrigger.current?.focus();
+    wasConfirming.current = confirmingDelete;
+  }, [confirmingDelete]);
   const key = draftKey(banker!.id, state!.session.id, 'correction', entryId);
-  const originalTime = localInputTime(entry.occurred_at);
-  const draft = useDraft(key, { op_id: crypto.randomUUID(), amount: decimal(entry.amount_minor, currency), method: entry.method ?? 'cash', time: originalTime, original_time: originalTime });
+  const originalTime = localInputTime(entry?.occurred_at ?? null);
+  const draft = useDraft(key, { op_id: crypto.randomUUID(), amount: entry ? decimal(entry.amount_minor, currency) : '', method: entry?.method ?? 'cash', time: originalTime, original_time: originalTime });
   const { amount, method, time } = draft.value;
   const setAmount = (amount: string) => draft.update({ ...draft.value, amount });
   const setMethod = (method: PaymentMethod) => draft.update({ ...draft.value, method });
@@ -649,20 +703,30 @@ export function CorrectionSheet({ entryId }: { entryId: string }) {
   const [amountError, setAmountError] = useState('');
   const amountInput = useRef<HTMLInputElement>(null);
   const amountId = useId();
-  const prefilled = usePrefilledTap(amountInput, decimal(entry.amount_minor, currency), value => { setAmount(value); setAmountError(''); });
+  const prefilled = usePrefilledTap(amountInput, entry ? decimal(entry.amount_minor, currency) : '', value => { setAmount(value); setAmountError(''); });
   const [busy, setBusy] = useState(false);
   useFormBusy(busy);
-  const payment = entry.kind === 'payment_in' || entry.kind === 'payment_out';
-  const timeWindow = { started_at: state!.session.started_at, ended_at: state!.session.ended_at, server_now: state!.server_now, chip: entry.kind === 'buy_in' || entry.kind === 'cash_out' };
+  const payment = entry ? entry.kind === 'payment_in' || entry.kind === 'payment_out' : false;
+  const timeWindow = { started_at: state!.session.started_at, ended_at: state!.session.ended_at, server_now: state!.server_now, chip: entry ? entry.kind === 'buy_in' || entry.kind === 'cash_out' : false };
   const timeBounds = useMemo(() => entryTimeBounds(timeWindow), [timeWindow.chip, state!.session.started_at, state!.session.ended_at, draft.ready]);
   const [timeError, setTimeError] = useState('');
   const timeInput = useRef<HTMLInputElement>(null);
   useRevealError('correction-time-error', timeError);
   const checkTime = (value: string) => value && value !== (draft.value.original_time ?? originalTime) ? validateEntryTime(value, timeWindow) : '';
-  const name = player?.display_name ?? 'Player';
+  if (!entry) return <DestructiveBlocked initialFocus title="Entry unavailable" message="This entry is no longer available." />;
+  const name = player ? playerLabels(allPlayers)(player) : 'Player';
   const shown = money(entry.amount_minor, currency);
+  const entryStatus = entryMarks(state!.entries)(entry);
+  const voidPath = `/api/sessions/${state!.session.id}/entries/${entryId}/void`;
+  const pendingDelete = pending.some(item => item.path === voidPath);
+  const deleteDisabledReason = state!.session.status !== 'open' ? 'Reopen this session to delete entries.'
+    : pendingDelete ? 'Delete not saved yet.'
+    : entryStatus !== 'live' ? 'This entry is no longer active.'
+    : !seatedPlayer ? 'Restore this player before changing their entries.' : '';
+  const balanceAfter = entryDeleteBalanceAfter(entry, seatedPlayer);
+  const unsettledAfter = balanceAfter !== null && balanceAfter !== 0n ? <>Not settled after delete: <span className="money-value">{money(String(balanceAfter > 0n ? balanceAfter : -balanceAfter), currency)}</span> {balanceAfter > 0n ? 'owed to you' : 'you owe'}.</> : undefined;
   async function save() {
-    if (busy) return;
+    if (busy || !entry) return;
     const timeProblem = checkTime(time);
     setTimeError(timeProblem);
     let parsed: bigint;
@@ -676,39 +740,80 @@ export function CorrectionSheet({ entryId }: { entryId: string }) {
       const body: Record<string, unknown> = { op_id: draft.value.op_id, replacement_amount_minor: String(parsed) };
       if (payment) body.replacement_method = method;
       if (time && time !== (draft.value.original_time ?? originalTime)) body.replacement_occurred_at = new Date(time).toISOString();
-      await draft.submit(`/api/sessions/${state!.session.id}/entries/${entryId}/void`, body, 'POST'); open(null);
+      await draft.submit(voidPath, body, 'POST'); open(null);
     } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not correct entry'); setBusy(false); }
   }
   async function remove() {
-    if (busy) return;
+    if (busy || !entry || deleteDisabledReason) return;
     setBusy(true); setError('');
     try {
-      await draft.queue({ banker_id: banker!.id, session_id: state!.session.id, path: `/api/sessions/${state!.session.id}/entries/${entryId}/void`, body: { op_id: draft.value.op_id }, label: `Delete ${entryNouns[entry.kind]} · ${name} · ${shown}`, draft_key: key });
+      await draft.queue({ banker_id: banker!.id, session_id: state!.session.id, path: voidPath, body: { op_id: draft.value.op_id }, label: `Delete ${entryNouns[entry.kind]} · ${name} · ${shown}`, draft_key: key });
       notify('Not saved yet'); open(null);
     } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not delete entry'); setBusy(false); }
   }
   if (!draft.ready) return draft.error ? <ErrorText text={draft.error} /> : <p>Restoring draft…</p>;
   if (draft.submitted) return <DraftRecovery pending={busy} notice={draft.error} recover={() => draft.reconcile()} recovered={() => open(null)} />;
-  return <form className="sheet-form" noValidate onSubmit={event => { event.preventDefault(); if (!confirmingDelete) void save(); }}><div className="form-body"><EntrySummary kind={entryLabels[entry.kind]} name={name} shown={shown} method={entry.method ? methodLabel(entry.method) : null} tone={entry.kind === 'payment_in' ? 'positive' : entry.kind === 'payment_out' ? 'pay' : 'result'} />{confirmingDelete ? <section className="confirmation-panel" role="alertdialog" aria-label="Delete entry" tabIndex={-1} ref={deletePanel}><h3>Delete {name}'s <span className="money-value">{shown}</span> {entryNouns[entry.kind]}?</h3><p>Totals update right away.</p></section> : <FieldGroup><div className="amount-field"><label htmlFor={amountId}>Replacement amount</label><div className="amount-input-wrap"><input id={amountId} ref={amountInput} className="amount-input" inputMode="decimal" aria-invalid={!!amountError} aria-describedby={amountError ? 'replacement-amount-error' : undefined} value={amount} onClick={prefilled.tap} onChange={event => { prefilled.touch(); setAmount(event.target.value); setAmountError(''); }} required />{amount !== '' && <ClearAmount clear={() => { prefilled.touch(); setAmount(''); setAmountError(''); setError(''); amountInput.current?.focus(); }} disabled={busy} />}</div></div>{amountError && <p id="replacement-amount-error" className="error field-error" role="alert">{amountError}</p>}{payment && <PaymentMethods label="Replacement method" value={method} change={setMethod} />}<label>Entry time<input ref={timeInput} type="datetime-local" step="1" data-testid="correction-time" {...timeBounds} aria-invalid={!!timeError} aria-describedby={timeError ? 'correction-time-error' : undefined} value={time} onChange={event => { setTime(event.target.value); setTimeError(checkTime(event.target.value)); }} /></label>{timeError && <p id="correction-time-error" className="error field-error" data-testid="correction-time-error" role="alert">{timeError}</p>}<p className="hint">The original stays in the ledger, marked Voided, with a replacement alongside it.</p><button key="request-delete" className="quiet-danger" type="button" disabled={busy} onClick={event => { event.preventDefault(); setConfirmingDelete(true); }}>Delete entry</button></FieldGroup>}</div><footer className="form-actions"><ErrorText text={draft.error || error} />{confirmingDelete ? <div className="confirm-actions"><button key="keep-entry" type="button" disabled={busy} onClick={event => { event.preventDefault(); setConfirmingDelete(false); }}>Keep entry</button><button key="confirm-delete" className="danger" type="button" disabled={busy} onClick={event => { event.preventDefault(); void remove(); }}>Confirm delete</button></div> : <button key="save-correction" type="submit" className={`primary wide${timeError ? ' is-blocked' : ''}`} aria-describedby={timeError ? 'correction-time-error' : undefined} disabled={busy}>Save correction</button>}</footer></form>;
+  const summaryTone = entry.kind === 'payment_in' ? 'positive' : entry.kind === 'payment_out' ? 'pay' : 'result';
+  if (confirmingDelete) return <DestructiveConfirm
+    pinned
+    label="Delete entry"
+    context={<EntrySummary kind={entryLabels[entry.kind]} name={name} shown={shown} method={entry.method ? methodLabel(entry.method) : null} tone={summaryTone} />}
+    question={<>Delete {name}&apos;s <span className="money-value">{shown}</span> {entryNouns[entry.kind]}?</>}
+    consequence="Totals update right away. You can restore it from Activity."
+    unsettled={unsettledAfter}
+    keepLabel="Keep entry"
+    confirmLabel="Confirm delete"
+    busyLabel="Deleting…"
+    busy={busy}
+    disabledReason={deleteDisabledReason}
+    error={draft.error || error}
+    onKeep={() => setConfirmingDelete(false)}
+    onConfirm={() => { void remove(); }}
+  />;
+  return <form className="sheet-form" noValidate onSubmit={event => { event.preventDefault(); void save(); }}><div className="form-body"><EntrySummary kind={entryLabels[entry.kind]} name={name} shown={shown} method={entry.method ? methodLabel(entry.method) : null} tone={summaryTone} /><FieldGroup><div className="amount-field"><label htmlFor={amountId}>Replacement amount</label><div className="amount-input-wrap"><input id={amountId} ref={amountInput} className="amount-input" inputMode="decimal" aria-invalid={!!amountError} aria-describedby={amountError ? 'replacement-amount-error' : undefined} value={amount} onClick={prefilled.tap} onChange={event => { prefilled.touch(); setAmount(event.target.value); setAmountError(''); }} required />{amount !== '' && <ClearAmount clear={() => { prefilled.touch(); setAmount(''); setAmountError(''); setError(''); amountInput.current?.focus(); }} disabled={busy} />}</div></div>{amountError && <p id="replacement-amount-error" className="error field-error" role="alert">{amountError}</p>}{payment && <PaymentMethods label="Replacement method" value={method} change={setMethod} />}<label>Entry time<input ref={timeInput} type="datetime-local" step="1" data-testid="correction-time" {...timeBounds} aria-invalid={!!timeError} aria-describedby={timeError ? 'correction-time-error' : undefined} value={time} onChange={event => { setTime(event.target.value); setTimeError(checkTime(event.target.value)); }} /></label>{timeError && <p id="correction-time-error" className="error field-error" data-testid="correction-time-error" role="alert">{timeError}</p>}<p className="hint">The original stays in the ledger, marked Voided, with a replacement alongside it.</p><button ref={deleteTrigger} key="request-delete" className="quiet-danger" type="button" disabled={busy} onClick={event => { event.preventDefault(); setConfirmingDelete(true); }}>Delete entry</button></FieldGroup></div><footer className="form-actions"><ErrorText text={draft.error || error} /><button key="save-correction" type="submit" className={`primary wide${timeError ? ' is-blocked' : ''}`} aria-describedby={timeError ? 'correction-time-error' : undefined} disabled={busy}>Save correction</button></footer></form>;
 }
 export function RestoreEntrySheet({ entryId }: { entryId: string }) {
-  const { state, mutate, open, notify, online } = useClient();
+  const { banker, state, mutate, open, notify, online } = useClient();
   const entry = state!.entries.find(row => row.id === entryId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const reasonId = useId();
   useFormBusy(busy);
-  if (!entry) return <p>This entry is no longer available.</p>;
-  const name = state!.players.find(row => row.id === entry.player_id)?.display_name ?? 'Player';
+  if (!entry) return <DestructiveBlocked initialFocus title="Entry unavailable" message="This entry is no longer available." />;
+  const allPlayers = [...state!.players, ...(state!.removed_players ?? [])];
+  const player = allPlayers.find(row => row.id === entry.player_id);
+  const seated = state!.players.some(row => row.id === entry.player_id);
+  const name = player ? playerLabels(allPlayers)(player) : 'Player';
   const shown = money(entry.amount_minor, state!.session.currency);
   const deletion = state!.entries.find(row => row.voids_entry_id === entry.id);
+  const status = entryMarks(state!.entries)(entry);
+  const alreadyRestored = state!.entries.some(row => row.restores_entry_id === entry.id);
+  const disabledReason = state!.session.status !== 'open' ? 'Reopen this session to restore entries.'
+    : alreadyRestored ? 'This entry has already been restored.'
+    : status === 'voided' ? 'This entry was replaced. Correct the replacement instead.'
+    : status === 'removed' || !seated ? 'Restore the player to bring back their entries.'
+    : status !== 'deleted' ? 'This entry is no longer deleted.'
+    : !online ? 'Reconnect to restore.' : '';
   async function restore() {
-    if (busy) return;
+    if (busy || disabledReason) return;
+    const scope = `${banker?.id ?? ''}:restore-entry:${state!.session.id}:${entryId}`;
+    const opId = directOpId(scope);
     setBusy(true); setError('');
     const y = window.scrollY;
-    try { await mutate(`/api/sessions/${state!.session.id}/entries/${entryId}/restore`, { op_id: crypto.randomUUID() }); notify(`Restored ${entryNouns[entry!.kind]} · ${name} · ${shown}`, { playerId: entry!.player_id, entryId }, y); open(null); }
-    catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not restore entry'); setBusy(false); }
+    try {
+      const next = await mutate(`/api/sessions/${state!.session.id}/entries/${entryId}/restore`, { op_id: opId });
+      clearDirectOpId(scope);
+      const restored = next.entries.find(row => row.restores_entry_id === entryId);
+      notify(`Restored ${entryNouns[entry!.kind]} · ${name} · ${shown}`, { playerId: entry!.player_id, entryId: restored?.id ?? entryId }, y);
+      open(null);
+      recoverFocus([...(restored ? [`[data-testid="entry-${restored.id}"] button`] : []), `[data-testid="player-${entry!.player_id}"]`, 'main'], { cancelSheet: true });
+    } catch (problem) {
+      clearDirectOpId(scope, problem);
+      setError(directFailureMessage(problem, 'Could not restore entry', 'Could not confirm restore. Check Activity or retry.'));
+      setBusy(false);
+    }
   }
-  return <div className="restore-entry-sheet"><EntrySummary kind={entryLabels[entry.kind]} name={name} shown={shown} method={entry.method ? methodLabel(entry.method) : null} tag="Deleted" tone="muted" /><p className="hint">Deleted{deletion ? ` at ${new Date(deletion.created_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}. It doesn’t count toward totals.</p><ErrorText text={error} /><div className="sticky-action">{!online && <p>Reconnect to restore.</p>}<button type="button" className="primary wide" disabled={busy || !online} onClick={() => { void restore(); }}>{busy ? 'Restoring…' : 'Restore entry'}</button></div></div>;
+  return <div className="restore-entry-sheet"><EntrySummary kind={entryLabels[entry.kind]} name={name} shown={shown} method={entry.method ? methodLabel(entry.method) : null} tag="Deleted" tone="muted" /><p className="hint">Deleted{deletion ? ` at ${new Date(deletion.created_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}. Not in totals. Restore to put it back in its original order.</p><ErrorText text={error} /><div className="sticky-action">{disabledReason && <p id={reasonId} className="hint confirm-reason">{disabledReason}</p>}<button type="button" className="primary wide" aria-describedby={disabledReason ? reasonId : undefined} disabled={busy || !!disabledReason} onClick={() => { void restore(); }}>{busy ? 'Restoring…' : 'Restore entry'}</button></div></div>;
 }
 function EntrySummary({ kind, name, shown, method, tag, tone = 'result' }: { kind: string; name: string; shown: string; method: string | null; tag?: string; tone?: 'result' | 'positive' | 'pay' | 'muted' }) {
   return <div className="correction-summary"><PlayerAvatar name={name} size="sm" /><div className="correction-summary-text"><span className="correction-title">{kind} · {name}</span>{(method || tag) && <span className="correction-meta">{method}{method && tag ? ' · ' : ''}{tag && <span className="entry-tag tag-deleted">{tag}</span>}</span>}</div><Amount text={shown} tone={tone} /></div>;

@@ -56,6 +56,7 @@
   --field-min: 48px;
   --field-pair-min: 10rem;
   --field-trio-min: 6.5rem;
+  --confirm-action-min: 9.25rem;
   --icon-size: 22px;
   --icon-stroke: 2;
   --chip-size: 28px;
@@ -66,6 +67,7 @@
   --focus-inset: -4px;
   --opacity-disabled: .5;
   --opacity-pressed: .75;
+  --opacity-full: 1;
   --motion-press: 120ms;
   --motion-pulse: 1.4s;
   --ease-standard: ease-in-out;

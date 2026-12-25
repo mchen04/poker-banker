@@ -1,7 +1,7 @@
 import { Activity, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { currentTableScroll, rememberTableScroll, setAppSheetOpen } from './scroll';
 import type { SessionState } from '../domain/session';
-import { bankerClient, blockBankerWork, clearBankerData, clearBankerSnapshots, clearStoredBanker, discoverAccount, discardItem, draftKey, draftSaveFailed, enqueuedAt, outboxUncertain, invalidateBankerWork, listDeletedSessions, listOutbox, listRecoveredDrafts, listSubmittedDrafts, listSnapshots, pollSession, readBankerWork, readDraft, readSnapshot, replaySubmittedDraft, requestPersistence, resumeBankerWork, retryItem, storeSnapshot, storedBankerId, syncOutbox, verifyBankerWork, warmStorage, type AccountSessions, type Banker, type BankerWork, type DraftCursor, type OutboxItem, type SubmittedDraft } from './data';
+import { bankerClient, blockBankerWork, clearBankerData, clearBankerSnapshots, clearStoredBanker, discoverAccount, discardItem, draftKey, draftSaveFailed, enqueuedAt, isProvenNotApplied, outboxUncertain, invalidateBankerWork, listDeletedSessions, listOutbox, listRecoveredDrafts, listSubmittedDrafts, listSnapshots, pollSession, readBankerWork, readDraft, readSnapshot, replaySubmittedDraft, requestPersistence, resumeBankerWork, retryItem, storeSnapshot, storedBankerId, syncOutbox, verifyBankerWork, warmStorage, type AccountSessions, type Banker, type BankerWork, type DraftCursor, type OutboxItem, type SubmittedDraft } from './data';
 import { TableNavigation, useShellClearance } from './views/Navigation';
 import { usePwaUpdate } from './pwa';
 import { createSessionRefresh } from './session-refresh';
@@ -14,6 +14,7 @@ import { DeletedSessions, SessionsScreen, type SessionSummary } from './views/Se
 import { SessionFormBody, type SessionFormStatus } from './views/SessionForm';
 import { CloseSheet, MenuSheet, ReopenSheet, SessionForm, ShareSheet, TimingSheet } from './views/Settings';
 import { cancelSheetCloseRestore, ClientContext, DraftSaveStatus, entryLabels, entryNouns, ErrorText, isPointerPressed, money, Sheet, StatusPanel, storageFailure, useHoldOutsidePress, type RestoreUndo, type SheetState } from './views/common';
+import { clearBankerDirectOpIds, recoverFocus } from './views/Destructive';
 import { PBChip, RowsSkeleton, StatusText, TableSkeleton } from './views/ui';
 
 let loadedPhotoCashout: ComponentType<{ title: string; playerId: string }> | null = null;
@@ -130,6 +131,7 @@ export function App() {
   const sessionRetry = useRef<(() => void) | null>(null);
   const current = useRef(state);
   const chosen = useRef(sessionId);
+  const pendingRef = useRef(pending);
   const activeBanker = useRef(banker);
   const checkingRef = useRef(checking);
   const restoringBanker = useRef<string | null>(null);
@@ -140,7 +142,7 @@ export function App() {
   const initialSession = useRef(new URLSearchParams(location.search).get('session'));
   const renderEpoch = epoch.current;
   const client = useMemo(() => banker ? bankerClient(banker.id) : null, [banker, renderEpoch]);
-  current.current = state; chosen.current = sessionId; activeBanker.current = banker; checkingRef.current = checking;
+  current.current = state; chosen.current = sessionId; pendingRef.current = pending; activeBanker.current = banker; checkingRef.current = checking;
   const pwa = usePwaUpdate({ sheetOpen: sheet !== null || childDialog || checking || loggingOut || formBusy || recovery !== null || authCodesVisible || accountChanged || checkingForm || (!banker && !viewerToken), outboxCount: pending.length, busy: checking || loggingOut || formBusy || undoBusy || reloadingAccount || checkingForm });
   const pwaActivating = useRef(pwa.isActivating);
   pwaActivating.current = pwa.isActivating;
@@ -230,8 +232,8 @@ export function App() {
     const previousBanker = activeBanker.current?.id;
     const targetBanker = 'bankerId' in options ? options.bankerId : previousBanker;
     epoch.current++;
-    if (previousBanker) invalidateBankerWork(previousBanker);
-    if (options.clearIdentity !== false && targetBanker && targetBanker !== previousBanker) invalidateBankerWork(targetBanker);
+    if (previousBanker) { invalidateBankerWork(previousBanker); clearBankerDirectOpIds(previousBanker); }
+    if (options.clearIdentity !== false && targetBanker && targetBanker !== previousBanker) { invalidateBankerWork(targetBanker); clearBankerDirectOpIds(targetBanker); }
     stopSync.current?.(); stopSync.current = null;
     activeBanker.current = null; restoringBanker.current = null; current.current = null; chosen.current = null; initialSession.current = null;
     hydrated.current = null; seededSessions.current = false; sessionsCheckId.current++;
@@ -468,7 +470,12 @@ export function App() {
         enqueuedAt.delete(item.op_id);
         const fresh = submitted !== undefined && submitted.at > 0 && Date.now() - submitted.at < 5000;
         if (deletion.leave) void latest.current.leave(account, deletion);
-        else offerUndo(deletion.text, deletion.undo, fresh ? { entryId: deletion.entryId, selector: deletion.selector } : undefined, submitted?.scrollY);
+        else {
+          offerUndo(deletion.text, deletion.undo, fresh ? { entryId: deletion.entryId, selector: deletion.selector } : undefined, submitted?.scrollY);
+          if (deletion.selector === '[data-testid="removed-players"]') {
+            recoverFocus(['[data-testid="removed-players"] summary', '[data-testid^="player-"]', '.section-heading .text-button', 'main'], { fromNotice: true, cancelSheet: true });
+          }
+        }
         return;
       }
       const created = receipt.entries.filter(entry => entry.revision === receipt.revision && entry.player_id === item.body.player_id && !entry.voids_entry_id);
@@ -510,7 +517,7 @@ export function App() {
           if (!isCurrent()) return;
           const failure = problem as Error & { status?: number };
           if (failure.status === 401 && !viewerToken) resetAuth();
-          else if (failure.status === 404 && !viewerToken && current.current?.session.id === sessionId && current.current.session.deleted_at) return;
+          else if (failure.status === 404 && !viewerToken && ((current.current?.session.id === sessionId && current.current.session.deleted_at) || pendingRef.current.some(item => item.path === `/api/sessions/${sessionId}/delete`))) return;
           else if (failure.status === 404 && !viewerToken && sessionId === remembered.current) { remembered.current = null; current.current = null; chosen.current = null; setState(null); setSessionId(null); setSessionsResolved(false); setSessionError(''); setSessionErrorKind(''); try { localStorage.removeItem(`pb-session-${banker!.id}`); } catch {} setSelectionRound(value => value + 1); }
           else if (failure.status === 404) {
             setState(null); current.current = null;
@@ -570,6 +577,7 @@ export function App() {
         setSessionsLoadError(result.confirmed ? '' : result.error || 'Unable to load sessions.');
       }
       choose(remaining, deletion.text);
+      recoverFocus(['button[aria-label="Switch session"]', '[data-testid="recently-deleted-sessions"] summary', 'button.primary', 'main'], { fromNotice: true, cancelSheet: true });
     }
     offerUndo(deletion.text, deletion.undo);
   }
@@ -583,15 +591,29 @@ export function App() {
     try {
       const result = await client.api<unknown>(undo.path, 'POST', { op_id: undo.opId });
       if (epoch.current !== startingEpoch || activeBanker.current?.id !== undo.bankerId) return;
-      if (result && typeof result === 'object' && 'session' in result && 'entries' in result) update(result as SessionState);
+      const sessionResult = result && typeof result === 'object' && 'session' in result && 'entries' in result ? result as SessionState : null;
+      if (sessionResult) update(sessionResult);
       window.dispatchEvent(new Event('pb-roster'));
       if (undo.reopen) choose(undo.reopen, undo.done);
       else notify(undo.done);
+      const entryMatch = /^\/api\/sessions\/[^/]+\/entries\/([^/]+)\/restore$/.exec(undo.path);
+      const seatMatch = /^\/api\/sessions\/[^/]+\/players\/([^/]+)\/restore$/.exec(undo.path);
+      const rosterMatch = /^\/api\/players\/([^/]+)\/restore$/.exec(undo.path);
+      if (entryMatch && sessionResult) {
+        const restored = sessionResult.entries.find(row => row.restores_entry_id === entryMatch[1]);
+        recoverFocus([...(restored ? [`[data-testid="entry-${restored.id}"] button`] : []), 'main'], true);
+      } else if (seatMatch) {
+        recoverFocus([`[data-testid="player-${seatMatch[1]}"]`, 'main'], true);
+      } else if (undo.reopen) {
+        recoverFocus(['button[aria-label="Switch session"]', 'main'], true);
+      } else if (rosterMatch) {
+        recoverFocus([`[data-testid="roster-player-${rosterMatch[1]}"]`, 'input[aria-label="Find a player"]', 'main'], true);
+      }
     } catch (problem) {
       if (epoch.current !== startingEpoch) return;
       const status = (problem as { status?: number }).status;
       if (status === 401) { resetAuth(); return; }
-      if (status && status < 500) setRestoreUndo(null);
+      if (isProvenNotApplied(problem)) setRestoreUndo(null);
       setError(problem instanceof Error ? problem.message : 'Could not undo. Check before trying again.');
     } finally {
       if (epoch.current === startingEpoch) setUndoBusy(false);

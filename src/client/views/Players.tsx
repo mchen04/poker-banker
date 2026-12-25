@@ -3,6 +3,7 @@ import { playerReport, type ReportGrouping, type ReportFilters } from '../../dom
 import { draftKey, listDeletedPlayers, type DeletedPlayer } from '../data';
 import { useDebouncedSearch } from '../search';
 import { cancelSheetCloseRestore, DraftRecovery, ErrorText, money, resultMoney, Sheet, useClient, useDraft, useFormBusy, useRevealError } from './common';
+import { clearDirectOpId, DestructiveBlocked, DestructiveConfirm, directFailureMessage, directOpId, recoverFocus, RecoveryDisclosure, unsettledSumNodes } from './Destructive';
 import { PlayerReport, ReportFilterForm, type CurrencyResult, type Outstanding, type PlayerHistory as History } from './PlayerReport';
 import { playerLabels } from './Seats';
 import { Amount, ChevronRightIcon, EmptyState, FieldGroup, FitText, PlayerAvatar, ReadingField, ReadingSurface, RowsSkeleton, SearchIcon, StatusText } from './ui';
@@ -11,15 +12,17 @@ type Roster = { id: string; display_name: string; cumulative: CurrencyResult[]; 
 const nameKey = (value: string) => value.normalize('NFKC').toLowerCase();
 const byNameKey = (left: Roster, right: Roster) => nameKey(left.display_name).localeCompare(nameKey(right.display_name)) || left.id.localeCompare(right.id);
 export function PlayersScreen({ chooseSession, dialogChange, openSessions }: { chooseSession: (id: string) => void; dialogChange: (open: boolean) => void; openSessions?: () => void }) {
-  const { notify, client, offerUndo, online } = useClient();
+  const { notify, client, banker, offerUndo, online } = useClient();
   const api = client!.api;
   const [refresh, setRefresh] = useState(0);
   const [deleted, setDeleted] = useState<DeletedPlayer[]>([]);
   const [deletedNext, setDeletedNext] = useState<string | null>(null);
   const [loadingMoreDeleted, setLoadingMoreDeleted] = useState(false);
   const loadingMore = useRef(false);
+  const moreDeletedController = useRef<AbortController | null>(null);
   const deletedGeneration = useRef(0);
   const [deletedError, setDeletedError] = useState('');
+  const [restoreError, setRestoreError] = useState('');
   const [restoring, setRestoring] = useState<string | null>(null);
   useFormBusy(restoring !== null);
   useEffect(() => {
@@ -29,11 +32,23 @@ export function PlayersScreen({ chooseSession, dialogChange, openSessions }: { c
   }, []);
 
   async function restore(player: { id: string; display_name: string }) {
-    if (restoring) return;
+    if (restoring || !online) return;
     deletedGeneration.current++;
-    setRestoring(player.id); setError('');
-    try { await api(`/api/players/${player.id}/restore`, 'POST', { op_id: crypto.randomUUID() }); setRefresh(value => value + 1); notify(`Restored ${player.display_name}`); }
-    catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not restore player'); }
+    moreDeletedController.current?.abort();
+    const opScope = `${banker?.id ?? ''}:player-restore:${player.id}`;
+    const opId = directOpId(opScope);
+    setRestoring(player.id); setRestoreError(''); setError('');
+    try {
+      await api(`/api/players/${player.id}/restore`, 'POST', { op_id: opId });
+      clearDirectOpId(opScope);
+      setDeleted(current => current.filter(item => item.id !== player.id));
+      setRefresh(value => value + 1);
+      notify(`Restored ${player.display_name}`);
+      recoverFocus([`[data-testid="roster-player-${player.id}"]`, '[data-testid="recently-deleted-players"] button.recover-action', '[data-testid="recently-deleted-players"] summary', '.roster-search']);
+    } catch (problem) {
+      clearDirectOpId(opScope, problem);
+      setRestoreError(directFailureMessage(problem, 'Could not restore player', 'Could not confirm player restore. Try Restore again to check or finish.'));
+    }
     finally { setRestoring(null); }
   }
   const [players, setPlayers] = useState<Roster[]>([]);
@@ -71,17 +86,26 @@ export function PlayersScreen({ chooseSession, dialogChange, openSessions }: { c
   const returnFocus = useRef<'rename' | null>(null);
   const [returnToSearch, setReturnToSearch] = useState(false);
   async function moreDeleted() {
-    if (!client || !deletedNext || loadingMore.current) return;
+    if (!client || !deletedNext || loadingMore.current || !online) return;
     loadingMore.current = true;
     const generation = deletedGeneration.current;
+    moreDeletedController.current?.abort();
+    const controller = new AbortController();
+    moreDeletedController.current = controller;
     setLoadingMoreDeleted(true); setDeletedError('');
     try {
-      const result = await listDeletedPlayers(client, deletedNext);
+      const result = await listDeletedPlayers(client, deletedNext, controller.signal);
       if (!client.isCurrent() || generation !== deletedGeneration.current) return;
       setDeleted(current => { const seen = new Set(current.map(player => player.id)); return [...current, ...result.players.filter(player => !seen.has(player.id))]; });
       setDeletedNext(result.next);
-    } catch (problem) { if (generation === deletedGeneration.current) setDeletedError(problem instanceof Error ? problem.message : 'Could not load deleted players'); }
-    finally { loadingMore.current = false; setLoadingMoreDeleted(false); }
+    } catch (problem) {
+      if ((problem as { name?: string }).name === 'AbortError') return;
+      if (generation === deletedGeneration.current) setDeletedError(problem instanceof Error ? problem.message : 'Could not load deleted players');
+    }
+    finally {
+      if (moreDeletedController.current === controller) moreDeletedController.current = null;
+      loadingMore.current = false; setLoadingMoreDeleted(false);
+    }
   }
   useEffect(() => { if (!selected && returnToSearch) { cancelSheetCloseRestore(); searchField.current?.focus(); setReturnToSearch(false); } }, [selected, returnToSearch]);
   useEffect(() => {
@@ -124,11 +148,12 @@ export function PlayersScreen({ chooseSession, dialogChange, openSessions }: { c
     let active = true;
     if (!online) return;
     const generation = ++deletedGeneration.current;
+    moreDeletedController.current?.abort();
     setDeletedError('');
     const previous = deletedNext;
     setDeletedNext(null);
     void listDeletedPlayers(client!).then(result => { if (active && generation === deletedGeneration.current) { setDeleted(result.players); setDeletedNext(result.next); } }).catch(problem => { if (active && generation === deletedGeneration.current) { setDeletedNext(previous); setDeletedError(problem instanceof Error ? problem.message : 'Could not load deleted players'); } });
-    return () => { active = false; };
+    return () => { active = false; moreDeletedController.current?.abort(); };
   }, [refresh, online]);
   useEffect(() => {
     if (!selected) return;
@@ -161,7 +186,20 @@ export function PlayersScreen({ chooseSession, dialogChange, openSessions }: { c
       {loaded && !showRoster && !rosterError && !searchPending && (hasQuery
         ? <div className="players-empty"><StatusText role="status">No matching players.</StatusText><button type="button" className="text-button" onClick={() => { setSearch(''); searchField.current?.focus(); }}>Clear search</button></div>
         : <EmptyState title="No saved players">Players you add at the table appear here.</EmptyState>)}
-      {deleted.length > 0 && <details className="recover-list deleted-card" data-testid="recently-deleted-players" onToggle={event => { const details = event.currentTarget; if (details.open) requestAnimationFrame(() => (details.querySelector('button') ?? details).scrollIntoView({ block: 'center' })); }}><summary>{deletedNext ? 'Recently deleted' : `Recently deleted (${deleted.length})`}</summary><ul>{deleted.map(player => <li key={player.id}><span className="recover-name" title={player.display_name}>{player.display_name}</span><button type="button" aria-label={`Restore ${player.display_name}`} disabled={restoring !== null || !online} onClick={() => { void restore(player); }}>{restoring === player.id ? 'Restoring…' : 'Restore'}</button></li>)}</ul>{deletedNext && <button type="button" className="text-button" disabled={loadingMoreDeleted || !online} onClick={() => { void moreDeleted(); }}>{loadingMoreDeleted ? 'Loading…' : 'Load more deleted players'}</button>}<ErrorText text={deletedError} /></details>}
+      <RecoveryDisclosure
+        testId="recently-deleted-players"
+        summary={deletedNext ? 'Recently deleted' : `Recently deleted (${deleted.length})`}
+        items={deleted.map(player => ({ id: player.id, label: player.display_name, restoreLabel: `Restore ${player.display_name}` }))}
+        restoringId={restoring}
+        restoreDisabled={!online}
+        disabledReason={!online ? 'Reconnect to restore deleted players.' : ''}
+        onRestore={id => { const player = deleted.find(item => item.id === id); if (player) void restore(player); }}
+        hasMore={!!deletedNext}
+        loadingMore={loadingMoreDeleted}
+        moreLabel="Load more deleted players"
+        onMore={() => { void moreDeleted(); }}
+        error={restoreError || deletedError}
+      />
     </ReadingSurface></div>;
   }
   return <><PlayerReport
@@ -180,23 +218,72 @@ export function PlayersScreen({ chooseSession, dialogChange, openSessions }: { c
     onClearFilters={() => setFilters({})}
     onChooseSession={chooseSession}
     onRetry={() => setHistoryAttempt(value => value + 1)}
-  />{dialog === 'rename' && history && <Sheet title="Rename player" close={() => showDialog(null)}><RenameForm player={history.player} saved={player => { const renamed = (item: Roster) => item.id === player.id ? { ...item, display_name: player.display_name } : item; setHistory(current => current && current.player.id === player.id ? { ...current, player: { ...current.player, ...player } } : current); setSelectedName(player.display_name); setKnownPlayers(current => current.map(renamed).sort(byNameKey)); setPlayers(current => current.map(renamed).filter(item => item.id !== player.id || nameKey(player.display_name).includes(nameKey(settledSearch))).sort(byNameKey)); showDialog(null); notify('Player renamed. History stays with the same player.'); }} /></Sheet>}{dialog === 'delete' && history && <Sheet title="Delete player" close={() => showDialog(null)}><DeletePlayer history={history} cancel={() => showDialog(null)} deleted={() => { const player = history.player; showDialog(null); setReturnToSearch(true); setSelected(null); setHistory(null); setKnownPlayers(current => current.filter(item => item.id !== player.id)); setPlayers(current => current.filter(item => item.id !== player.id)); setRefresh(value => value + 1); offerUndo(`Deleted ${player.display_name}`, { path: `/api/players/${player.id}/restore`, done: `Restored ${player.display_name}`, sessionId: null }); }} /></Sheet>}{dialog === 'filter' && history && <Sheet title="Report filters" close={() => showDialog(null)}><ReportFilterForm value={filters} apply={value => { setFilters(value); showDialog(null); }} /></Sheet>}</>;
+  />{dialog === 'rename' && history && <Sheet title="Rename player" close={() => showDialog(null)}><RenameForm player={history.player} saved={player => { const renamed = (item: Roster) => item.id === player.id ? { ...item, display_name: player.display_name } : item; setHistory(current => current && current.player.id === player.id ? { ...current, player: { ...current.player, ...player } } : current); setSelectedName(player.display_name); setKnownPlayers(current => current.map(renamed).sort(byNameKey)); setPlayers(current => current.map(renamed).filter(item => item.id !== player.id || nameKey(player.display_name).includes(nameKey(settledSearch))).sort(byNameKey)); showDialog(null); notify('Player renamed. History stays with the same player.'); }} /></Sheet>}{dialog === 'delete' && history && <Sheet title="Delete player" close={() => showDialog(null)}><DeletePlayer history={history} cancel={() => showDialog(null)} onStale={() => setRefresh(value => value + 1)} deleted={() => { const player = history.player; showDialog(null); setReturnToSearch(true); setSelected(null); setHistory(null); setKnownPlayers(current => current.filter(item => item.id !== player.id)); setPlayers(current => current.filter(item => item.id !== player.id)); setRefresh(value => value + 1); offerUndo(`Deleted ${player.display_name}`, { path: `/api/players/${player.id}/restore`, done: `Restored ${player.display_name}`, sessionId: null }); }} /></Sheet>}{dialog === 'filter' && history && <Sheet title="Report filters" close={() => showDialog(null)}><ReportFilterForm value={filters} apply={value => { setFilters(value); showDialog(null); }} /></Sheet>}</>;
 }
-function DeletePlayer({ history, deleted, cancel }: { history: History; deleted: () => void; cancel: () => void }) {
-  const { client, online } = useClient();
+function DeletePlayer({ history, deleted, cancel, onStale }: { history: History; deleted: () => void; cancel: () => void; onStale: () => void }) {
+  const { client, banker, online } = useClient();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [stale, setStale] = useState<'seated' | 'deleted' | null>(null);
   useFormBusy(busy);
   const games = history.sessions.length;
   const name = history.player.display_name;
+  const opScope = `${banker?.id ?? ''}:player-delete:${history.player.id}`;
+  const owing = history.outstanding.filter(value => value.owed_to_banker_minor !== '0' || value.owed_by_banker_minor !== '0');
+  const unsettled = owing.length > 0
+    ? <>Not settled yet: {owing.map((value, index) => <span key={value.currency}>{index > 0 ? '; ' : ''}{unsettledSumNodes(value.owed_to_banker_minor, value.owed_by_banker_minor, value.currency)}</span>)}.</>
+    : undefined;
   async function remove() {
-    if (busy) return;
+    if (busy || !online) return;
+    const opId = directOpId(opScope);
     setBusy(true); setError('');
-    try { await client!.api(`/api/players/${history.player.id}/delete`, 'POST', { op_id: crypto.randomUUID() }); deleted(); }
-    catch (problem) { setError((problem as { code?: string }).code === 'player_seated' ? 'Remove them from their games first.' : problem instanceof Error ? problem.message : 'Could not delete player'); setBusy(false); }
+    try {
+      await client!.api(`/api/players/${history.player.id}/delete`, 'POST', { op_id: opId });
+      clearDirectOpId(opScope);
+      deleted();
+    } catch (problem) {
+      clearDirectOpId(opScope, problem);
+      const code = (problem as { code?: string }).code;
+      const status = (problem as { status?: number }).status;
+      if (code === 'player_seated') { setStale('seated'); onStale(); }
+      else if (code === 'already_deleted' || status === 404) { setStale('deleted'); onStale(); }
+      else setError(directFailureMessage(problem, 'Could not delete player', 'Could not confirm player deletion. Try Confirm delete again to check or finish.'));
+      setBusy(false);
+    }
   }
-  if (games) return <section className="confirmation-panel delete-blocked" role="alert"><h3>Remove them from their games first</h3><p>{name} is still in {games} {games === 1 ? 'game' : 'games'}. Remove them there, or delete those sessions, then delete the player.</p></section>;
-  return <section className="confirmation-panel" role="alertdialog" aria-label="Delete player" tabIndex={-1} data-initial-focus><h3>Delete {name}?</h3><p>They leave the roster and player search.</p><ErrorText text={error} /><div className="confirm-actions"><button type="button" disabled={busy} onClick={cancel}>Keep player</button><button type="button" className="danger" disabled={busy || !online} onClick={() => { void remove(); }}>Confirm delete</button></div></section>;
+  if (games > 0 || stale === 'seated') {
+    return <DestructiveBlocked
+      initialFocus
+      title="Remove them from their games first"
+      message={games > 0
+        ? <>{name} is still in {games} {games === 1 ? 'game' : 'games'}. Remove them there, or delete those sessions, then delete the player.</>
+        : <>{name} is still seated in a game. Remove them there, or delete those sessions, then delete the player.</>}
+      unsettled={unsettled}
+    />;
+  }
+  if (stale === 'deleted') {
+    return <DestructiveBlocked
+      initialFocus
+      title="Player already deleted"
+      message={<>{name} was already deleted. Restore them from Recently deleted on Players if needed.</>}
+    />;
+  }
+  return <DestructiveConfirm
+    pinned
+    initialFocus
+    label="Delete player"
+    question={<>Delete {name}?</>}
+    consequence="They leave the roster and player search. You can restore them from Recently deleted."
+    keepLabel="Keep player"
+    confirmLabel="Confirm delete"
+    busyLabel="Deleting…"
+    busy={busy}
+    disabled={!online}
+    disabledReason={!online ? 'Reconnect to delete this player.' : ''}
+    error={error}
+    onKeep={cancel}
+    onConfirm={() => { void remove(); }}
+  />;
 }
 function OutstandingBalances({ value, showCurrency = false }: { value: Outstanding; showCurrency?: boolean }) {
   const owes = BigInt(value.owed_to_banker_minor) > 0n, owed = BigInt(value.owed_by_banker_minor) > 0n;

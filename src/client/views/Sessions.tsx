@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { listDeletedSessions, listSnapshots, type DeletedSession } from '../data';
 import type { SessionState } from '../../domain/session';
 import { ErrorText, sessionLabel, useClient, useFormBusy } from './common';
+import { clearDirectOpId, directFailureMessage, directOpId, recoverFocus, RecoveryDisclosure } from './Destructive';
 import { ChevronLeftIcon, ChevronRightIcon, EmptyState, FlatList, FlatRow, PlusIcon, ReadingSection, ReadingSurface, RowsSkeleton, SearchIcon, StatusText } from './ui';
 
 export type SessionSummary = { id: string; name: string; played_on: string; currency: string; status: string; revision: string };
@@ -18,7 +19,7 @@ function monthHeading(month: string) {
 }
 
 export function DeletedSessions({ choose, attempt = 0 }: { choose: (id: string | null, notice?: string) => void; attempt?: number }) {
-  const { client, online, update } = useClient();
+  const { banker, client, online, update } = useClient();
   const [deleted, setDeleted] = useState<DeletedSession[]>([]);
   const [next, setNext] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -90,31 +91,44 @@ export function DeletedSessions({ choose, attempt = 0 }: { choose: (id: string |
   }
 
   async function restore(session: DeletedSession) {
-    if (restoring) return;
+    if (restoring || !online) return;
+    const scope = `${banker?.id ?? ''}:restore-session:${session.id}`;
+    const opId = directOpId(scope);
     deletedGeneration.current++;
     moreController.current?.abort();
     moreController.current = null;
     setRestoring(session.id); setError('');
     try {
-      const result = await client!.api<SessionState>(`/api/sessions/${session.id}/restore`, 'POST', { op_id: crypto.randomUUID() });
+      const result = await client!.api<SessionState>(`/api/sessions/${session.id}/restore`, 'POST', { op_id: opId });
+      clearDirectOpId(scope);
       if (!client!.isCurrent()) return;
       setDeleted(current => current.filter(item => item.id !== session.id));
       update(result);
       choose(session.id, `Restored ${session.name}`);
+      recoverFocus(['button[aria-label="Switch session"]', 'main']);
     } catch (problem) {
-      if (client!.isCurrent()) setError(problem instanceof Error ? problem.message : 'Could not restore session');
+      clearDirectOpId(scope, problem);
+      if (client!.isCurrent()) setError(directFailureMessage(problem, 'Could not restore session', 'Could not confirm restore. Check your sessions or retry.'));
     } finally {
       if (client!.isCurrent()) setRestoring(null);
     }
   }
 
-  if (!deleted.length) return null;
-  return <details ref={detailsRef} className="recover-list" data-testid="recently-deleted-sessions" onToggle={event => { const details = event.currentTarget; if (details.open) requestAnimationFrame(() => (details.querySelector('button') ?? details).scrollIntoView({ block: 'center' })); }}>
-    <summary>{next ? 'Recently deleted' : `Recently deleted (${deleted.length})`}</summary>
-    <ul>{deleted.map(session => <li key={session.id}><span className="recover-name" title={session.name}>{sessionLabel(session)}</span><button type="button" aria-label={`Restore ${session.name}`} disabled={restoring !== null || !online} onClick={() => { void restore(session); }}>{restoring === session.id ? 'Restoring…' : 'Restore'}</button></li>)}</ul>
-    {next && <button type="button" className="text-button" disabled={loadingMore || !online} onClick={() => { void more(); }}>{loadingMore ? 'Loading…' : 'Load more deleted sessions'}</button>}
-    <ErrorText text={error} />
-  </details>;
+  return <RecoveryDisclosure
+    testId="recently-deleted-sessions"
+    detailsRef={detailsRef}
+    summary={next ? 'Recently deleted' : `Recently deleted (${deleted.length})`}
+    items={deleted.map(session => ({ id: session.id, label: sessionLabel(session), title: session.name, restoreLabel: `Restore ${session.name}` }))}
+    restoringId={restoring}
+    onRestore={id => { const match = deleted.find(session => session.id === id); if (match) void restore(match); }}
+    restoreDisabled={!online}
+    disabledReason={!online ? 'Reconnect to restore.' : ''}
+    hasMore={!!next}
+    loadingMore={loadingMore}
+    moreLabel="Load more deleted sessions"
+    onMore={() => { void more(); }}
+    error={error}
+  />;
 }
 
 export function SessionsScreen({ choose, onBack, backLabel = 'Back to table', showNew = true }: {
