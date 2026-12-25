@@ -39,6 +39,9 @@ export async function typeInput(field: Locator, value: string, options: { append
       if (segment === 'a' || segment === 'p') {
         await keyboard.press('ArrowDown');
         if (segment === 'a') await keyboard.press('ArrowUp');
+      } else if (shape.type === 'month' && index === 0) {
+        // WebKit keeps a 1-second type-ahead buffer across Delete on symbolic month segments, so step from cleared state with ArrowUp.
+        for (let step = 0; step < Number(segment); step++) await keyboard.press('ArrowUp');
       } else {
         await keyboard.type(segment);
       }
