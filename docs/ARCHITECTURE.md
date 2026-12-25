@@ -56,6 +56,14 @@ proposals(id uuid pk, banker_id fk, title text, answer text null,
           expires_at timestamptz, created_at, updated_at, approved_at null, approved_op_id uuid null,
           approval_result jsonb null, cancelled_at null,
           unique (id, banker_id), unique partial (banker_id) where status = 'waiting')
+chat_turns(banker_id fk, id uuid, pk(banker_id, id), request_hash bytea,
+           status 'running'|'completed'|'error'|'stopped', stop_key text null, stop_requested_at null,
+           response jsonb null, created_at, updated_at, finished_at null,
+           unique partial (banker_id) where status = 'running')
+chat_messages(id uuid pk, banker_id fk, turn_id uuid, composite fk -> chat_turns(banker_id, id),
+              role 'user'|'assistant', content text, meta jsonb, created_at, unique (id, banker_id))
+chat_daily_usage(banker_id fk, usage_date date, pk(banker_id, usage_date),
+                 turn_count int, input_tokens bigint, output_tokens bigint, cached_tokens bigint, updated_at)
 schema_migrations(version text pk, applied_at)
 ```
 
@@ -168,6 +176,12 @@ GET  /api/suggestions            -> {locations[], games[]}
 
 POST /api/ops/:op                {op_id?, ...input} -> op result (shared banker domain registry: sessions, seats, entries, players, suggestions, proposals; keyset paging via limit/page_token with total, has_more, next_page_token; source='assistant' refuses mutations except proposals.create, runs reads in REPEATABLE READ READ ONLY, and replaces share_token with sharing_enabled; see docs/proposals.md for multi-step approval semantics)
 
+POST /api/chat/stream            {message, turn_id?} -> SSE stream (dedicated 300 s handler; gated behind ASK_ENABLED, ASK_ALLOWED_BANKERS allowlist, and daily cap)
+POST /api/chat/stop              {turn_id} -> {turn_id, status, stop_requested} (durable per-banker chat-stop:<turn_id> marker)
+GET  /api/chat/history           ?limit=&page_token= -> {messages[], total, has_more, next_page_token, note}
+POST /api/chat/clear             {} -> {deleted_messages} (refuses 409 while a turn is running)
+GET  /api/chat/status            -> {enabled, allowed, online, provider, model, detail, daily_usage, note}
+
 GET  /api/view/:token            ?since=<revision> -> ViewerState | 304 | 404
 ```
 
@@ -232,7 +246,7 @@ Money input is normalized as a string, never a float. Currency-appropriate symbo
 
 ## Deployment order
 
-`api/[...route].ts` exports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS` and `HEAD` as Hono's `app.fetch`. These [Vercel Node Web Handlers](https://vercel.com/docs/functions/runtimes/node-js) receive a Web `Request` and return a Web `Response`, so JSON bodies reach Hono without a Node request-stream adapter. `vercel.json` routes `/api/*` to this function in `cle1` with `maxDuration: 30`.
+`api/[...route].ts` exports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS` and `HEAD` as Hono's `app.fetch`. These [Vercel Node Web Handlers](https://vercel.com/docs/functions/runtimes/node-js) receive a Web `Request` and return a Web `Response`, so JSON bodies reach Hono without a Node request-stream adapter. `vercel.json` routes `/api/chat/stream` to `api/chat/stream.ts` (`maxDuration: 300`) ahead of `/api/*` (`api/[...route].ts`, `maxDuration: 30`) in `cle1`.
 
 1. Create the Neon project and set `DATABASE_URL` and `DATABASE_URL_UNPOOLED` in Vercel's encrypted project env. Sessions are random tokens checked against the database, so no signing secret exists.
 2. Run `pnpm db:migrate` against the unpooled URL. Migrations are forward-only, numbered SQL files, each in a transaction, recorded in `schema_migrations`, and safe to rerun.

@@ -75,3 +75,43 @@ it('signs up through the real entry and authenticates the returned cookie agains
   const stored = await database.pool.query('SELECT id,username FROM bankers WHERE username = $1', [username]);
   expect(stored.rows).toEqual([result.body.banker]);
 }, 10000);
+
+// Intent (POB-31 / POB-25): dedicated api/chat/stream.ts entry (300 s) streams SSE and closes its DB pool cleanly.
+it('routes /api/chat/stream with maxDuration 300 in vercel.json and serves SSE through api/chat/stream.ts', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const vercel = JSON.parse(await readFile('vercel.json', 'utf8')) as { functions: Record<string, { maxDuration: number }>; routes: { src: string; dest?: string }[] };
+  expect(vercel.functions['api/chat/stream.ts']).toEqual({ maxDuration: 300 });
+  expect(vercel.functions['api/[...route].ts']).toEqual({ maxDuration: 30 });
+  expect(vercel.routes.findIndex(r => r.src === '/api/chat/stream' && r.dest === '/api/chat/stream')).toBeLessThan(vercel.routes.findIndex(r => r.dest === '/api/[...route]'));
+
+  const username = `stream-${randomUUID().slice(0, 12)}`;
+  const signup = await invoke(JSON.stringify({ username, password: randomUUID() }));
+  const { createServer } = await import('node:http');
+  const router = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'x-router-model': 'claude-opus-5-6' });
+    res.end('data: {"model":"claude-opus-5-6","choices":[{"index":0,"delta":{"content":"Ready."},"finish_reason":null}]}\n\ndata: {"model":"claude-opus-5-6","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+  });
+  await new Promise<void>(resolve => router.listen(0, '127.0.0.1', resolve));
+  try {
+    const { stdout } = await execute(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+      import pg from 'pg'; import { withShutdownDeadline } from './scripts/owned-process.ts';
+      const pools = [], Pool = pg.Pool; pg.Pool = class extends Pool { constructor(...a) { super(...a); pools.push(this); } };
+      let out;
+      try {
+        const entry = await import('./api/chat/stream.ts');
+        const unauth = await entry.POST(new Request('${origin}/api/chat/stream', { method: 'POST', headers: { origin: '${origin}', 'content-type': 'application/json' }, body: '{"message":"hi"}' }));
+        const ok = await entry.POST(new Request('${origin}/api/chat/stream', { method: 'POST', headers: { origin: '${origin}', 'content-type': 'application/json', cookie: process.argv[1], 'X-PB-Expected-Banker-ID': process.argv[2] }, body: '{"message":"hi"}' }));
+        out = { unauth: unauth.status, status: ok.status, ct: ok.headers.get('content-type'), banker: ok.headers.get('x-pb-banker-id'), body: await ok.text() };
+      } finally { try { await Promise.all(pools.map(p => withShutdownDeadline('Vercel stream pool shutdown', () => p.end()))); } finally { pg.Pool = Pool; } }
+      console.log(JSON.stringify({ ...out, poolsEnded: pools.length > 0 && pools.every(p => p.ended) })); process.exit(0);
+    `, signup.cookie!.split(';')[0]!, signup.body.banker!.id], {
+      env: { ...process.env, DATABASE_URL: database.pool.options.connectionString, APP_ORIGIN: origin, VERCEL: '1', ASK_ENABLED: 'true', ASK_ALLOWED_BANKERS: username, MROUTER_URL: `http://127.0.0.1:${(router.address() as { port: number }).port}`, MROUTER_PASSWORD: randomUUID() },
+      timeout: 8000,
+    });
+    const r = JSON.parse(stdout) as { unauth: number; status: number; ct: string; banker: string; body: string; poolsEnded: boolean };
+    expect(r).toMatchObject({ poolsEnded: true, unauth: 401, status: 200, banker: signup.body.banker!.id });
+    expect(r.ct).toContain('text/event-stream');
+    expect(r.body).toContain('event: start');
+    expect(r.body).toContain('event: done');
+  } finally { await new Promise<void>(resolve => router.close(() => resolve())); }
+}, 15000);

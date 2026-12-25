@@ -2,7 +2,10 @@
   "regions": ["cle1"],
   "buildCommand": "pnpm build",
   "outputDirectory": "dist",
-  "functions": { "api/[...route].ts": { "maxDuration": 30 } },
+  "functions": {
+    "api/chat/stream.ts": { "maxDuration": 300 },
+    "api/[...route].ts": { "maxDuration": 30 }
+  },
   "git": {
     "deploymentEnabled": {
       "*": false,
@@ -11,6 +14,7 @@
     }
   },
   "routes": [
+    { "src": "/api/chat/stream", "dest": "/api/chat/stream" },
     { "src": "/api(?:/.*)?", "dest": "/api/[...route]" },
     { "src": "/assets/(.*)", "headers": { "Cache-Control": "public, max-age=31536000, immutable" }, "continue": true },
     { "src": "/(?:sw\\.js|manifest\\.webmanifest|index\\.html)", "headers": { "Cache-Control": "no-cache" }, "continue": true },
