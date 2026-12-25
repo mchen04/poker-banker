@@ -453,17 +453,20 @@ describe('revocation storage cleanup', () => {
     vi.stubGlobal('indexedDB', idb.factory);
     vi.stubGlobal('navigator', { onLine: true });
     vi.stubGlobal('window', dataWindow());
-    vi.stubGlobal('fetch', vi.fn(async () => Response.json(
+    const fetchMock = vi.fn(async () => Response.json(
       { error: { code: 'unauthorized', message: 'Sign in to continue' } },
       { status: 401 },
-    )));
+    ));
+    vi.stubGlobal('fetch', fetchMock);
     const data = await import('../src/client/data');
     const stop = data.syncOutbox('banker-a', () => {}, () => {});
-    await new Promise(resolve => setTimeout(resolve, 40));
+    await new Promise(resolve => setTimeout(resolve, 60));
     stop();
-    const settled = idb.stores.outbox.get('op-401') as { status: string; delivery: string; lease_until: number };
+    const settled = idb.stores.outbox.get('op-401') as { status: string; delivery: string; lease_until: number; next_attempt_at: number };
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(settled.status).toBe('uncertain');
     expect(settled.delivery).toBe('uncertain');
     expect(settled.lease_until).toBe(0);
+    expect(settled.next_attempt_at).toBe(0);
   });
 });

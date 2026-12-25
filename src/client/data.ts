@@ -1300,10 +1300,11 @@ async function settleClaim(item: OutboxItem, isCurrent: () => boolean, error?: u
   }
   if (sameClaim(current, item)) {
     const valid = isCurrent();
+    const unauthorized = error instanceof ApiError && error.status === 401;
     const rejected = valid && error instanceof ApiError && error.status >= 400 && error.status < 500 && ![401, 408, 429].includes(error.status);
     store.put({
       ...current, status: rejected ? 'rejected' : 'uncertain', delivery: valid && isProvenNotApplied(error) ? 'not_applied' : 'uncertain',
-      next_attempt_at: valid ? Date.now() + Math.min(30000, 1000 * 2 ** Math.min(current.attempts, 5)) : 0,
+      next_attempt_at: valid && !unauthorized ? Date.now() + Math.min(30000, 1000 * 2 ** Math.min(current.attempts, 5)) : 0,
       lease_until: 0, error: valid && error instanceof Error ? error.message : 'Save not confirmed. Check your saved entry.',
     } satisfies OutboxItem);
   }
@@ -1357,8 +1358,8 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
   let timerAt = Infinity;
   const isCurrent = () => !stopped && generation(banker) === epoch && syncRuns.get(banker) === run;
   ensureChannel();
-  const drain = async () => {
-    if (running || !isCurrent() || !navigator.onLine) return;
+  const drain = async (): Promise<boolean> => {
+    if (running || !isCurrent() || !navigator.onLine) return false;
     running = true;
     try {
       while (isCurrent() && navigator.onLine) {
@@ -1372,6 +1373,7 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
           response = await ownerApi<unknown>(banker, item, isCurrent);
         } catch (error) {
           await settleClaim(item, isCurrent, error);
+          if (error instanceof ApiError && error.status === 401) return true;
           if (!isCurrent()) break;
           continue;
         }
@@ -1386,6 +1388,7 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
         if (!isCurrent()) { await settleClaim(item, isCurrent); break; }
         if (latest) onSaved(latest, item, response as SessionState);
       }
+      return false;
     } finally { running = false; }
   };
   const schedule = (delay: number) => {
@@ -1401,10 +1404,11 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
     if (pumping) { rescan = true; return; }
     if (!isCurrent()) return;
     pumping = true;
+    let pausedOnAuth = false;
     try {
       if (navigator.onLine) {
-        await drain();
-        if (!isCurrent()) return;
+        pausedOnAuth = await drain();
+        if (!isCurrent() || pausedOnAuth) return;
       }
       const items = (await listOutbox(banker)).filter(item => item.status !== 'rejected');
       if (!isCurrent() || !items.length) return;
@@ -1418,7 +1422,8 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
       schedule(Math.max(250, Math.min(delay, 30000)));
     } finally {
       pumping = false;
-      if (rescan && isCurrent()) { rescan = false; schedule(0); }
+      if (pausedOnAuth) rescan = false;
+      else if (rescan && isCurrent()) { rescan = false; schedule(0); }
     }
   };
   const signal = (event?: Event) => {
