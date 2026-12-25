@@ -264,38 +264,78 @@ export function ShareSheet() {
   const [confirmation, setConfirmation] = useState<'rotate' | 'disable' | null>(null);
   const [copyOnEnable, setCopyOnEnable] = useState(false);
   const confirmPanel = useRef<HTMLElement>(null);
-  const heldCopy = useRef<{ resolve: (blob: Blob) => void; reject: (reason: unknown) => void } | null>(null);
+  const linkInput = useRef<HTMLInputElement>(null);
+  const heldCopy = useRef<{ resolve: (blob: Blob) => void; reject: (reason: unknown) => void; resolved: boolean } | null>(null);
   const selfRejected = useRef(false);
+  const mounted = useRef(true);
   useFormBusy(busy);
+  const closed = state!.session.status === 'closed';
   const token = state!.session.share_token;
   const link = token ? `${location.origin}/v/${token}` : '';
+  const linkRef = useRef(link);
+  linkRef.current = link;
   useEffect(() => { setNotice(''); }, [token]);
-  function selectable() { setNotice('Select the viewer link and copy it.'); }
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      selfRejected.current = true;
+      heldCopy.current?.reject(new Error('closed'));
+      heldCopy.current = null;
+    };
+  }, []);
+  function keepLinkStart(element: HTMLInputElement | null) {
+    if (!element) return;
+    element.scrollLeft = 0;
+    requestAnimationFrame(() => { if (element.isConnected) element.scrollLeft = 0; });
+  }
+  function selectable() {
+    if (mounted.current) setNotice('Select the viewer link and copy it.');
+  }
   function copyLink() {
-    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') { selectable(); return; }
-    void navigator.clipboard.writeText(link).then(() => setNotice('Link copied')).catch(selectable);
+    const currentLink = linkRef.current;
+    if (!currentLink || !navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') { selectable(); return; }
+    try {
+      void navigator.clipboard.writeText(currentLink)
+        .then(() => { if (mounted.current) setNotice('Link copied'); })
+        .catch(selectable);
+    } catch { selectable(); }
   }
   function beginCopy() {
     if (typeof ClipboardItem === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.write !== 'function') return;
     let resolve: (blob: Blob) => void = () => {};
     let reject: (reason: unknown) => void = () => {};
     const data = new Promise<Blob>((done, fail) => { resolve = done; reject = fail; });
-    const held = { resolve, reject };
+    const held = { resolve, reject, resolved: false };
     heldCopy.current = held;
-    void navigator.clipboard.write([new ClipboardItem({ 'text/plain': data })]).then(() => setNotice('Link copied')).catch(() => { if (selfRejected.current) { selfRejected.current = false; return; } heldCopy.current = null; if (link) selectable(); });
+    try {
+      void navigator.clipboard.write([new ClipboardItem({ 'text/plain': data })])
+        .then(() => { if (mounted.current) setNotice('Link copied'); })
+        .catch(() => {
+          if (selfRejected.current) { selfRejected.current = false; return; }
+          if (heldCopy.current === held) heldCopy.current = null;
+          if (held.resolved || linkRef.current) selectable();
+        });
+    } catch {
+      if (heldCopy.current === held) heldCopy.current = null;
+    }
   }
-  useEffect(() => () => { selfRejected.current = true; heldCopy.current?.reject(new Error('closed')); heldCopy.current = null; }, []);
   useEffect(() => {
     if (!copyOnEnable || !link) return;
     setCopyOnEnable(false);
     const held = heldCopy.current;
-    if (held) { heldCopy.current = null; held.resolve(new Blob([link], { type: 'text/plain' })); return; }
+    if (held) {
+      heldCopy.current = null;
+      held.resolved = true;
+      held.resolve(new Blob([link], { type: 'text/plain' }));
+      return;
+    }
     copyLink();
   }, [copyOnEnable, link]);
   useEffect(() => { if (confirmation) confirmPanel.current?.focus(); }, [confirmation]);
-  async function action(action: string) {
+  async function action(kind: string) {
     setBusy(true); setError('');
-    try { await mutate(`/api/sessions/${state!.session.id}/share`, { op_id: crypto.randomUUID(), action }); setConfirmation(null); return true; }
+    try { await mutate(`/api/sessions/${state!.session.id}/share`, { op_id: crypto.randomUUID(), action: kind }); setConfirmation(null); return true; }
     catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not change sharing'); return false; }
     finally { setBusy(false); }
   }
@@ -310,7 +350,56 @@ export function ShareSheet() {
       setCopyOnEnable(false);
     }
   }
-  return <><p className="sheet-intro">Anyone with this private link can view this session. It does not expose your account or other sessions.</p>{link ? <><label className="share-link">Viewer link<input readOnly value={link} ref={element => { if (element) element.scrollLeft = 0; }} onFocus={event => { event.currentTarget.scrollLeft = 0; }} /></label>{confirmation ? <section className="confirmation-panel" role="alertdialog" aria-label={confirmation === 'rotate' ? 'Rotate viewer link' : 'Disable viewer link'} tabIndex={-1} ref={confirmPanel}><h3>{confirmation === 'rotate' ? 'Replace this viewer link?' : 'Turn off viewer access?'}</h3><p>{confirmation === 'rotate' ? 'Everyone using the old link will lose access. Share the new link to let them view this session again.' : 'Everyone using this link will lose access to this session.'}</p><div className="confirm-actions"><button disabled={busy} onClick={() => setConfirmation(null)}>{confirmation === 'rotate' ? 'Keep link' : 'Keep sharing'}</button><button className="danger" disabled={busy || state!.session.status === 'closed'} onClick={() => { void action(confirmation); }}>{confirmation === 'rotate' ? 'Confirm rotate' : 'Confirm disable'}</button></div></section> : <div className="share-actions"><button className="primary wide" onClick={copyLink}>Copy link</button><button className="wide" disabled={busy || state!.session.status === 'closed'} onClick={() => { setNotice(''); setConfirmation('rotate'); }}>Rotate link</button><p className="hint">Rotating makes the old link stop working.</p><button className="quiet-danger" disabled={busy || state!.session.status === 'closed'} onClick={() => { setNotice(''); setConfirmation('disable'); }}>Disable sharing</button></div>}</> : <button className="primary wide" disabled={busy || state!.session.status === 'closed'} onClick={() => { void enableSharing(); }}>Enable sharing</button>}{state!.session.status === 'closed' && <p className="callout">Reopen the session to change sharing.</p>}{notice && <p className="share-notice" role="status">{notice}</p>}<ErrorText text={error} /></>;
+  return <>
+    <ReadingSurface>
+      <p className="sheet-copy">Anyone with this private link can view this session. It does not expose your account or other sessions.</p>
+      {link && <FieldGroup>
+        <ReadingField label="Viewer link">
+          <input
+            ref={element => { linkInput.current = element; keepLinkStart(element); }}
+            className="share-link-input"
+            readOnly
+            data-autofocus="false"
+            value={link}
+            onFocus={event => keepLinkStart(event.currentTarget)}
+            onClick={event => { event.currentTarget.select(); keepLinkStart(event.currentTarget); }}
+          />
+        </ReadingField>
+        {notice && <p className="share-status" role="status"><StatusText tone={notice === 'Link copied' ? 'positive' : 'result'}>{notice}</StatusText></p>}
+      </FieldGroup>}
+      {link && confirmation && <section className="confirmation-panel" role="alertdialog" aria-label={confirmation === 'rotate' ? 'Rotate viewer link' : 'Disable viewer link'} tabIndex={-1} ref={confirmPanel}>
+        <h3>{confirmation === 'rotate' ? 'Replace this viewer link?' : 'Turn off viewer access?'}</h3>
+        <p>{confirmation === 'rotate' ? 'Everyone using the old link will lose access. Share the new link to let them view this session again.' : 'Everyone using this link will lose access to this session.'}</p>
+        <ErrorText text={error} />
+        <div className="confirm-actions">
+          <button type="button" disabled={busy} onClick={() => setConfirmation(null)}>{confirmation === 'rotate' ? 'Keep link' : 'Keep sharing'}</button>
+          <button type="button" className="danger" disabled={busy || closed} onClick={() => { void action(confirmation); }}>{confirmation === 'rotate' ? 'Confirm rotate' : 'Confirm disable'}</button>
+        </div>
+      </section>}
+      {link && !confirmation && <>
+        <FlatList>
+          <FlatRow
+            label="Rotate link"
+            accessibleName="Rotate link"
+            detail="Makes the old link stop working."
+            value={<ChevronRightIcon />}
+            disabled={busy || closed}
+            onOpen={() => { setNotice(''); setError(''); setConfirmation('rotate'); }}
+          />
+        </FlatList>
+        <div className="share-danger">
+          <button type="button" className="quiet-danger" disabled={busy || closed} onClick={() => { setNotice(''); setError(''); setConfirmation('disable'); }}>Disable sharing</button>
+        </div>
+      </>}
+      {closed && <p className="sheet-copy">Reopen the session to change sharing.</p>}
+    </ReadingSurface>
+    {(!link || !confirmation) && <div className="sticky-action">
+      <ErrorText text={error} />
+      {link
+        ? <button type="button" className="primary wide" onClick={copyLink}>Copy link</button>
+        : <button type="button" className="primary wide" disabled={busy || closed} onClick={() => { void enableSharing(); }}>Enable sharing</button>}
+    </div>}
+  </>;
 }
 
 function TimingEvent({ detail }: { detail: Record<string, unknown> }) {
