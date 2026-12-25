@@ -1,4 +1,38 @@
-import { expect, type Locator } from '@playwright/test';
+import { expect, type Browser, type Locator, type Page } from '@playwright/test';
+
+const macWebKitTabKeys = new WeakMap<Browser, Promise<'Tab' | 'Alt+Tab'>>();
+
+// macOS WebKit skips buttons on plain Tab unless Full Keyboard Access is on; Option+Tab traverses all controls instead.
+async function tabNavigationKey(page: Page): Promise<'Tab' | 'Alt+Tab'> {
+  const browser = page.context().browser();
+  if (process.platform !== 'darwin' || browser?.browserType().name() !== 'webkit') return 'Tab';
+  let pending = macWebKitTabKeys.get(browser);
+  if (!pending) {
+    pending = (async () => {
+      const context = await browser.newContext();
+      try {
+        const probe = await context.newPage();
+        await probe.setContent('<button id="a">A</button><button id="b">B</button>');
+        await probe.locator('#a').focus();
+        await probe.keyboard.press('Tab');
+        if (await probe.evaluate(() => document.activeElement?.id === 'b')) return 'Tab';
+        await probe.locator('#a').focus();
+        await probe.keyboard.press('Alt+Tab');
+        expect(await probe.evaluate(() => document.activeElement?.id === 'b'), 'macOS WebKit must traverse buttons with Tab or Alt+Tab').toBe(true);
+        return 'Alt+Tab';
+      } finally {
+        await context.close();
+      }
+    })();
+    pending.catch(() => { macWebKitTabKeys.delete(browser); });
+    macWebKitTabKeys.set(browser, pending);
+  }
+  return pending;
+}
+
+export async function pressTab(page: Page) {
+  await page.keyboard.press(await tabNavigationKey(page));
+}
 
 export async function typeInput(field: Locator, value: string, options: { append?: boolean; expectedValue?: string } = {}) {
   const shape = await field.evaluate(element => ({

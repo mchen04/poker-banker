@@ -1,5 +1,6 @@
 import { expect, test } from './fixtures';
 import { addPlayer, closeSession, createAccount, current, money, newContextLike, newSession } from './helpers';
+import { pressTab } from './input';
 
 test.describe('Table design: confirmed balances first and banker-only shortcuts', () => {
   test('a partial payment and a re-entry keep chip movement separate from debt', async ({ page }) => {
@@ -45,9 +46,9 @@ test.describe('Table design: confirmed balances first and banker-only shortcuts'
     expect(heading.bottom <= summary.top || heading.right <= summary.left).toBe(true);
     expect(summary.right).toBeLessThanOrEqual(768);
     await title.focus();
-    await page.keyboard.press('Tab');
+    await pressTab(page);
     await expect(page.locator('.session-heading').getByRole('button', { name: 'New session' })).toBeFocused();
-    await page.keyboard.press('Tab');
+    await pressTab(page);
     await expect(page.getByRole('button', { name: 'Share session' })).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(page.getByRole('dialog', { name: 'Share session' })).toBeVisible();

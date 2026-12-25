@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { typeInput } from './input';
+import { pressTab, typeInput } from './input';
 
 test('physical input retains text, prefixes, replacements, and native date segments', async ({ page, context }, testInfo) => {
   if (testInfo.project.name === 'iphone-standalone') await context.addInitScript(() => {
@@ -46,4 +46,26 @@ test('physical input retains text, prefixes, replacements, and native date segme
   await expect(time).toHaveValue('2026-11-10T12:34');
   await typeInput(time, '');
   await expect(time).toHaveValue('');
+});
+
+test('pressTab traverses buttons and inputs in DOM order while keeping plain Tab on Linux WebKit and Chromium', async ({ page, browserName }) => {
+  await page.setContent('<style>button:focus-visible, input:focus-visible { outline: 2px solid green; }</style><button id="first">First</button><button id="second">Second</button><input id="search" type="search" aria-label="Search"><input id="amount" inputmode="decimal" aria-label="Amount">');
+  await page.evaluate(() => {
+    const events: { key: string; altKey: boolean }[] = [];
+    (window as unknown as { __tabs: typeof events }).__tabs = events;
+    window.addEventListener('keydown', event => {
+      if (event.key === 'Tab') events.push({ key: event.key, altKey: event.altKey });
+    }, true);
+  });
+  for (const id of ['first', 'second', 'search', 'amount']) {
+    await pressTab(page);
+    const control = page.locator(`#${id}`);
+    await expect(control).toBeFocused();
+    await expect(control).toHaveCSS('outline-style', 'solid');
+  }
+  const tabs = await page.evaluate(() => (window as unknown as { __tabs: { key: string; altKey: boolean }[] }).__tabs);
+  expect(tabs).toHaveLength(4);
+  if (process.platform !== 'darwin' || browserName !== 'webkit') {
+    expect(tabs.every(event => !event.altKey)).toBe(true);
+  }
 });
