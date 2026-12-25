@@ -45,6 +45,12 @@ Real builds, HTTPS, workers, Cache Storage, UI writes and Postgres prove:
 
 The owned TLS proof forwarder delays genuine upstream responses or modules; it does not manufacture response bodies. Normal builds reject the diagnostic observer. Cache byte counts are decoded response sizes, not physical disk allocation. Named opt-in review cases are documented in the feature file; never run them alongside the shared full update journey.
 
+## Shared style checks
+
+`pnpm test tests/style-tokens.test.ts` compares the client style inventory with `tests/style-exceptions.txt`. Each line pins the existing raw values for a rule in its own media context or an inline style in its file. A duplicate, a replacement value or moving a literal to another selector fails even if the overall count is unchanged. Run `pnpm exec tsx scripts/style-inventory.ts` to inspect the current list. When migrating a component, remove just its retired declarations or lines. Do not refresh the list to bless new values. Keep shared roles in `src/client/tokens.css`.
+
+The guard inspects CSS, JSX styles, DOM style writes and icon presentation, including the search and select SVGs. Keep chip-family data, paths, view boxes and runtime measurements separate. It checks literals, not arbitrary JavaScript evaluation or rendered geometry. Use `pnpm e2e e2e/startup-colors.spec.ts` for the inline canvas, both theme colours, app canvas and installed manifest fallback. Run the mobile and screen-tour recipes below for rendered sizes, contrast and reduced motion.
+
 ## UX and evidence
 
 The [verification skill](../.claude/skills/verify-poker-banker/SKILL.md) owns launch, doctor, ledger/feature driving, evidence and cleanup. Its feature map supplies current selectors and reusable layout captures. Require saved-state proof alongside a Saved toast. Keep passwords, cookies and recovery codes out of artifacts: the mobile recipe masks every recovery-code element in its captures, records only counts, and refuses to capture that screen unmasked.

@@ -51,6 +51,9 @@ importers:
       embedded-postgres:
         specifier: ^18.1.0-beta.15
         version: 18.1.0-beta.16
+      postcss:
+        specifier: ^8.5.32
+        version: 8.5.32
       tsx:
         specifier: ^4.20.0
         version: 4.23.15

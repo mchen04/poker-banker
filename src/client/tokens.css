@@ -1,0 +1,174 @@
+:root {
+  color-scheme: light dark;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+
+  --font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --text-large-title: 2.125rem; --leading-large-title: 2.5625rem;
+  --text-title1: 1.75rem; --leading-title1: 2.125rem;
+  --text-title2: 1.375rem; --leading-title2: 1.75rem;
+  --text-title3: 1.25rem; --leading-title3: 1.5625rem;
+  --text-headline: 1.0625rem; --leading-headline: 1.375rem;
+  --text-callout: 1rem; --leading-callout: 1.3125rem;
+  --text-subhead: 0.9375rem; --leading-subhead: 1.25rem;
+  --text-footnote: 0.8125rem; --leading-footnote: 1.125rem;
+  --text-caption: 0.75rem; --leading-caption: 1rem;
+
+  --text-balance: 1.5rem; --leading-balance: 2rem;
+  --text-entry: 2rem; --leading-entry: 2.5rem;
+  --weight-regular: 400; --weight-medium: 500; --weight-semibold: 600;
+  --weight-strong: 650; --weight-bold: 700;
+
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px;
+  --space-5: 20px; --space-6: 24px; --space-8: 32px; --space-10: 40px; --space-12: 48px;
+
+  --gap-none: 0px;
+  --gap-label: var(--space-1);
+  --gap-controls: var(--space-2);
+  --gap-heading: var(--space-2);
+  --gap-fields: var(--space-3);
+  --gap-section: var(--space-4);
+  --gap-major: var(--space-6);
+  --gap-max: var(--space-8);
+  --inset-edge: var(--space-4);
+  --inset-end: var(--space-3);
+  --inset-control: 10px var(--inset-edge);
+
+  --rule: 1px;
+  --row-min: 52px;
+  --row-detail-min: 60px;
+  --target-min: 44px;
+  --primary-min: 48px;
+  --field-min: 48px;
+  --icon-size: 22px;
+  --icon-stroke: 2;
+  --focus-width: 2px;
+  --focus-offset: 2px;
+  --focus-inset: -4px;
+  --opacity-disabled: .5;
+  --opacity-pressed: .75;
+  --motion-press: 120ms;
+  --motion-pulse: 1.4s;
+  --ease-standard: ease-in-out;
+
+  --radius-sm: 6px; --radius-control: 10px; --radius-card: 14px; --radius-sheet: 20px; --radius-pill: 999px;
+
+  --bg: #f6f4ef;
+  --canvas-2: #f1eee7;
+  --surface: #ffffff;
+  --surface-2: #fbfaf7;
+  --subtle: #ebe7df;
+  --field: #ffffff;
+  --text: #1b1f1c;
+  --muted: #5a625d;
+  --line: #e2ddd3;
+  --control-border: #d3cdc1;
+  --line-strong: #7e857f;
+  --accent: #235438;
+  --accent-fill: #235438;
+  --accent-fill-hover: #2b6544;
+  --accent-border: #1b4430;
+  --accent-soft: #e4ede6;
+  --accent-text: #ffffff;
+  --focus: #235438;
+  --focus-on-fill: #ffffff;
+  --selected-ring: #8fd1ad;
+  --positive: #1d6b43;
+  --outstanding: #9a5b00;
+  --outstanding-soft: rgba(232, 168, 69, .16);
+  --owe: #1d5aa6;
+  --owe-bg: rgba(29, 90, 166, .09);
+  --owe-border: rgba(29, 90, 166, .42);
+  --danger: #b3332b;
+  --danger-fill: #b3332b;
+  --danger-text: #ffffff;
+  --warning: #8a5a00;
+  --disabled-fill: #e6e2d9;
+  --photo-well: var(--subtle);
+  --photo-frame: var(--line-strong);
+  --tag-fill: #23282a;
+  --tag-text: #f6f3e8;
+  --tag-edge: #23282a;
+  --stack-outline: #17201b;
+  --stack-outline-flag: #a86500;
+  --stack-outline-danger: #c2362d;
+  --stack-casing: rgba(255, 255, 255, .92);
+  --scrim: rgba(27, 31, 28, .42);
+  --elevation-1: 0 1px 2px rgba(27, 31, 28, .06);
+  --elevation-2: 0 10px 30px rgba(27, 31, 28, .14), 0 2px 6px rgba(27, 31, 28, .06);
+  --elevation-control: inset 0 1px 0 rgba(255, 255, 255, .06), var(--elevation-1);
+  --elevation-overlay: var(--elevation-2);
+  --elevation-notice: 0 -8px 20px rgba(0, 0, 0, .22);
+  --elevation-pinned: 0 -1px 0 var(--line), 0 -12px 12px -12px rgba(0, 0, 0, .28);
+  --pressed: var(--subtle);
+  --pressed-primary: var(--accent-fill-hover);
+  --pressed-danger: color-mix(in srgb, var(--danger-fill) 85%, #000);
+  --collect: var(--outstanding);
+  --pay: var(--owe);
+  --result: var(--text);
+
+  --actions-w: 140px;
+  --bar-action-w: 168px;
+  --navigation-height: calc(64px + var(--safe-bottom));
+  --text-base: 16px;
+  font-family: var(--font-family);
+  font-size: var(--text-base);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  background: var(--bg);
+  font-synthesis: none;
+  -webkit-text-size-adjust: 100%;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b110e;
+    --canvas-2: #0e1512;
+    --surface: #141c18;
+    --surface-2: #18221d;
+    --subtle: #1a241f;
+    --field: #1a241f;
+    --text: #f2efe8;
+    --muted: #9aa79f;
+    --line: #24312a;
+    --control-border: #2c3b33;
+    --line-strong: #6b7e72;
+    --accent: #6cc093;
+    --accent-fill: #2d6444;
+    --accent-fill-hover: #35754f;
+    --accent-border: #3f885d;
+    --accent-soft: #1b3226;
+    --accent-text: #f3f1ea;
+    --focus: #6cc093;
+    --focus-on-fill: #f3f1ea;
+    --selected-ring: #6cc093;
+    --positive: #55c488;
+    --outstanding: #e8a845;
+    --outstanding-soft: rgba(232, 168, 69, .14);
+    --owe: #8ab8ee;
+    --owe-bg: rgba(138, 184, 238, .11);
+    --owe-border: rgba(138, 184, 238, .45);
+    --danger: #e06b63;
+    --danger-fill: #b8443c;
+    --danger-text: #f3f1ea;
+    --warning: #e8a845;
+    --disabled-fill: #1c2a23;
+    --photo-well: #050806;
+    --photo-frame: #8fa597;
+    --tag-fill: #f2efe8;
+    --tag-text: #1b1f1c;
+    --tag-edge: #f2efe8;
+    --scrim: rgba(3, 6, 4, .66);
+    --elevation-1: 0 1px 2px rgba(0, 0, 0, .35);
+    --elevation-2: 0 14px 36px rgba(0, 0, 0, .55), 0 2px 8px rgba(0, 0, 0, .4);
+  }
+}
+
+@media (min-width: 700px) {
+  :root { --navigation-height: 0px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --motion-press: 0ms; --motion-pulse: 0ms; }
+}
