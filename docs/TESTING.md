@@ -51,6 +51,8 @@ The owned TLS proof forwarder delays genuine upstream responses or modules; it d
 
 The guard inspects CSS, JSX styles, DOM style writes and icon presentation, including the search and select SVGs. Keep chip-family data, paths, view boxes and runtime measurements separate. It checks literals, not arbitrary JavaScript evaluation or rendered geometry. Use `pnpm e2e e2e/startup-colors.spec.ts` for the inline canvas, both theme colours, app canvas and installed manifest fallback. Run the mobile and screen-tour recipes below for rendered sizes, contrast and reduced motion.
 
+`pnpm e2e e2e/reading.spec.ts` mounts the opt-in reading components in an isolated page with the production CSS and PB icon. The example is not an application route or a saved game. The checks resize the same page, including a text-size change without a width change, and capture both themes, signed limits, action alignment and focus. The keyboard check activates the name and both actions independently, then types a search and tabs to the amount. These checks do not replace a screen journey and a stored-result check when a screen adopts the components.
+
 ## UX and evidence
 
 The [verification skill](../.claude/skills/verify-poker-banker/SKILL.md) owns launch, doctor, ledger/feature driving, evidence and cleanup. Its feature map supplies current selectors and reusable layout captures. Require saved-state proof alongside a Saved toast. Keep passwords, cookies and recovery codes out of artifacts: the mobile recipe masks every recovery-code element in its captures, records only counts, and refuses to capture that screen unmasked.

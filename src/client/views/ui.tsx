@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 
-type ObserverEntry = { lastWidth: number; callbacks: Set<() => void> };
+type ObserverEntry = { lastWidth: number; lastHeight?: number; callbacks: Set<() => void> };
 const observedRoots = new WeakMap<Element, ObserverEntry>();
 let sharedObserver: ResizeObserver | null | undefined;
 
@@ -12,8 +12,9 @@ function observeRoot(root: Element, callback: () => void) {
         const record = observedRoots.get(entry.target);
         if (!record) continue;
         const width = Math.round(entry.contentRect.width);
-        if (width === record.lastWidth) continue;
+        if (width === record.lastWidth && (record.lastHeight === undefined || record.lastHeight === entry.contentRect.height)) continue;
         record.lastWidth = width;
+        if (record.lastHeight !== undefined) record.lastHeight = entry.contentRect.height;
         for (const fn of record.callbacks) fn();
       }
     });
@@ -21,7 +22,8 @@ function observeRoot(root: Element, callback: () => void) {
   if (!sharedObserver) return () => {};
   let record = observedRoots.get(root);
   if (!record) {
-    record = { lastWidth: -1, callbacks: new Set() };
+    // On a full amount line the line height tracks text zoom even when the phone width stays fixed.
+    record = { lastWidth: -1, lastHeight: root.classList.contains('reading-amount') ? -1 : undefined, callbacks: new Set() };
     observedRoots.set(root, record);
     sharedObserver.observe(root);
   }
@@ -61,10 +63,92 @@ export function FitText({ text, className = '', as: Tag = 'span', testId, min = 
       if (width > available) { element.classList.add('fit-wrap'); fitted.current.wrap = true; }
     };
     fit();
-    const root = element.closest('li, .player-card, .totals, dl, .report-summary, .sheet, .workspace') ?? element.parentElement;
+    const root = element.closest('.reading-amount, li, .player-card, .totals, dl, .report-summary, .sheet, .workspace') ?? element.parentElement;
     return root ? observeRoot(root, fit) : undefined;
   }, [text, min, refit]);
   return <Tag ref={ref as never} className={`fit-text ${className}`} data-testid={testId}>{text}</Tag>;
+}
+
+export function PBChip() {
+  return <span className="pb-chip" aria-hidden="true"><img src="/icon-192.png" alt="" /></span>;
+}
+
+export function ReadingSurface({ children, inset = false }: { children: ReactNode; inset?: boolean }) {
+  return <div className="reading-surface" data-inset={inset}>{children}</div>;
+}
+
+export function ReadingSection({ heading, children, actions, level: Heading = 'h2' }: {
+  heading: ReactNode;
+  children: ReactNode;
+  actions?: ReactNode;
+  level?: 'h1' | 'h2' | 'h3';
+}) {
+  return <section className="reading-section">
+    <header className="reading-heading"><Heading>{heading}</Heading>{actions}</header>
+    {children}
+  </section>;
+}
+
+export function FlatList({ children, actionsBelow = false }: { children: ReactNode; actionsBelow?: boolean }) {
+  return <ul className="flat-list" role="list" data-actions-below={actionsBelow}>{children}</ul>;
+}
+
+export function FlatRow({ label, detail, value, onOpen, disabled, actions }: {
+  label: string;
+  detail?: ReactNode;
+  value?: ReactNode;
+  onOpen?: () => void;
+  disabled?: boolean;
+  actions?: ReactNode;
+}) {
+  const content = <>
+    <span className="flat-row-line"><span className="flat-row-label">{label}</span>{value}</span>
+    {detail != null && detail !== false && detail !== '' && <span className="flat-row-detail">{detail}</span>}
+  </>;
+  return <li className="flat-row">
+    {onOpen
+      ? <button type="button" className="flat-row-main" onClick={onOpen} disabled={disabled}>{content}</button>
+      : <div className="flat-row-main">{content}</div>}
+    {actions && <div className="flat-row-actions">{actions}</div>}
+  </li>;
+}
+
+type ReadingTone = 'result' | 'collect' | 'pay' | 'muted' | 'positive';
+
+export function Amount({ text, tone = 'result', balance = false, full = false }: {
+  text: string;
+  tone?: ReadingTone;
+  balance?: boolean;
+  full?: boolean;
+}) {
+  // Give long figures the whole line before FitText reads a width. Short figures reflow with CSS alone.
+  const wide = full || text.length > (balance ? 8 : 12);
+  const className = `reading-amount money-value${balance ? ' reading-balance' : ''}`;
+  return <span className={className} data-tone={tone} data-full={wide}>{wide ? <FitText text={text} /> : text}</span>;
+}
+
+export function StatusText({ children, tone = 'muted', role }: {
+  children: ReactNode;
+  tone?: ReadingTone | 'warning' | 'danger';
+  role?: 'status' | 'alert';
+}) {
+  return <span className="reading-status" data-tone={tone} role={role}>{children}</span>;
+}
+
+export function FieldGroup({ children }: { children: ReactNode }) {
+  return <div className="field-group">{children}</div>;
+}
+
+export function ReadingField({ label, children, amount = false }: {
+  label: string;
+  children: ReactNode;
+  amount?: boolean;
+}) {
+  return <label className="reading-field" data-amount={amount}>{label}{children}</label>;
+}
+
+export function EmptyState({ title, children }: { title: string; children: ReactNode }) {
+  return <div className="reading-empty"><h2>{title}</h2><p>{children}</p></div>;
 }
 
 function Svg({ children }: { children: ReactNode }) {

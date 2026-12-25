@@ -44,6 +44,9 @@
   --field-min: 48px;
   --icon-size: 22px;
   --icon-stroke: 2;
+  --chip-size: 28px;
+  --chip-rim: #f8f6f0;
+  --chip-rim-width: 2px;
   --focus-width: 2px;
   --focus-offset: 2px;
   --focus-inset: -4px;
