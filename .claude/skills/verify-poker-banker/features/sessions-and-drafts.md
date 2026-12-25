@@ -17,7 +17,8 @@ Each game has its own settings and drafts. A banker can create multiple games on
 - Choose the footer `New session` in an empty Table, or the visible `+ New` button (accessible name `New session`) next to the current title.
 - Choose `Switch session`, then search Sessions and choose a dated game; choose `Load more sessions` for older games.
 - Choose `Session menu` → `Session settings` to edit settings.
-- Choose `Add player` in a session, search an existing name, or choose `Add 'Name' as new`.
+- On an empty open table choose `Add` beside a saved name, or choose `Add player` for the full search. Check that suggestions skip removed and ambiguous names and never exceed four. Confirm the saved ID, empty entries and unchanged timer through `checkState()`.
+- In search, `Clear search` recovers from no matches. Select a named player or choose `Add 'Name' as new`. An exact match requires `This is a different person` before creating another. Seated and removed matches cannot be added. `e2e/seats.spec.ts` covers these states and the explicit buy-in choice.
 - Open a player through `Players` and choose one of their Past sessions.
 - In a money sheet, choose `Cancel`, then `Keep draft and close`, `Discard draft` or `Keep editing`.
 

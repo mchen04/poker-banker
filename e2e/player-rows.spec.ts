@@ -30,6 +30,7 @@ async function rows(page: Page) {
   }));
 }
 
+// The table redesign keeps action and amount edges independent, including paid re-entry.
 test('player rows keep one amount edge, never overlap the name and keep buttons below the amount when a name is wide', async ({ page, browser, baseURL }) => {
   await page.setViewportSize({ width: 393, height: 852 });
   await createAccount(page);
@@ -43,8 +44,8 @@ test('player rows keep one amount edge, never overlap the name and keep buttons 
 
   const compact = await rows(page);
   expect(compact.map(row => row.amountBelow)).toEqual([false, false]);
-  expect(compact.map(row => row.label)).toEqual(['Result', 'In']);
-  expect(compact[0]!.buttons).toBe(0);
+  expect(compact.map(row => row.label)).toEqual(['Net', 'In']);
+  expect(compact[0]!.buttons).toBe(1);
   expect(new Set(compact.map(row => row.amountRight)).size).toBe(1);
   expect(compact[1]!.amountRight).toBeLessThanOrEqual(compact[1]!.actionsLeft! - 4);
   expect(compact[0]!.amountColor).toBe(compact[0]!.nameColor);
@@ -80,8 +81,9 @@ test('player rows keep one amount edge, never overlap the name and keep buttons 
     const viewer = await context.newPage();
     await viewer.goto(link);
     await expect(viewer.getByText(/View only ·/)).toBeVisible();
+    await expect(viewer.locator('.players button')).toHaveCount(0);
     const shown = await rows(viewer);
-    expect(shown.map(row => row.label)).toEqual(['Result', 'In', 'In']);
+    expect(shown.map(row => row.label)).toEqual(['Net', 'In', 'In']);
     expect(new Set(shown.map(row => row.cardRight - row.amountRight))).toEqual(new Set([16]));
     for (const row of shown) expect(row.amountBelow ? row.nameBottom <= row.amountTop : row.nameRight <= row.amountLeft).toBe(true);
   } finally { await context.close(); }

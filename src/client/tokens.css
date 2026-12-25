@@ -112,6 +112,7 @@
   --pay: var(--owe);
   --result: var(--text);
 
+  --ledger-money-min: 5.5rem;
   --actions-w: 140px;
   --bar-action-w: 168px;
   --navigation-height: calc(64px + var(--safe-bottom));

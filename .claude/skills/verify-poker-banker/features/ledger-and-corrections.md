@@ -18,8 +18,9 @@ The banker records buy-ins and cash-outs without losing the original ledger. Res
 
 ## How to get to it (user POV)
 
-- Choose `Buy-in` in the single bottom navigation bar on Table or Players while the current session is open, then explicitly choose a player. The money sheet displays that player as fixed text; choose another player by cancelling and returning to the chooser.
+- Choose `Buy-in` in the single bottom navigation bar on Table or Players with at least one seat in an open session, then explicitly choose a player. The money sheet displays that player as fixed text; choose another player by cancelling and returning to the chooser.
 - Choose the row’s `Buy-in` or `Rebuy` shortcut to review an amount. Choose the player’s name for `Buy-in`, `Cash out`, payments and `Tips and meals`.
+- After a paid-up cash-out choose `Re-enter`. Check the fixed identity, blank amount or restored draft, and payment selection. Verify no write until Save, then reload and check Playing, the new buy-in and any selected payment. A balance offers `Settle` instead. `e2e/seats.spec.ts` also checks a recorded zero after re-entry.
 - Choose `Correct` beside an entry in global Activity or in that player's entries.
 - Use `Replacement amount` and `Save correction`, or choose `Delete entry` → `Confirm delete` without replacement. `Keep entry` returns to the editor with its draft intact.
 - Add and reuse players through the [sessions recipe](sessions-and-drafts.md); that recipe owns new/existing-name search and exact-match confirmation.
