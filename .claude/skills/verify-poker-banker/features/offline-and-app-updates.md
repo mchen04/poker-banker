@@ -5,9 +5,10 @@ A saved session opens offline with confirmed totals. New entries wait visibly wi
 ## Sub-features
 
 - `offline-snapshot` opens confirmed session data after an offline reload.
+- `offline-no-copy` shows an explicit No saved copy on this device status with Retry and Open sessions when offline without a local snapshot, never mimicking confirmed empty history.
 - `offline-queue` marks a new entry Not saved yet and excludes it from totals.
 - `offline-once` reconnects and confirms one stored entry, including an idempotent HTTP replay.
-- `offline-rejected` preserves the reason and offers Retry or Discard in session order.
+- `offline-rejected` preserves the reason and offers Retry or Discard in session order, plus Open sessions when a rejected entry belongs to another or deleted session.
 - `offline-close-signout-guards` prevents closing or silently discarding unsent work.
 - `updates-hidden-visible` discovers a waiting release on foreground return while preserving an editing draft.
 - `updates-safe-activation` waits for visibility, closed editors, drained requests/outbox and successful local persistence, then adopts the release without a tap.

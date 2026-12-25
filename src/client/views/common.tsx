@@ -4,7 +4,7 @@ import { deleteDraft, dismissDraftConflict, DraftConflictError, draftConflict, d
 import type { LedgerEntry, SessionState } from '../../domain/session';
 import { currencyExponent, formatMoney } from '../../domain/money';
 import { formatRational, formatSquareRoot, type Rational } from '../../domain/rational';
-import { CloseIcon } from './ui';
+import { CloseIcon, FieldGroup, ReadingField } from './ui';
 import { beginSheetSession, endSheetSession, tableScroll } from '../scroll';
 
 export type SheetState = { kind: string; player?: string; entry?: string; amount?: string; suggestion?: { id: string; display_name: string; session: string } } | null;
@@ -357,11 +357,128 @@ export function DraftRecovery<T>({ recover, recovered, pending = false, notice =
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useFormBusy(busy || pending);
-  return <div className="draft-recovery"><p className="draft-recovery-title">May already be saved</p><p>This form was submitted here or in another tab and may already have been saved. Check the saved result before editing it or starting another.</p><ErrorText text={notice} /><ErrorText text={error === notice ? '' : error} /><button className="primary wide" disabled={busy || pending} onClick={() => { if (busy || pending) return; setBusy(true); setError(''); void recover().then(recovered).catch(problem => { setError(problem instanceof Error ? problem.message : 'Could not check the saved result'); setBusy(false); }); }}>{busy ? 'Checking saved result…' : 'Check saved result'}</button></div>;
+  return <StatusPanel tone="warning" title="May already be saved" heading="p" summary="This form was submitted here or in another tab and may already have been saved. Check the saved result before editing it or starting another." className="draft-recovery">
+    <ErrorText text={notice} />
+    <ErrorText text={error === notice ? '' : error} />
+    <button type="button" className="primary wide" disabled={busy || pending} onClick={() => { if (busy || pending) return; setBusy(true); setError(''); void recover().then(recovered).catch(problem => { setError(problem instanceof Error ? problem.message : 'Could not check the saved result'); setBusy(false); }); }}>{busy ? 'Checking saved result…' : 'Check saved result'}</button>
+  </StatusPanel>;
 }
 export function useFormBusy(busy: boolean) {
   const setBusy = useClient().setFormBusy;
   useLayoutEffect(() => { setBusy(busy); return () => setBusy(false); }, [busy, setBusy]);
+}
+export type StatusSurface = 'shell' | 'workspace' | 'sheet' | 'auth';
+let pressedTarget: Element | null = null;
+let pressReleaseTimer = 0;
+const pressListeners = new Set<() => void>();
+let lastStorageError = '';
+
+function notifyPressListeners() {
+  for (const listener of [...pressListeners]) listener();
+}
+function clearPressedTarget() {
+  pressReleaseTimer = 0;
+  if (!pressedTarget) return;
+  pressedTarget = null;
+  notifyPressListeners();
+}
+function schedulePressedRelease() {
+  if (!pressedTarget || pressReleaseTimer) return;
+  pressReleaseTimer = window.setTimeout(clearPressedTarget, 0);
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  const targetElement = (target: EventTarget | null) =>
+    target instanceof Element ? target : target instanceof Node ? target.parentElement : document.documentElement;
+  window.addEventListener('pointerdown', event => {
+    if (pressReleaseTimer) { window.clearTimeout(pressReleaseTimer); pressReleaseTimer = 0; }
+    pressedTarget = targetElement(event.target);
+  }, true);
+  window.addEventListener('touchstart', event => {
+    if (pressReleaseTimer) { window.clearTimeout(pressReleaseTimer); pressReleaseTimer = 0; }
+    if (!pressedTarget) pressedTarget = targetElement(event.target);
+  }, true);
+  for (const type of ['pointerup', 'pointercancel', 'touchend', 'touchcancel']) {
+    window.addEventListener(type, schedulePressedRelease, true);
+  }
+  window.addEventListener('blur', clearPressedTarget);
+  window.addEventListener('pb-storage-error', event => {
+    lastStorageError = (event as CustomEvent<string>).detail || 'Local storage is unavailable.';
+  });
+  window.addEventListener('pb-storage-saved', () => { lastStorageError = ''; });
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') clearPressedTarget(); });
+  }
+}
+export function isPointerPressed(): boolean {
+  if (pressedTarget && !pressedTarget.isConnected) {
+    pressedTarget = null;
+    if (!pressReleaseTimer && typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+      pressReleaseTimer = window.setTimeout(() => { pressReleaseTimer = 0; notifyPressListeners(); }, 0);
+    }
+  }
+  return pressedTarget !== null;
+}
+// Hold in-flow status changes above a pressed control until pointerup/click finishes so an async notice never shifts the target under a tap.
+export function useHoldOutsidePress<T>(surface: StatusSurface, value: T): T {
+  const shown = useRef(value);
+  const deferred = useRef(false);
+  const [, setTick] = useState(0);
+  const holding = isPointerPressed() && !pressedTarget?.closest(`[data-status-surface="${surface}"]`);
+  if (!holding) {
+    shown.current = value;
+    deferred.current = false;
+  } else {
+    deferred.current = true;
+  }
+  useEffect(() => {
+    const flush = () => {
+      if (!deferred.current) return;
+      deferred.current = false;
+      setTick(value => value + 1);
+    };
+    pressListeners.add(flush);
+    return () => { pressListeners.delete(flush); };
+  }, []);
+  return shown.current;
+}
+export function StatusPanel({
+  tone = 'warning',
+  title,
+  heading = 'h2',
+  summary,
+  role,
+  ariaLive,
+  ariaLabel,
+  testId,
+  className = '',
+  children,
+}: {
+  tone?: 'warning' | 'danger' | 'accent';
+  title?: string;
+  heading?: 'h1' | 'h2' | 'h3' | 'p';
+  summary?: ReactNode;
+  role?: 'status' | 'alert';
+  ariaLive?: 'polite' | 'assertive';
+  ariaLabel?: string;
+  testId?: string;
+  className?: string;
+  children?: ReactNode;
+}) {
+  const Heading = heading;
+  const content = <>
+    {title && <Heading className="status-panel-title">{title}</Heading>}
+    {summary && <p className="status-panel-summary">{summary}</p>}
+    {children}
+  </>;
+  const props = {
+    className: `status-panel ${className}`.trim(),
+    'data-tone': tone,
+    role,
+    'aria-live': ariaLive,
+    'aria-label': ariaLabel,
+    'data-testid': testId,
+  };
+  return ariaLabel ? <section {...props}>{content}</section> : <div {...props}>{content}</div>;
 }
 export function storageFailure(problem: unknown) { window.dispatchEvent(new CustomEvent('pb-storage-error', { detail: problem instanceof Error ? problem.message : 'Local storage is unavailable' })); }
 const recoveryFieldLabels: Record<string, string> = { amount: 'Amount', amount_minor: 'Amount in minor units', player_id: 'Player ID', name: 'Name', display_name: 'Player name', new_player_name: 'New player name', search: 'Player search', played_on: 'Session date', currency: 'Currency', location: 'Location', game: 'Game', blind: 'Big blind', big_blind_minor: 'Big blind in minor units', reason: 'Reason', start: 'Started at', end: 'Ended at', started_at: 'Started at', ended_at: 'Ended at', time: 'Entry time', occurred_at: 'Entry time', method: 'Payment method', paid_now: 'Paid now', note: 'Note', kind: 'Entry kind', action: 'Sharing action', expected_revision: 'Expected session revision', accept_discrepancy_minor: 'Accepted discrepancy in minor units', replacement_amount_minor: 'Replacement amount in minor units', replacement_method: 'Replacement method', replacement_occurred_at: 'Replacement entry time' };
@@ -400,22 +517,23 @@ function RecoveredDraftEditor({ recovery, busy, act }: { recovery: RecoveredDraf
     const accepted = action !== 'discard' || !recovery.uncertain || window.confirm('This operation may already exist on the server. Discarding this draft does not undo a saved operation. Re-entering it may record it twice. Discard anyway?');
     if (accepted) void act(recovery, action, accepted, draft.withSnapshot);
   }
-  return <details className="warning recovered-editor" data-testid="recovered-draft"><summary>Review recovered edit</summary><h3 className="recovered-title">{recovery.label}</h3><p>Check the game for an earlier save before resubmitting. Your edits are saved on this device as you type.</p>{fields.map(([key, field]) => {
+  return <details className="recovered-item recovered-editor" data-testid="recovered-draft"><summary>Review recovered edit</summary><h3 className="recovered-title">{recovery.label}</h3><p className="status-panel-summary">Check the game for an earlier save before resubmitting. Your edits are saved on this device as you type.</p><FieldGroup>{fields.map(([key, field]) => {
     const label = recoveryFieldLabels[key] ?? key.replaceAll('_', ' ');
     const change = (next: unknown) => draft.update({ ...value, [key]: next });
     const disabled = busy || !draft.ready || draft.submitted || draft.reviewRequired;
-    if (existingPlayer && key === 'player_id') return <label key={key}>Player<select value={String(field)} onChange={event => change(event.target.value)} disabled={disabled}>{!roster.some(player => player.id === field) && <option value={String(field)}>Saved player</option>}{roster.map(player => <option key={player.id} value={player.id}>{player.display_name}</option>)}</select></label>;
+    if (existingPlayer && key === 'player_id') return <ReadingField key={key} label="Player"><select value={String(field)} onChange={event => change(event.target.value)} disabled={disabled}>{!roster.some(player => player.id === field) && <option value={String(field)}>Saved player</option>}{roster.map(player => <option key={player.id} value={player.id}>{player.display_name}</option>)}</select></ReadingField>;
     const options = key === 'kind' ? recoveryKindOptions : key === 'method' || key === 'replacement_method' ? recoveryMethodOptions : null;
-    if (options && typeof field === 'string' && options.includes(field)) return <label key={key}>{label}<select value={field} onChange={event => change(event.target.value)} disabled={disabled}>{options.map(option => <option key={option} value={option}>{recoveryValueLabels[option]}</option>)}</select></label>;
+    if (options && typeof field === 'string' && options.includes(field)) return <ReadingField key={key} label={label}><select value={field} onChange={event => change(event.target.value)} disabled={disabled}>{options.map(option => <option key={option} value={option}>{recoveryValueLabels[option]}</option>)}</select></ReadingField>;
     if (typeof field === 'boolean') return <label key={key} className="check"><input type="checkbox" checked={field} onChange={event => change(event.target.checked)} disabled={disabled} />{label}</label>;
-    return <label key={key}>{label}{typeof field === 'boolean' ? <input type="checkbox" checked={field} onChange={event => change(event.target.checked)} disabled={disabled} /> : field !== null && typeof field === 'object' ? <textarea value={json?.[key] ?? JSON.stringify(field)} onChange={event => draft.update({ ...value, __recovery_json: { ...json, [key]: event.target.value } })} disabled={disabled} /> : <input value={String(field ?? '')} onChange={event => change(typeof field === 'number' ? Number(event.target.value) : event.target.value === '' && field === null ? null : event.target.value)} disabled={disabled} />}</label>;
-  })}{recovery.request_error?.includes('currency is unavailable') && <><label>Session currency<select value={String(value.__recovery_currency ?? recovery.currency ?? '')} onChange={event => draft.update({ ...value, __recovery_currency: event.target.value })} disabled={busy || !draft.ready || draft.reviewRequired}><option value="">Choose the game's currency</option>{['USD', 'JPY', 'CAD', 'EUR', 'GBP', 'SGD', 'HKD', 'AUD'].map(currency => <option key={currency}>{currency}</option>)}</select></label><p className="hint">Choose the original session currency, then save this draft to review its amount before resubmitting.</p></>}{!recovery.request && <p>{recovery.request_error ?? 'The original request is unavailable. You can review, edit, copy, or discard these saved fields.'}</p>}<ErrorText text={draft.error || rosterError} /><div className="recovered-actions">{draft.reviewRequired && <button type="button" disabled={busy} onClick={draft.acknowledgeReview}>Review saved draft</button>}<button type="button" disabled={busy || !draft.ready || draft.submitted || draft.reviewRequired} onClick={() => run('save')}>Save recovered draft</button>{recovery.request && <button type="button" disabled={busy || !draft.ready || draft.submitted || draft.reviewRequired} onClick={() => run('submit')}>Resubmit recovered draft</button>}<button type="button" disabled={busy || !draft.ready || draft.submitted} onClick={() => run('discard')}>Discard recovered draft</button></div></details>;
+    return <ReadingField key={key} label={label}>{field !== null && typeof field === 'object' ? <textarea value={json?.[key] ?? JSON.stringify(field)} onChange={event => draft.update({ ...value, __recovery_json: { ...json, [key]: event.target.value } })} disabled={disabled} /> : <input value={String(field ?? '')} onChange={event => change(typeof field === 'number' ? Number(event.target.value) : event.target.value === '' && field === null ? null : event.target.value)} disabled={disabled} />}</ReadingField>;
+  })}{recovery.request_error?.includes('currency is unavailable') && <><ReadingField label="Session currency"><select value={String(value.__recovery_currency ?? recovery.currency ?? '')} onChange={event => draft.update({ ...value, __recovery_currency: event.target.value })} disabled={busy || !draft.ready || draft.reviewRequired}><option value="">Choose the game's currency</option>{['USD', 'JPY', 'CAD', 'EUR', 'GBP', 'SGD', 'HKD', 'AUD'].map(currency => <option key={currency}>{currency}</option>)}</select></ReadingField><p className="hint">Choose the original session currency, then save this draft to review its amount before resubmitting.</p></>}</FieldGroup>{!recovery.request && <p className="status-panel-summary">{recovery.request_error ?? 'The original request is unavailable. You can review, edit, copy, or discard these saved fields.'}</p>}<ErrorText text={draft.error || rosterError} /><div className="recovered-actions status-actions">{draft.reviewRequired && <button type="button" disabled={busy} onClick={draft.acknowledgeReview}>Review saved draft</button>}<button type="button" disabled={busy || !draft.ready || draft.submitted || draft.reviewRequired} onClick={() => run('save')}>Save recovered draft</button>{recovery.request && <button type="button" disabled={busy || !draft.ready || draft.submitted || draft.reviewRequired} onClick={() => run('submit')}>Resubmit recovered draft</button>}<button type="button" className="danger" disabled={busy || !draft.ready || draft.submitted} onClick={() => run('discard')}>Discard recovered draft</button></div></details>;
 }
 
-export function DraftSaveStatus() {
+export function DraftSaveStatus({ surface = 'workspace' }: { surface?: StatusSurface }) {
   const account = useContext(ClientContext);
   const bankerId = account?.banker?.id;
   const [failed, setFailed] = useState(draftSaveFailed);
+  const [storageError, setStorageError] = useState(() => draftSaveFailed() ? lastStorageError : '');
   const [notices, setNotices] = useState<DraftConflictError[]>([]);
   const [recoveries, setRecoveries] = useState<RecoveredDraft[]>([]);
   const [recoveryError, setRecoveryError] = useState('');
@@ -425,13 +543,30 @@ export function DraftSaveStatus() {
     alive.current = true;
     let revision = 0;
     const refresh = () => {
-      setFailed(draftSaveFailed()); setNotices(bankerId ? draftConflictNotices(bankerId) : []);
+      const hasFailed = draftSaveFailed();
+      setFailed(hasFailed);
+      if (!hasFailed) { lastStorageError = ''; setStorageError(''); }
+      else if (lastStorageError) setStorageError(lastStorageError);
+      setNotices(bankerId ? draftConflictNotices(bankerId) : []);
       const version = ++revision;
       if (!bankerId) { setRecoveries([]); return; }
       void listRecoveredDrafts(bankerId).then(next => { if (alive.current && version === revision && account?.isCurrent?.() !== false) setRecoveries(next); }).catch(problem => { if (alive.current && version === revision) setRecoveryError(problem instanceof Error ? problem.message : 'Could not load recovered edits'); });
     };
-    window.addEventListener('pb-data', refresh); refresh();
-    return () => { alive.current = false; revision++; window.removeEventListener('pb-data', refresh); };
+    const onStorageError = (event: Event) => {
+      const detail = (event as CustomEvent<string>).detail || 'Local storage is unavailable.';
+      if (draftSaveFailed()) setStorageError(detail);
+    };
+    const onStorageSaved = () => setStorageError('');
+    window.addEventListener('pb-data', refresh);
+    window.addEventListener('pb-storage-error', onStorageError);
+    window.addEventListener('pb-storage-saved', onStorageSaved);
+    refresh();
+    return () => {
+      alive.current = false; revision++;
+      window.removeEventListener('pb-data', refresh);
+      window.removeEventListener('pb-storage-error', onStorageError);
+      window.removeEventListener('pb-storage-saved', onStorageSaved);
+    };
   }, [bankerId]);
   async function resolve(recovery: RecoveredDraft, useRecovered: boolean) {
     const current = () => alive.current && account?.isCurrent?.() !== false && recovery.key.startsWith(`${bankerId}/`);
@@ -472,9 +607,26 @@ export function DraftSaveStatus() {
     }
   }
   const visible = notices.filter(notice => bankerId && notice.key.startsWith(`${bankerId}/`));
-  return <>{visible.length > 0 && <div className="warning" role="status" aria-live="polite" data-testid="draft-conflict-notice">{visible.map(notice => <p key={notice.key}>{notice.message}</p>)}<button type="button" onClick={() => { if (account?.isCurrent?.() === false) return; for (const notice of visible) dismissDraftConflict(notice); }}>Dismiss draft change notice</button></div>}
-    {recoveries.length > 0 && <section aria-label="Needs review"><h2>Needs review</h2>{recoveries.filter(recovery => bankerId && recovery.key.startsWith(`${bankerId}/`)).map(recovery => recovery.collision ? <details className="warning" key={recovery.key} data-testid="recovered-draft"><summary>Review recovered edit</summary><p>A saved draft and your recovered edit are both kept. Check the game for an earlier save before choosing.</p><h3>Saved draft</h3><RecoveredDraftFields value={recovery.source_value} /><h3>Your recovered edit</h3><RecoveredDraftFields value={recovery.value} /><button type="button" disabled={busy} onClick={() => { void resolve(recovery, true); }}>Use recovered edit</button><button type="button" disabled={busy} onClick={() => { void resolve(recovery, false); }}>Keep saved edit</button></details> : <RecoveredDraftEditor key={recovery.key} recovery={recovery} busy={busy} act={edit} />)}</section>}
-    <ErrorText text={recoveryError} />{failed && <div className="warning" role="status" aria-live="polite"><p>Not saved on this device. Keep this page open until your draft is saved or explicitly discarded.</p><button type="button" disabled={busy} onClick={() => { setBusy(true); void flushDraftWrites().then(() => window.dispatchEvent(new Event('pb-storage-saved'))).catch(storageFailure).finally(() => setBusy(false)); }}>{busy ? 'Saving draft…' : 'Retry saving draft'}</button></div>}</>;
+  const ownedRecoveries = recoveries.filter(recovery => bankerId && recovery.key.startsWith(`${bankerId}/`));
+  const shown = useHoldOutsidePress(surface, { failed, storageError, visible, ownedRecoveries, recoveryError });
+  if (!shown.visible.length && !shown.ownedRecoveries.length && !shown.recoveryError && !shown.failed) return null;
+  return <>
+    {shown.visible.length > 0 && <StatusPanel tone="warning" role="status" ariaLive="polite" testId="draft-conflict-notice">
+      {shown.visible.map(notice => <p key={notice.key}>{notice.message}</p>)}
+      <div className="status-actions"><button type="button" onClick={() => { if (account?.isCurrent?.() === false) return; for (const notice of shown.visible) dismissDraftConflict(notice); }}>Dismiss draft change notice</button></div>
+    </StatusPanel>}
+    {(shown.ownedRecoveries.length > 0 || shown.recoveryError) && <StatusPanel tone="warning" title="Needs review" ariaLabel="Needs review" className="needs-review">
+      {shown.ownedRecoveries.map(recovery => recovery.collision
+        ? <details className="recovered-item" key={recovery.key} data-testid="recovered-draft"><summary>Review recovered edit</summary><p className="status-panel-summary">A saved draft and your recovered edit are both kept. Check the game for an earlier save before choosing.</p><h3>Saved draft</h3><RecoveredDraftFields value={recovery.source_value} /><h3>Your recovered edit</h3><RecoveredDraftFields value={recovery.value} /><div className="recovered-actions status-actions"><button type="button" disabled={busy} onClick={() => { void resolve(recovery, true); }}>Use recovered edit</button><button type="button" disabled={busy} onClick={() => { void resolve(recovery, false); }}>Keep saved edit</button></div></details>
+        : <RecoveredDraftEditor key={recovery.key} recovery={recovery} busy={busy} act={edit} />)}
+      <ErrorText text={shown.recoveryError} />
+    </StatusPanel>}
+    {shown.failed && <StatusPanel tone="warning" role="status" ariaLive="polite">
+      <p>Not saved on this device. Keep this page open until your draft is saved or explicitly discarded.</p>
+      <ErrorText text={shown.storageError} />
+      <div className="status-actions"><button type="button" disabled={busy} onClick={() => { setBusy(true); setStorageError(''); void flushDraftWrites().then(() => window.dispatchEvent(new Event('pb-storage-saved'))).catch(problem => { setStorageError(problem instanceof Error ? problem.message : 'Local storage is unavailable'); storageFailure(problem); }).finally(() => setBusy(false)); }}>{busy ? 'Saving draft…' : 'Retry saving draft'}</button></div>
+    </StatusPanel>}
+  </>;
 }
 export function ErrorText({ text, id }: { text: string; id?: string }) { return text ? <p id={id} role="alert" aria-live="polite" className="error" tabIndex={-1}>{text}</p> : null; }
 const externalTriggerSelector = 'button,a[href],summary,input,select,textarea,[tabindex]:not([tabindex^="-"])';
@@ -965,12 +1117,13 @@ export function Sheet({ title, children, close, closeLabel = 'Cancel', className
       }
     };
   }, []);
+  const sheetUpdateBanner = useHoldOutsidePress('sheet', updateBanner);
   const closeButton = <button type="button" className="icon-button sheet-close" aria-label={className.includes('money-sheet') ? closeLabel : 'Close sheet'} title={closeLabel} disabled={busy} onClick={close}><CloseIcon /></button>;
   return <div className="sheet-backdrop"><div className={`sheet ${className}`} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={ref}>
     <header className="sheet-header"><h2>{title}</h2>{!hideClose && closeButton}</header>
     <div className="sheet-fields">
       <h2 className="sheet-flow-title">{title}</h2>
-      <div className="sheet-status">{updateBanner}<DraftSaveStatus /></div>
+      <div className="sheet-status" data-status-surface="sheet">{sheetUpdateBanner}<DraftSaveStatus surface="sheet" /></div>
       <fieldset className="sheet-controls" disabled={busy}>{children}</fieldset>
     </div>
   </div></div>;
