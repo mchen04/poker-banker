@@ -1,5 +1,3 @@
-style.css .account-name strong { font-weight: 600 }
-style.css .account-section { border-top: 1px solid var(--line) }
 style.css .action-grid .payment-action.collect { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--outstanding) 55%, transparent) }
 style.css .action-grid .payment-action.pay { box-shadow: inset 0 0 0 1px var(--owe-border) }
 style.css .action-grid button { min-height: 48px }
@@ -61,7 +59,6 @@ style.css .count-stepper { border: 1px solid var(--line-strong) }
 style.css .denomination-field input { padding: 8px var(--space-2); border: 1px solid var(--line-strong); font-size: 1rem }
 style.css .draft-recovery .draft-recovery-title { font-weight: 650 }
 style.css .draft-recovery { border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent) }
-style.css .empty-row { min-height: 64px }
 style.css .entry-amount { font-weight: 500 }
 style.css .entry-amount.entry-cash { font-weight: 700 }
 style.css .entry-list li + li { border-top: 1px solid var(--line) }
@@ -107,7 +104,6 @@ style.css .money-player { font-weight: 650 }
 style.css .outbox h2::before { width: 8px; height: 8px }
 style.css .outbox li { border-top: 1px solid var(--line) }
 style.css .outbox { border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent) }
-style.css .outstanding-balances strong { font-weight: 650 }
 style.css .payment-default { font-weight: 600 }
 style.css .payment-methods .paid-toggle { gap: 2px; padding: 2px; box-shadow: inset 0 0 0 1px var(--control-border) }
 style.css .payment-methods button { font-weight: 500 }
@@ -189,17 +185,6 @@ style.css .report-groups { grid-template-columns: repeat(auto-fit, minmax(5.5em,
 style.css .report-heading .icon-button { margin-left: -12px }
 style.css .report-heading h1 { padding: 6px 0 }
 style.css .report-summary { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)) }
-style.css .roster-list li + li { border-top: 1px solid var(--line) }
-style.css .roster-list li:first-child > .roster-row { border-top-left-radius: calc(var(--radius-card) - 1px); border-top-right-radius: calc(var(--radius-card) - 1px) }
-style.css .roster-list li:last-child > .roster-row { border-bottom-left-radius: calc(var(--radius-card) - 1px); border-bottom-right-radius: calc(var(--radius-card) - 1px) }
-style.css .roster-list { border: 1px solid var(--line) }
-style.css .roster-list.skeleton li { min-height: 56px }
-style.css .roster-name strong { font-weight: 600 }
-style.css .roster-owing { margin-top: 2px }
-style.css .roster-results { font-weight: 650 }
-style.css .roster-row > .icon { width: 18px; height: 18px }
-style.css .roster-row { min-height: 64px; font-weight: 400 }
-style.css .search-field.roster-search { padding-left: 42px; icon.svg width: 18; icon.svg height: 18; icon.svg stroke: #9aa79f; icon.svg stroke-width: 2; background-position: 14px center }
 style.css .section-heading .count, .activity h2 .count { font-weight: 500 }
 style.css .segmented button { min-width: 44px }
 style.css .segmented button:focus-visible { z-index: 1 }

@@ -4,7 +4,7 @@ The roster shows finalized results and outstanding payments by currency. Player 
 
 ## Sub-features
 
-- `reports-roster` searches the reusable roster and opens detail.
+- `reports-roster` searches the reusable roster (immediate local filter, debounced authoritative search, `Clear search` and `Retry`, same-name ID disambiguation, neutral multi-currency finalized net separate from per-currency `Owes bank` / `Bank owes` lines) and opens detail.
 - `reports-rename-history` preserves IDs and past sessions after rename.
 - `reports-groupings` checks Overall, Location, Game, Weekday and Month.
 - `reports-filters` checks location, game, weekday, month, from and to filters.
