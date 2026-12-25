@@ -123,6 +123,7 @@
   --result: var(--text);
 
   --ledger-money-min: 5.5rem;
+  --metric-label-min: 8rem;
   --actions-w: 140px;
   --bar-action-w: 168px;
   --bar-button-min: 56px;
