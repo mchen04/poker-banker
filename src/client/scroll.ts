@@ -78,12 +78,22 @@ function parseReloadScroll(raw: string | null): ReloadScrollRecord | null {
   }
 }
 
-export function hasSavedReloadScroll(): boolean {
-  if (typeof sessionStorage === 'undefined') return false;
+// Even typeof sessionStorage invokes the Window getter and throws SecurityError on opaque origins or blocked storage.
+function reloadStorage(): Storage | null {
   try {
-    for (let i = 0; i < sessionStorage.length; i++) {
-      const key = sessionStorage.key(i);
-      if (key?.startsWith(RELOAD_SCROLL_PREFIX) && parseReloadScroll(sessionStorage.getItem(key))) return true;
+    return typeof sessionStorage === 'undefined' ? null : sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function hasSavedReloadScroll(): boolean {
+  const storage = reloadStorage();
+  if (!storage) return false;
+  try {
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
+      if (key?.startsWith(RELOAD_SCROLL_PREFIX) && parseReloadScroll(storage.getItem(key))) return true;
     }
   } catch {}
   return false;
@@ -102,37 +112,42 @@ export function prepareReloadScrollRestoration(): boolean {
 }
 
 export function readReloadScroll(scope: string): ReloadScrollRecord | null {
-  if (!scope || typeof sessionStorage === 'undefined') return null;
+  if (!scope) return null;
+  const storage = reloadStorage();
+  if (!storage) return null;
   try {
-    return parseReloadScroll(sessionStorage.getItem(reloadScrollKey(scope)));
+    return parseReloadScroll(storage.getItem(reloadScrollKey(scope)));
   } catch {
     return null;
   }
 }
 
 export function saveReloadScroll(scope: string, y: number, anchor?: ReloadScrollAnchor | null): void {
-  if (!scope || typeof sessionStorage === 'undefined') return;
+  if (!scope) return;
+  const storage = reloadStorage();
+  if (!storage) return;
   try {
     const key = reloadScrollKey(scope);
     if (!Number.isFinite(y) || y <= 1) {
-      sessionStorage.removeItem(key);
+      storage.removeItem(key);
       return;
     }
     const record: ReloadScrollRecord = anchor ? { y: Math.round(y), anchor } : { y: Math.round(y) };
-    sessionStorage.setItem(key, JSON.stringify(record));
+    storage.setItem(key, JSON.stringify(record));
   } catch {}
 }
 
 export function clearReloadScroll(scopePrefix?: string): void {
-  if (typeof sessionStorage === 'undefined') return;
+  const storage = reloadStorage();
+  if (!storage) return;
   try {
     const prefix = scopePrefix ? `${RELOAD_SCROLL_PREFIX}${scopePrefix}` : RELOAD_SCROLL_PREFIX;
     const keys: string[] = [];
-    for (let i = 0; i < sessionStorage.length; i++) {
-      const key = sessionStorage.key(i);
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
       if (key?.startsWith(prefix)) keys.push(key);
     }
-    for (const key of keys) sessionStorage.removeItem(key);
+    for (const key of keys) storage.removeItem(key);
   } catch {}
 }
 

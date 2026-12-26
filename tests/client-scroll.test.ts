@@ -214,6 +214,58 @@ describe('reload scroll persistence and anchor capture', () => {
     expect(fakeHistory.scrollRestoration).toBe('manual');
   });
 
+  it('ignores SecurityError when sessionStorage access is blocked at module load and runtime', async () => {
+    const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+    const fakeHistory = { scrollRestoration: 'auto' as 'auto' | 'manual' };
+    vi.stubGlobal('window', {});
+    vi.stubGlobal('history', fakeHistory);
+    Object.defineProperty(globalThis, 'sessionStorage', {
+      configurable: true,
+      get() {
+        throw new DOMException('The operation is insecure.', 'SecurityError');
+      },
+    });
+    try {
+      vi.resetModules();
+      const loaded = await import('../src/client/scroll.js');
+      expect(loaded.hasSavedReloadScroll()).toBe(false);
+      expect(loaded.prepareReloadScrollRestoration()).toBe(false);
+      expect(fakeHistory.scrollRestoration).toBe('auto');
+      expect(loaded.readReloadScroll('banker-a:session-1')).toBeNull();
+      expect(() => loaded.saveReloadScroll('banker-a:session-1', 1200)).not.toThrow();
+      expect(() => loaded.clearReloadScroll('banker-a:')).not.toThrow();
+      expect(() => loaded.clearReloadScroll()).not.toThrow();
+    } finally {
+      if (originalStorage) Object.defineProperty(globalThis, 'sessionStorage', originalStorage);
+      else Reflect.deleteProperty(globalThis, 'sessionStorage');
+      vi.resetModules();
+    }
+  });
+
+  it('degrades safely when sessionStorage is null and still prepares manual scroll restoration at module load when saved', async () => {
+    const fakeHistory = { scrollRestoration: 'auto' as 'auto' | 'manual' };
+    vi.stubGlobal('window', {});
+    vi.stubGlobal('history', fakeHistory);
+    vi.stubGlobal('sessionStorage', null);
+    expect(hasSavedReloadScroll()).toBe(false);
+    expect(prepareReloadScrollRestoration()).toBe(false);
+    expect(readReloadScroll('banker-a:session-1')).toBeNull();
+    expect(() => saveReloadScroll('banker-a:session-1', 1200)).not.toThrow();
+    expect(() => clearReloadScroll()).not.toThrow();
+    expect(fakeHistory.scrollRestoration).toBe('auto');
+
+    const storage = createMemoryStorage();
+    storage.setItem(`${RELOAD_SCROLL_PREFIX}banker-a:session-1`, JSON.stringify({ y: 900 }));
+    vi.stubGlobal('sessionStorage', storage);
+    try {
+      vi.resetModules();
+      await import('../src/client/scroll.js');
+      expect(fakeHistory.scrollRestoration).toBe('manual');
+    } finally {
+      vi.resetModules();
+    }
+  });
+
   it('binary-searches the first visible table row below scrollPaddingTop and skips unsafe ids', () => {
     const row = (attrs: Record<string, string>, top: number, bottom: number) => ({
       getAttribute: (name: string) => attrs[name] ?? null,
