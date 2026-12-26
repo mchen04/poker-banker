@@ -126,6 +126,12 @@ export default async function tour({ page, evidence, step }: RecipeContext) {
   await page.waitForTimeout(9000);
   await shoot(page, dir, '06-table-mixed-states');
   await shootDesktop(page, dir, '06-table-mixed-states');
+  await page.getByTestId('session-timer').click();
+  await shoot(page, dir, '06b-correct-times-sheet');
+  await dismiss(page);
+  await page.getByRole('button', { name: 'Share session', exact: true }).click();
+  await shoot(page, dir, '06c-share-sheet');
+  await dismiss(page);
   await page.getByTestId(`player-${players[2]!.id}`).click();
   await page.getByRole('dialog').getByTestId('player-payment-action').click();
   await shoot(page, dir, '07-payment-sheet');
@@ -154,7 +160,7 @@ export default async function tour({ page, evidence, step }: RecipeContext) {
   await page.getByRole('button', { name: 'Session menu', exact: true }).click();
   await shoot(page, dir, '10-session-menu');
   await dismiss(page);
-  await page.getByRole('button', { name: 'Switch session', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Table navigation', exact: true }).getByRole('button', { name: 'Sessions', exact: true }).click();
   await shoot(page, dir, '11-sessions-picker');
   await page.getByRole('button', { name: 'Back to table', exact: true }).click();
   const link = await share(page);

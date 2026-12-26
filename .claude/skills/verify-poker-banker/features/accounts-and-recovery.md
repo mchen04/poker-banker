@@ -104,7 +104,7 @@ export default async function ({ page, browser, baseURL, evidence, step }: Recip
 
 ## Gotchas
 
-- This recipe's secondary authentication contexts use desktop defaults. The selected mode applies to the primary harness page; these secondary screenshots do not prove phone or standalone layout. Use the ledger context drives for those layouts.
+- This recipe's secondary contexts inherit the active context's viewport and standalone flags through `newContextLike(page, browser, baseURL)` without sharing cookies. Run the ledger and mobile-UX recipes across `iphone-webkit`, `iphone-standalone` and `desktop-webkit` for full layout coverage.
 
 - The helper `createAccount` asserts the acknowledgement button is disabled, checks `I saved these codes`, and continues through the real UI. Its codes must not be logged.
 - Five failures lock the source IP as well as the username. Do not run a lockout experiment against a deployed shared IP. It requires a separate owned local instance and must run last because recovery shares the lockout window.

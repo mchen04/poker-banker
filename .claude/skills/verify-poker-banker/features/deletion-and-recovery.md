@@ -33,7 +33,7 @@ Preconditions:
 - **Run the journey.** The recipe lives in the skill's `scripts/` folder, so the mini runner syncs it:
   `.claude/skills/verify-poker-banker/scripts/verify.sh recipe .claude/skills/verify-poker-banker/scripts/deletions.ts --run RUN_ID --context iphone-webkit`
   Repeat with `--context iphone-standalone` and `--context desktop-webkit`.
-- **What it proves.** Exact `total_in_minor` before and after every delete, Undo and later Restore (including a $123,456,789.00 buy-in and a 31-character name), one offline delete that is excluded from totals, survives reload and syncs once, the Removed disclosure, the deleted session's viewer link showing "This viewer link is unavailable", Recently deleted for sessions and roster players, and the seated-player refusal.
+- **What it proves.** Exact `total_in_minor` before and after every delete, Undo and later Restore (including a $123,456,789.00 buy-in and a 31-character name), one offline delete that is excluded from totals, survives reload and syncs once, the Removed disclosure, the deleted session's viewer link showing "This viewer link isn’t available", Recently deleted for sessions and roster players, and the seated-player refusal.
 - **Evidence.** `steps.json` with a screenshot and ARIA snapshot per step, `deletions-proof.json` with the saved IDs and totals, and `deleted-session-viewer.png`. Seal with `evidence`, then `cleanup`.
 - **Focused test.** `e2e/deletions.spec.ts` covers the same four paths on a fresh account per test in all Playwright projects.
 - **Layout.** `scripts/tour.ts` captures every confirm, toast, Deleted row, Restore sheet, Removed disclosure and Recently deleted list at 393, 375 and 320 wide.
