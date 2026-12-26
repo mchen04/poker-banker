@@ -95,6 +95,32 @@ describe('HTTP boundaries', () => {
     await discoverAccount({ bootstrap: true });
     expect(submittedAt()).toBeNull();
   });
+  it('calibrates from live X-PB-Server-Now on 2xx mutation replies without trusting stale replay bodies or invalid headers', async () => {
+    const staleBodyTime = '2026-11-10T17:00:00.000Z';
+    const liveHeaderTime = '2026-11-10T18:00:00.000Z';
+    vi.useFakeTimers({ now: Date.parse(liveHeaderTime), toFake: ['Date', 'performance'] });
+    vi.stubGlobal('window', { setTimeout, clearTimeout });
+    const replayed = snapshot('1', staleBodyTime);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(replayed), {
+      headers: { 'Content-Type': 'application/json', 'X-PB-Banker-ID': 'client-owner', 'X-PB-Server-Now': liveHeaderTime },
+    })));
+    await client.api('/api/sessions', 'POST', { op_id: 'op-replay' });
+    expect(submittedAt()).toBe(liveHeaderTime);
+
+    resetEntryClock();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, {
+      status: 304,
+      headers: { 'X-PB-Banker-ID': 'client-owner', 'X-PB-Server-Now': liveHeaderTime },
+    })));
+    expect(await client.pollSession('/api/sessions/s', '1')).toBeUndefined();
+    expect(submittedAt()).toBeNull();
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(snapshot('1', liveHeaderTime)), {
+      headers: { 'Content-Type': 'application/json', 'X-PB-Banker-ID': 'client-owner', 'X-PB-Server-Now': 'not-a-timestamp' },
+    })));
+    await client.api('/api/sessions/s', 'GET');
+    expect(submittedAt()).toBe(liveHeaderTime);
+  });
 });
 
 describe('confirmed mutation rejection policy', () => {

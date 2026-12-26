@@ -34,6 +34,7 @@ export type AnyOpSpec =
 export type RunOpContext = {
   pool: Database; db?: Transaction; bankerId: string; source: OpSource;
   now?: string; idempotency?: { opId: string; request: unknown };
+  onServerNow?: (serverNow: string) => void;
 };
 
 const groupOf = (name: string) => name.split('.')[0] as OpGroup;

@@ -57,11 +57,13 @@ export async function runOp<K extends OpName>(ctx: RunOpContext, name: K, rawInp
     return await op.run({ pool: ctx.pool, bankerId: ctx.bankerId, source: ctx.source, now: ctx.now }, input) as OpOutput<K>;
   }
   const exec = (db: Transaction) => op.run({ db, bankerId: ctx.bankerId, source: ctx.source, now: ctx.now }, input);
-  const output = ctx.db
-    ? await exec(ctx.db)
-    : ctx.idempotency
-      ? (await command(ctx.pool, ctx.bankerId, ctx.idempotency.opId, ctx.idempotency.request, exec)).body
-      : await transaction(ctx.pool, exec);
+  let output: unknown;
+  if (ctx.db) output = await exec(ctx.db);
+  else if (ctx.idempotency) {
+    const saved = await command(ctx.pool, ctx.bankerId, ctx.idempotency.opId, ctx.idempotency.request, exec);
+    ctx.onServerNow?.(saved.serverNow);
+    output = saved.body;
+  } else output = await transaction(ctx.pool, exec);
   return (ctx.source === 'assistant' ? sanitizeForAssistant(output) : output) as OpOutput<K>;
 }
 

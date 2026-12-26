@@ -132,15 +132,17 @@ export async function command<T>(pool: Database, banker: string, op: string, req
   const hash = createHash('sha256').update(canonical(request)).digest();
   return transaction(pool, async db => {
     await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`${banker}/${op}`]);
-    const prior = await db.query<{ request_hash: Buffer; response: T; status: number }>(
-      'SELECT request_hash, response, status FROM idempotency_keys WHERE banker_id = $1 AND key = $2', [banker, op]);
+    const prior = await db.query<{ request_hash: Buffer; response: T; status: number; server_now: string }>(
+      `SELECT request_hash, response, status, ${isoTime('clock_timestamp()')} AS server_now FROM idempotency_keys WHERE banker_id = $1 AND key = $2`, [banker, op]);
     if (prior.rows[0]) {
       if (!prior.rows[0].request_hash.equals(hash)) conflict('idempotency_mismatch', 'This operation ID was already used for another request');
-      return { body: prior.rows[0].response, status: prior.rows[0].status };
+      return { body: prior.rows[0].response, status: prior.rows[0].status, serverNow: prior.rows[0].server_now };
     }
     const response = await write(db);
-    const saved = await db.query<{ response: T; status: number }>('INSERT INTO idempotency_keys(banker_id,key,request_hash,response,status) VALUES ($1,$2,$3,$4,200) RETURNING response, status', [banker, op, hash, JSON.stringify(response)]);
-    return { body: saved.rows[0]!.response, status: saved.rows[0]!.status };
+    const saved = await db.query<{ response: T; status: number; server_now: string }>(
+      `INSERT INTO idempotency_keys(banker_id,key,request_hash,response,status) VALUES ($1,$2,$3,$4,200) RETURNING response, status, ${isoTime('clock_timestamp()')} AS server_now`,
+      [banker, op, hash, JSON.stringify(response)]);
+    return { body: saved.rows[0]!.response, status: saved.rows[0]!.status, serverNow: saved.rows[0]!.server_now };
   });
 }
 
