@@ -107,6 +107,49 @@
         }
       })();
     </script>
+    <script>
+      (() => {
+        if (typeof fetch !== 'function' || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+        let path = '';
+        if (location.pathname.startsWith('/v/')) {
+          const token = location.pathname.split('/')[2];
+          if (token) path = '/api/view/' + token;
+        } else {
+          let session = new URLSearchParams(location.search).get('session');
+          if (!session) {
+            try {
+              const saved = JSON.parse(localStorage.getItem('pb-banker') || 'null');
+              if (saved && typeof saved.id === 'string' && saved.id) {
+                session = localStorage.getItem('pb-session-' + saved.id);
+              }
+            } catch {}
+          }
+          const params = new URLSearchParams({ bootstrap: '1' });
+          if (session) params.set('session', session);
+          path = '/api/auth/me?' + params.toString();
+        }
+        if (!path) return;
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const entry = {
+          path,
+          startedAt: Date.now(),
+          respondedAt: 0,
+          abort: () => { try { controller?.abort(); } catch {} },
+          promise: null,
+        };
+        entry.promise = fetch(path, {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          ...(controller ? { signal: controller.signal } : {}),
+        }).then(
+          response => { entry.respondedAt = Date.now(); return response; },
+          error => { entry.respondedAt = Date.now(); throw error; },
+        );
+        entry.promise.catch(() => {});
+        window.__pbEarlyFetch = entry;
+      })();
+    </script>
     <title>Justin's poker banker</title>
   </head>
   <body>

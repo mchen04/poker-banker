@@ -1,7 +1,7 @@
 import { Activity, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { currentTableScroll, rememberTableScroll, setAppSheetOpen } from './scroll';
 import type { SessionState } from '../domain/session';
-import { bankerClient, beginReadCacheFetch, blockBankerWork, clearBankerData, clearBankerMirror, clearBankerSnapshots, clearStoredBanker, commitReadCacheFetch, deleteSnapshot, discoverAccount, discardItem, draftKey, draftSaveFailed, enqueuedAt, evictSessionFromCache, hydrateBankerMirror, isDraftSubmissionInFlight, isMirrorHydrated, isProvenNotApplied, normalizeSessionSummary, outboxUncertain, invalidateBankerWork, listDeletedSessions, listOutbox, listRecoveredDrafts, listSubmittedDrafts, listSnapshots, patchPlayersCacheOnRestore, patchRenamedPlayer, peekBankerWork, peekOutbox, peekRecoveredDrafts, peekSnapshot, peekSubmittedDrafts, pendingNoticeDelay, pollSession, prefetchBankerCaches, readBankerWork, readDraft, readSnapshot, renamePlayerInSessionState, replaySubmittedDraft, requestPersistence, resumeBankerWork, retryItem, seedSessionsFromBootstrap, SESSIONS_CACHE_KEY, storeSnapshot, storedBankerId, syncOutbox, syncSessionStateToCache, verifyBankerWork, warmStorage, type AccountSessions, type Banker, type BankerWork, type DraftCursor, type MinimalPlayer, type OutboxItem, type SubmittedDraft } from './data';
+import { bankerClient, beginReadCacheFetch, blockBankerWork, clearBankerData, clearBankerMirror, clearBankerSnapshots, clearColdBoot, clearStoredBanker, commitReadCacheFetch, deleteSnapshot, deleteViewerSnapshot, discoverAccount, discardItem, draftKey, draftSaveFailed, enqueuedAt, evictSessionFromCache, hydrateBankerMirror, isDraftSubmissionInFlight, isMirrorHydrated, isProvenNotApplied, newerSnapshot, normalizeSessionSummary, outboxUncertain, invalidateBankerWork, listDeletedSessions, listOutbox, listRecoveredDrafts, listSubmittedDrafts, listSnapshots, patchPlayersCacheOnRestore, patchRenamedPlayer, peekBankerWork, peekColdBoot, peekOutbox, peekRecoveredDrafts, peekSnapshot, peekSubmittedDrafts, pendingNoticeDelay, pollSession, prefetchBankerCaches, readBankerWork, readDraft, readSnapshot, readViewerSnapshot, renamePlayerInSessionState, replaySubmittedDraft, requestPersistence, resumeBankerWork, retryItem, seedSessionsFromBootstrap, SESSIONS_CACHE_KEY, storeSnapshot, storedBanker, storedBankerId, storedSessionId, storeViewerSnapshot, syncOutbox, syncSessionStateToCache, verifyBankerWork, warmStorage, type AccountSessions, type Banker, type BankerWork, type ColdBootState, type DraftCursor, type MinimalPlayer, type OutboxItem, type SubmittedDraft } from './data';
 import { TableNavigation, useShellClearance } from './views/Navigation';
 import { usePwaUpdate } from './pwa';
 import { createSessionRefresh } from './session-refresh';
@@ -58,17 +58,30 @@ function deletionReceipt(item: OutboxItem, receipt: SessionState): Deletion | nu
 }
 
 const initialInlineFormStatus: SessionFormStatus = { phase: 'restoring', ready: false, busy: false, canSubmit: false };
-const viewerToken = location.pathname.startsWith('/v/') ? location.pathname.split('/')[2] : null;
+const STALLED_SERVER_NOTICE_MS = 1500;
+const viewerToken = location.pathname.startsWith('/v/') ? location.pathname.split('/')[2] || null : null;
 export function App() {
-  const [banker, setBanker] = useState<Banker | null>(null);
-  const [checking, setChecking] = useState(!viewerToken);
+  const initialBoot = useRef<ColdBootState | undefined>(undefined);
+  if (initialBoot.current === undefined) initialBoot.current = peekColdBoot();
+  const bootBanker = !viewerToken && initialBoot.current?.kind === 'banker' ? initialBoot.current : null;
+  const bootViewer = viewerToken && initialBoot.current?.kind === 'viewer' && initialBoot.current.token === viewerToken ? initialBoot.current : null;
+  const [banker, setBanker] = useState<Banker | null>(() => bootBanker?.banker ?? null);
+  const [booting, setBooting] = useState(() => !viewerToken && !bootBanker);
+  const [authPending, setAuthPending] = useState(() => !viewerToken);
+  const [authVerified, setAuthVerified] = useState(false);
   const [viewerRevoked, setViewerRevoked] = useState(false);
+  const viewerRevokedRef = useRef(viewerRevoked);
+  viewerRevokedRef.current = viewerRevoked;
+  const [viewerRefreshed, setViewerRefreshed] = useState(false);
   const [viewerSyncError, setViewerSyncError] = useState('');
+  const [viewerStalled, setViewerStalled] = useState(false);
+  const [serverSyncError, setServerSyncError] = useState('');
+  const [serverStalled, setServerStalled] = useState(false);
   const [online, setOnline] = useState(navigator.onLine);
-  const [sessionId, setSessionId] = useState<string | null>(new URLSearchParams(location.search).get('session'));
-  const [state, setState] = useState<SessionState | null>(null);
-  const [pending, setPending] = useState<OutboxItem[]>([]);
-  const [submittedForms, setSubmittedForms] = useState<SubmittedDraft[]>([]);
+  const [sessionId, setSessionId] = useState<string | null>(() => bootBanker?.sessionId ?? new URLSearchParams(location.search).get('session'));
+  const [state, setState] = useState<SessionState | null>(() => bootBanker?.snapshot ?? bootViewer?.snapshot ?? null);
+  const [pending, setPending] = useState<OutboxItem[]>(() => (bootBanker ? peekOutbox(bootBanker.banker.id) : null) ?? []);
+  const [submittedForms, setSubmittedForms] = useState<SubmittedDraft[]>(() => (bootBanker ? peekSubmittedDrafts(bootBanker.banker.id) : null) ?? []);
   const [checkingForm, setCheckingForm] = useState(false);
   const [formsRevision, setFormsRevision] = useState(0);
   const [sheet, setSheet] = useState<SheetState>(null);
@@ -142,7 +155,7 @@ export function App() {
   const [outboxError, setOutboxError] = useState('');
   const [submittedFormError, setSubmittedFormError] = useState('');
   const [updateError, setUpdateError] = useState('');
-  const [lastUpdated, setLastUpdated] = useState<string | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<string | null>(() => bootViewer?.savedAt ?? null);
   const [loggingOut, setLoggingOut] = useState(false);
   const [accountChanged, setAccountChanged] = useState(false);
   const [reloadingAccount, setReloadingAccount] = useState(false);
@@ -151,8 +164,8 @@ export function App() {
   const [authCodesVisible, setAuthCodesVisible] = useState(false);
   const [sessionsResolved, setSessionsResolved] = useState(false);
   const [hasDeletedSessions, setHasDeletedSessions] = useState(false);
-  const [recoveredCount, setRecoveredCount] = useState(0);
-  const [workState, setWorkState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [recoveredCount, setRecoveredCount] = useState(() => (bootBanker ? peekRecoveredDrafts(bootBanker.banker.id)?.length : null) ?? 0);
+  const [workState, setWorkState] = useState<'loading' | 'ready' | 'error'>(() => (bootBanker && isMirrorHydrated(bootBanker.banker.id) ? 'ready' : 'loading'));
   const [selectionRound, setSelectionRound] = useState(0);
   const [pendingRevealTick, setPendingRevealTick] = useState(0);
   const announcedPendingRef = useRef<Set<string>>(new Set());
@@ -166,13 +179,14 @@ export function App() {
   const requestFocus = useCallback((request: FocusRequest) => {
     setFocusPlan({ ...request, id: ++focusSeq.current });
   }, []);
-  const remembered = useRef<string | null>(null);
+  const remembered = useRef<string | null>(bootBanker?.remembered ?? null);
   const sessionRetry = useRef<(() => void) | null>(null);
   const current = useRef(state);
   const chosen = useRef(sessionId);
   const pendingRef = useRef(pending);
   const activeBanker = useRef(banker);
-  const checkingRef = useRef(checking);
+  const bootingRef = useRef(booting);
+  const authPendingRef = useRef(authPending);
   const restoringBanker = useRef<string | null>(null);
   const stopSync = useRef<(() => void) | null>(null);
   const epoch = useRef(0);
@@ -181,8 +195,8 @@ export function App() {
   const initialSession = useRef(new URLSearchParams(location.search).get('session'));
   const renderEpoch = epoch.current;
   const client = useMemo(() => banker ? bankerClient(banker.id) : null, [banker, renderEpoch]);
-  current.current = state; chosen.current = sessionId; pendingRef.current = pending; activeBanker.current = banker; checkingRef.current = checking;
-  const pwa = usePwaUpdate({ sheetOpen: sheet !== null || childDialog || checking || loggingOut || formBusy || askBusy || recovery !== null || authCodesVisible || accountChanged || checkingForm || (!banker && !viewerToken), outboxCount: pending.length, busy: checking || loggingOut || formBusy || undoBusy || askBusy || reloadingAccount || checkingForm });
+  current.current = state; chosen.current = sessionId; pendingRef.current = pending; activeBanker.current = banker; bootingRef.current = booting; authPendingRef.current = authPending;
+  const pwa = usePwaUpdate({ sheetOpen: sheet !== null || childDialog || booting || authPending || loggingOut || formBusy || askBusy || recovery !== null || authCodesVisible || accountChanged || checkingForm || (!banker && !viewerToken), outboxCount: pending.length, busy: booting || authPending || loggingOut || formBusy || undoBusy || askBusy || reloadingAccount || checkingForm });
   const pwaActivating = useRef(pwa.isActivating);
   pwaActivating.current = pwa.isActivating;
   // Defer speculative chunk preloading while a service worker update is pending,
@@ -199,14 +213,30 @@ export function App() {
     return () => { cancelled = true; cancelAnimationFrame(frame); };
   }, [banker, pwa.updatePending, hasTableState]);
   useEffect(() => {
-    if (!banker || !client || viewerToken || accountChanged || loggingOut || !online || pwa.updatePending || !tableSettled) return;
+    if (!banker || !client || viewerToken || authPending || !authVerified || accountChanged || loggingOut || !online || pwa.updatePending || !tableSettled) return;
     let cancelled = false;
     const controller = new AbortController();
     const frame = requestAnimationFrame(() => {
       if (!cancelled) void prefetchBankerCaches(banker.id, client, { signal: controller.signal });
     });
     return () => { cancelled = true; cancelAnimationFrame(frame); controller.abort(); };
-  }, [banker, client, accountChanged, loggingOut, online, pwa.updatePending, tableSettled]);
+  }, [banker, client, authPending, authVerified, accountChanged, loggingOut, online, pwa.updatePending, tableSettled]);
+  useEffect(() => {
+    if (viewerToken || !online || !state || !authPending || serverSyncError) {
+      setServerStalled(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setServerStalled(true), STALLED_SERVER_NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [online, state, authPending, serverSyncError]);
+  useEffect(() => {
+    if (!viewerToken || !online || !state || viewerRefreshed || viewerSyncError) {
+      setViewerStalled(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setViewerStalled(true), STALLED_SERVER_NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [online, state, viewerRefreshed, viewerSyncError]);
   const dialogChange = useCallback((open: boolean) => { if (epoch.current === renderEpoch) setChildDialog(open); }, [renderEpoch]);
   const notify = useCallback((text: string, target?: { playerId?: string; entryId?: string }, scrollY = currentTableScroll()) => { setNotice(text); setNoticeSequence(value => value + 1); setUndoSave(null); setRestoreUndo(null); setNoticeTiming(false); noticeTarget.current = target ? { ...target, scrollY } : null; }, []);
   const offerUndo = useCallback((text: string, undo: RestoreUndo, target?: { playerId?: string; entryId?: string; selector?: string }, scrollY?: number) => { const account = activeBanker.current; notify(text, target, scrollY); if (account) setRestoreUndo({ ...undo, bankerId: account.id, opId: crypto.randomUUID() }); }, [notify]);
@@ -289,9 +319,10 @@ export function App() {
     tabScroll.current = { workspace: 0, sessions: 0, ask: 0, players: 0 }; setVisitedSessions(false); setVisitedAsk(false); setVisitedPlayers(false); setSessionsReturn('workspace');
     setAskStatus(null); setAskAllowed(false); setAskBusy(false);
     if (options.clearIdentity !== false) initialAskRoute.current = false;
+    clearColdBoot();
     announcedPendingRef.current.clear();
-    setBanker(null); setState(null); setSessionId(null); setSessionsResolved(false); setHasDeletedSessions(false); setRecoveredCount(0); setWorkState('loading'); setInlineFormStatus(initialInlineFormStatus); setInlineFormActive(false); remembered.current = null; setPending([]); setSubmittedForms([]); setCheckingForm(false);
-    setSheet(null); setChildDialog(false); setFormBusy(false); setNotice(''); setUndoSave(null); setRestoreUndo(null); setNoticeTiming(false); setUndoBusy(false); setError(''); setSessionError(''); setSessionErrorKind(''); setSessionsLoadError(''); setOutboxError(''); setSubmittedFormError(''); setUpdateError(''); setScreen('workspace'); setLastUpdated(null); setFocusPlan(null);
+    setBanker(null); setBooting(false); setAuthPending(false); setAuthVerified(false); setState(null); setSessionId(null); setSessionsResolved(false); setHasDeletedSessions(false); setRecoveredCount(0); setWorkState('loading'); setInlineFormStatus(initialInlineFormStatus); setInlineFormActive(false); remembered.current = null; setPending([]); setSubmittedForms([]); setCheckingForm(false);
+    setSheet(null); setChildDialog(false); setFormBusy(false); setNotice(''); setUndoSave(null); setRestoreUndo(null); setNoticeTiming(false); setUndoBusy(false); setError(''); setSessionError(''); setSessionErrorKind(''); setSessionsLoadError(''); setOutboxError(''); setSubmittedFormError(''); setUpdateError(''); setServerSyncError(''); setServerStalled(false); setScreen('workspace'); setLastUpdated(null); setFocusPlan(null);
     setAccountChanged(false);
     setRecovery(null); setAuthCodesVisible(false);
     let cleared = Promise.resolve();
@@ -330,9 +361,8 @@ export function App() {
       try { account = event.newValue ? JSON.parse(event.newValue) as Banker : null; } catch {}
       try { previous = event.oldValue ? JSON.parse(event.oldValue) as Banker : null; } catch {}
       if (!activeBanker.current) {
-        if (checkingRef.current || (restoringBanker.current && account?.id !== restoringBanker.current && (!previous?.id || previous.id === restoringBanker.current))) {
+        if (bootingRef.current || authPendingRef.current || (restoringBanker.current && account?.id !== restoringBanker.current && (!previous?.id || previous.id === restoringBanker.current))) {
           resetAuth({ clearIdentity: false });
-          setChecking(false);
         }
         return;
       }
@@ -344,13 +374,14 @@ export function App() {
     window.addEventListener('storage', changedAccount);
     return () => window.removeEventListener('storage', changedAccount);
   }, [resetAuth]);
-  const signedIn = useCallback((account: Banker, bootstrap?: Partial<AccountSessions>) => {
+  const signedIn = useCallback((account: Banker, bootstrap?: Partial<AccountSessions>, options?: { verified?: boolean; requestedSession?: string | null }) => {
     const requested = initialSession.current;
     const rows = bootstrap?.sessions;
     const initial = bootstrap?.initial_session ?? null;
     resetAuth({ clearIdentity: false, keepMirrorFor: account.id });
     resumeBankerWork(account.id);
     setBanker(account); activeBanker.current = account;
+    setAuthVerified(options?.verified !== false);
     const cachedOutbox = peekOutbox(account.id);
     const cachedForms = peekSubmittedDrafts(account.id);
     const cachedRecovered = peekRecoveredDrafts(account.id);
@@ -362,8 +393,13 @@ export function App() {
     }
     if (requested) { chosen.current = requested; setSessionId(requested); history.replaceState(null, '', `${initialAskRoute.current ? '/ask' : '/'}?session=${encodeURIComponent(requested)}`); }
     else {
-      let saved: string | null = null;
-      try { saved = localStorage.getItem(`pb-session-${account.id}`); } catch {}
+      let saved = storedSessionId(account.id);
+      if (saved && options?.requestedSession === saved && bootstrap && 'initial_session' in bootstrap && bootstrap.initial_session === null) {
+        evictSessionFromCache(account.id, saved);
+        void deleteSnapshot(account.id, saved).catch(() => {});
+        try { localStorage.removeItem(`pb-session-${account.id}`); } catch {}
+        saved = null;
+      }
       if (saved) remembered.current = saved;
       const selected = saved ?? initial?.session.id ?? rows?.[0]?.id ?? null;
       if (selected) { chosen.current = selected; setSessionId(selected); }
@@ -394,9 +430,9 @@ export function App() {
       }
     }
     try { localStorage.setItem('pb-banker', JSON.stringify(account)); } catch {}
-    setChecking(false); void requestPersistence();
+    setBooting(false); setAuthPending(false); void requestPersistence();
   }, [resetAuth]);
-  const restoreAccount = useCallback(async (account: Banker, isCurrent: () => boolean, bootstrap?: Partial<AccountSessions>) => {
+  const restoreAccount = useCallback(async (account: Banker, isCurrent: () => boolean, bootstrap?: Partial<AccountSessions>, options?: { verified?: boolean; requestedSession?: string | null }) => {
     restoringBanker.current = account.id;
     try {
       const cursor: DraftCursor = {};
@@ -404,16 +440,16 @@ export function App() {
       if (!isCurrent()) return;
       if (pending?.banker.id === account.id) {
         resetAuth({ clearIdentity: false });
-        setRecovery({ kind: 'codes', value: pending, cursor }); setChecking(false);
+        setRecovery({ kind: 'codes', value: pending, cursor }); setBooting(false); setAuthPending(false);
       } else {
         if (!isMirrorHydrated(account.id)) await hydrateBankerMirror(account.id).catch(() => {});
         if (!isCurrent()) return;
-        signedIn(account, bootstrap);
+        signedIn(account, bootstrap, options);
       }
     } catch (problem) {
       if (!isCurrent()) return;
       resetAuth({ clearIdentity: false });
-      setRecovery({ kind: 'unresolved', banker: account, error: problem instanceof Error ? problem.message : 'Could not restore your recovery codes' }); setChecking(false);
+      setRecovery({ kind: 'unresolved', banker: account, error: problem instanceof Error ? problem.message : 'Could not restore your recovery codes' }); setBooting(false); setAuthPending(false);
     } finally {
       if (restoringBanker.current === account.id) restoringBanker.current = null;
     }
@@ -423,27 +459,95 @@ export function App() {
     let active = true;
     const generation = epoch.current;
     const savedAtStart = storedBankerId();
+    const requestedBootstrapSession = initialSession.current ?? storedSessionId(savedAtStart);
     const isCurrent = () => active && epoch.current === generation;
     const identityStillCurrent = (accountId: string) => isCurrent() && (!savedAtStart || storedBankerId() === savedAtStart || storedBankerId() === accountId);
-    void warmStorage(savedAtStart);
-    void discoverAccount({ bootstrap: true, session: initialSession.current }).then(async result => {
+    if (!savedAtStart || !isMirrorHydrated(savedAtStart)) void warmStorage(savedAtStart);
+    void discoverAccount({ bootstrap: true, session: requestedBootstrapSession }).then(async result => {
       if (!identityStillCurrent(result.banker.id)) return;
-      await restoreAccount(result.banker, () => identityStillCurrent(result.banker.id), result);
-    }).catch(async problem => {
-      if (!isCurrent()) return;
-      if ((problem as { status?: number })?.status === 401) await resetAuth({ bankerId: savedAtStart });
-      else {
-        try {
-          const saved = localStorage.getItem('pb-banker');
-          if (saved) {
-            const parsed = JSON.parse(saved) as Banker;
-            return await restoreAccount(parsed, () => isCurrent() && storedBankerId() === parsed.id);
+      if (activeBanker.current?.id === result.banker.id) {
+        const rows = result.sessions;
+        const initial = result.initial_session ?? null;
+        const hasBootstrapShape = 'initial_session' in result;
+        try { localStorage.setItem('pb-banker', JSON.stringify(result.banker)); } catch {}
+        if (result.banker.username !== activeBanker.current.username) {
+          setBanker(result.banker);
+          activeBanker.current = result.banker;
+        }
+        if (rows) {
+          seedSessionsFromBootstrap(result.banker.id, rows);
+          if (rows.length > 0) {
+            setSessionsResolved(true);
+            setHasDeletedSessions(false);
+            seededSessions.current = true;
+          } else if (typeof result.has_deleted_sessions === 'boolean') {
+            setSessionsResolved(true);
+            setHasDeletedSessions(result.has_deleted_sessions);
+            seededSessions.current = true;
           }
         }
-        catch {}
+        const autoGuessed = !initialSession.current && !requestedBootstrapSession && !remembered.current
+          && initialBoot.current?.kind === 'banker' && initialBoot.current.sessionId === chosen.current;
+        if (initial) {
+          syncSessionStateToCache(result.banker.id, initial);
+          void storeSnapshot(result.banker.id, initial).catch(storageFailure);
+          if (chosen.current === initial.session.id || autoGuessed) {
+            if (chosen.current !== initial.session.id) {
+              chosen.current = initial.session.id;
+              setSessionId(initial.session.id);
+            }
+            const merged = newerSnapshot(current.current?.session.id === initial.session.id ? current.current : undefined, initial);
+            setState(merged); current.current = merged;
+            setLastUpdated(new Date().toISOString());
+            hydrated.current = initial.session.id;
+          }
+        } else if (hasBootstrapShape && !initialSession.current && ((requestedBootstrapSession && chosen.current === requestedBootstrapSession && remembered.current === requestedBootstrapSession) || autoGuessed)) {
+          const staleId = chosen.current;
+          if (staleId) {
+            evictSessionFromCache(result.banker.id, staleId);
+            void deleteSnapshot(result.banker.id, staleId).catch(() => {});
+          }
+          if (requestedBootstrapSession) {
+            try { localStorage.removeItem(`pb-session-${result.banker.id}`); } catch {}
+            remembered.current = null;
+          }
+          const fallback = rows?.[0]?.id ?? null;
+          chosen.current = fallback;
+          setSessionId(fallback);
+          const fallbackSnap = fallback ? peekSnapshot(result.banker.id, fallback) : undefined;
+          if (fallbackSnap && !fallbackSnap.session.deleted_at) {
+            setState(fallbackSnap); current.current = fallbackSnap;
+          } else {
+            setState(null); current.current = null;
+          }
+        }
+        setServerSyncError(''); setServerStalled(false);
+        setAuthVerified(true); setAuthPending(false); setBooting(false);
+        void requestPersistence();
+        return;
+      }
+      await restoreAccount(result.banker, () => identityStillCurrent(result.banker.id), result, { verified: true, requestedSession: requestedBootstrapSession });
+    }).catch(async problem => {
+      if (!isCurrent()) return;
+      if ((problem as { status?: number })?.status === 401) {
+        await resetAuth({ bankerId: savedAtStart });
+      } else if (activeBanker.current && activeBanker.current.id === savedAtStart) {
+        setServerStalled(false);
+        setServerSyncError(navigator.onLine ? 'Could not reach the server. Showing saved numbers, not yet refreshed.' : '');
+        setAuthPending(false);
+        setBooting(false);
+      } else {
+        const saved = storedBanker();
+        if (saved) {
+          await restoreAccount(saved, () => isCurrent() && storedBankerId() === saved.id, undefined, { verified: false });
+          if (isCurrent() && navigator.onLine) {
+            setServerSyncError('Could not reach the server. Showing saved numbers, not yet refreshed.');
+          }
+          return;
+        }
         resetAuth({ clearIdentity: false });
       }
-    }).finally(() => { if (active) setChecking(false); });
+    }).finally(() => { if (active) { setAuthPending(false); setBooting(false); } });
     return () => { active = false; };
   }, [restoreAccount, resetAuth]);
   const update = useCallback((next: SessionState, persist = true, fromMutation = false) => {
@@ -454,11 +558,18 @@ export function App() {
       for (const player of next.players) clearDirectOpPrefix(`${banker.id}:restore-seat:${next.session.id}:${player.id}:`);
     }
     setUndoSave(saved => saved?.sessionId === next.session.id && saved.revision !== next.revision ? null : saved);
+    const nowIso = new Date().toISOString();
     if (banker && !viewerToken) {
       syncSessionStateToCache(banker.id, next, { fromMutation });
       if (persist) void storeSnapshot(banker.id, next).catch(storageFailure);
+    } else if (viewerToken && persist) {
+      void storeViewerSnapshot(viewerToken, next, nowIso).catch(() => {});
     }
-    if (chosen.current === next.session.id || viewerToken) { setState(next); current.current = next; setLastUpdated(new Date().toISOString()); setError(''); setSessionError(''); setSessionErrorKind(''); setViewerRevoked(false); }
+    if (chosen.current === next.session.id || viewerToken) {
+      setState(next); current.current = next; setLastUpdated(nowIso); setError(''); setSessionError(''); setSessionErrorKind(''); setViewerRevoked(false);
+      if (viewerToken && persist) { setViewerRefreshed(true); setViewerSyncError(''); setViewerStalled(false); }
+      else if (!viewerToken && (persist || fromMutation)) { setServerSyncError(''); setServerStalled(false); }
+    }
   }, [banker, client, renderEpoch]);
   const refreshSessions = useCallback(async (account: Banker, signal?: AbortSignal): Promise<{ sessions: SessionSummary[]; confirmed: boolean; hasDeleted: boolean; error: string; aborted?: boolean }> => {
     const generation = epoch.current;
@@ -487,7 +598,7 @@ export function App() {
     }
   }, [client, resetAuth]);
   useEffect(() => {
-    if (!banker || accountChanged || loggingOut) return;
+    if (!banker || authPending || accountChanged || loggingOut) return;
     if (seededSessions.current) { seededSessions.current = false; return; }
     let active = true;
     const generation = epoch.current;
@@ -516,7 +627,7 @@ export function App() {
       }
     });
     return () => { active = false; controller.abort(); };
-  }, [banker, refreshSessions, accountChanged, loggingOut, selectionRound]);
+  }, [banker, authPending, refreshSessions, accountChanged, loggingOut, selectionRound]);
   const wasOffline = useRef(!online);
   useEffect(() => {
     const reconnected = wasOffline.current && online;
@@ -597,6 +708,17 @@ export function App() {
         if (!forms.length) setSubmittedFormError('');
       }).catch(problem => { if (epoch.current === generation) setWorkState('error'); storageFailure(problem); });
     };
+    // Keep pending outbox and draft counts visible while initial auth bootstrap is in flight,
+    // without claiming or sending outbox entries until bootstrap confirms the session is not revoked.
+    if (authPending) {
+      syncWork();
+      window.addEventListener('pb-draft', syncDraftWork);
+      window.addEventListener('pb-outbox', syncWork);
+      return () => {
+        window.removeEventListener('pb-draft', syncDraftWork);
+        window.removeEventListener('pb-outbox', syncWork);
+      };
+    }
     const stop = syncOutbox(account.id, (next, item, receipt) => {
       if (epoch.current !== generation) return;
       update(next, false, true);
@@ -633,9 +755,9 @@ export function App() {
     stopSync.current = stop;
     window.addEventListener('pb-draft', syncDraftWork);
     return () => { stop(); stopSync.current = null; window.removeEventListener('pb-draft', syncDraftWork); };
-  }, [banker, loggingOut, accountChanged, update, notify, offerUndo]);
+  }, [banker, authPending, loggingOut, accountChanged, update, notify, offerUndo]);
   useEffect(() => {
-    if (loggingOut || accountChanged || (!viewerToken && (!banker || !sessionId || !client))) return;
+    if (loggingOut || accountChanged || (!viewerToken && (authPending || !banker || !sessionId || !client))) return;
     let active = true;
     const visible = () => document.visibilityState !== 'hidden' && (Boolean(viewerToken) || tableVisibleRef.current);
     const generation = epoch.current;
@@ -658,6 +780,12 @@ export function App() {
           }).catch(storageFailure);
         }
       }
+    } else if (viewerToken && !current.current) {
+      void readViewerSnapshot(viewerToken).then(saved => {
+        if (isCurrent() && saved && !saved.state.session.deleted_at && !current.current && !viewerRevokedRef.current) {
+          setState(saved.state); current.current = saved.state; setLastUpdated(saved.savedAt); setError('');
+        }
+      }).catch(() => {});
     }
     const refresher = createSessionRefresh({
       isCurrent,
@@ -669,8 +797,14 @@ export function App() {
           const result = viewerToken ? await pollSession(path, revision) : await client!.pollSession(path, revision);
           if (isCurrent() && result) update(result);
           if (isCurrent()) {
-            setLastUpdated(new Date().toISOString());
-            if (viewerToken) { setError(''); setViewerSyncError(''); }
+            const nowIso = new Date().toISOString();
+            setLastUpdated(nowIso);
+            if (viewerToken) {
+              setError(''); setViewerSyncError(''); setViewerStalled(false); setViewerRefreshed(true);
+              if (!result && current.current) void storeViewerSnapshot(viewerToken, current.current, nowIso).catch(() => {});
+            } else {
+              setServerSyncError(''); setServerStalled(false); setAuthVerified(true);
+            }
           }
         } catch (problem) {
           if (!isCurrent()) return;
@@ -687,14 +821,19 @@ export function App() {
               evictSessionFromCache(banker.id, sessionId);
               void deleteSnapshot(banker.id, sessionId).catch(() => {});
             }
+            if (viewerToken) void deleteViewerSnapshot(viewerToken).catch(() => {});
             setState(null); current.current = null;
-            if (viewerToken) { setViewerRevoked(true); setViewerSyncError(''); setError('This viewer link is unavailable. Ask the banker for a current link.'); }
+            if (viewerToken) { setViewerRevoked(true); setViewerSyncError(''); setViewerStalled(false); setViewerRefreshed(false); setError('This viewer link is unavailable. Ask the banker for a current link.'); }
             else { setSessionError('Session not found. It may belong to another account.'); setSessionErrorKind('not_found'); }
           } else if (!current.current) {
             if (viewerToken) setError('Unable to load this session. Reconnect to try again.');
             else { setSessionError('Unable to load this session. Reconnect to try again.'); setSessionErrorKind('load'); }
           } else if (viewerToken && navigator.onLine) {
+            setViewerStalled(false);
             setViewerSyncError('Could not check for updates. Showing the last saved update.');
+          } else if (!viewerToken && navigator.onLine) {
+            setServerStalled(false);
+            setServerSyncError('Could not reach the server. Showing saved numbers, not yet refreshed.');
           }
         }
       },
@@ -703,12 +842,19 @@ export function App() {
     sessionRetry.current = () => {
       if (!isCurrent()) return;
       setSessionError(''); setSessionErrorKind('');
-      if (viewerToken) { setError(''); setViewerSyncError(''); }
+      if (viewerToken) { setError(''); setViewerSyncError(''); setViewerStalled(false); }
+      else { setServerSyncError(''); setServerStalled(false); }
       refresher.stale();
     };
     const onLifecycle = () => refresher.lifecycle();
     const onStale = () => refresher.stale();
-    const onOffline = () => { if (viewerToken && isCurrent()) setViewerSyncError(''); refresher.resetLifecycle(); };
+    const onOffline = () => {
+      if (isCurrent()) {
+        if (viewerToken) { setViewerSyncError(''); setViewerStalled(false); }
+        else { setServerSyncError(''); setServerStalled(false); }
+      }
+      refresher.resetLifecycle();
+    };
     const syncSnapshot = (event?: Event) => {
       if (viewerToken || !isCurrent()) return;
       if ((event as CustomEvent<{ inMemory?: boolean }> | undefined)?.detail?.inMemory) {
@@ -717,15 +863,47 @@ export function App() {
       }
       void readSnapshot(banker!.id, sessionId!).then(saved => { if (isCurrent() && saved) update(saved, false); }).catch(() => {});
     };
+    const onViewerSnapshot = (event: Event) => {
+      if (!viewerToken || !isCurrent()) return;
+      const detail = (event as CustomEvent<{ token?: string; state?: SessionState; savedAt?: string }> | undefined)?.detail;
+      if (detail?.token === viewerToken && detail.state) {
+        const merged = newerSnapshot(current.current ?? undefined, detail.state);
+        setState(merged); current.current = merged;
+        if (detail.savedAt) setLastUpdated(detail.savedAt);
+        setError(''); setViewerRevoked(false);
+      }
+    };
+    const onViewerRevoked = (event: Event) => {
+      if (!viewerToken || !isCurrent()) return;
+      const detail = (event as CustomEvent<{ token?: string }> | undefined)?.detail;
+      if (detail?.token === viewerToken) {
+        setState(null); current.current = null;
+        setViewerRevoked(true); setViewerSyncError(''); setViewerStalled(false); setViewerRefreshed(false);
+        setError('This viewer link is unavailable. Ask the banker for a current link.');
+      }
+    };
     if (!hydratedHere) refresher.poll();
     const timer = window.setInterval(() => { refresher.poll(); }, 2000);
     for (const event of ['pageshow', 'focus', 'online']) window.addEventListener(event, onLifecycle);
     window.addEventListener('offline', onOffline);
     window.addEventListener('pb-session-stale', onStale);
     window.addEventListener('pb-snapshot', syncSnapshot);
+    if (viewerToken) {
+      window.addEventListener('pb-viewer-snapshot', onViewerSnapshot);
+      window.addEventListener('pb-viewer-revoked', onViewerRevoked);
+    }
     document.addEventListener('visibilitychange', onLifecycle);
-    return () => { active = false; if (sessionRefresher.current === refresher) sessionRefresher.current = null; sessionRetry.current = null; clearInterval(timer); for (const event of ['pageshow', 'focus', 'online']) window.removeEventListener(event, onLifecycle); window.removeEventListener('offline', onOffline); window.removeEventListener('pb-session-stale', onStale); window.removeEventListener('pb-snapshot', syncSnapshot); document.removeEventListener('visibilitychange', onLifecycle); };
-  }, [banker, client, sessionId, loggingOut, accountChanged, update, resetAuth]);
+    return () => {
+      active = false; if (sessionRefresher.current === refresher) sessionRefresher.current = null; sessionRetry.current = null; clearInterval(timer);
+      for (const event of ['pageshow', 'focus', 'online']) window.removeEventListener(event, onLifecycle);
+      window.removeEventListener('offline', onOffline); window.removeEventListener('pb-session-stale', onStale); window.removeEventListener('pb-snapshot', syncSnapshot);
+      if (viewerToken) {
+        window.removeEventListener('pb-viewer-snapshot', onViewerSnapshot);
+        window.removeEventListener('pb-viewer-revoked', onViewerRevoked);
+      }
+      document.removeEventListener('visibilitychange', onLifecycle);
+    };
+  }, [banker, client, authPending, sessionId, loggingOut, accountChanged, update, resetAuth]);
   const wasTableVisible = useRef(Boolean(viewerToken) || screen === 'workspace');
   useEffect(() => {
     const active = Boolean(viewerToken) || screen === 'workspace';
@@ -939,7 +1117,7 @@ export function App() {
     const savedAtStart = storedBankerId();
     try {
       const result = await discoverAccount();
-      await restoreAccount(result.banker, () => epoch.current === generation);
+      await restoreAccount(result.banker, () => epoch.current === generation, undefined, { verified: true });
     }
     catch (problem) { if (epoch.current === generation) { if ((problem as { status?: number })?.status === 401) await resetAuth({ bankerId: savedAtStart }); else setError(problem instanceof Error ? problem.message : 'Could not reload account state'); } }
     finally { setReloadingAccount(false); }
@@ -1061,7 +1239,7 @@ export function App() {
         };
   const moneySheet = ['money', 'cash_out', 'payment_in', 'payment_out', 'expense', 'photo_cash_out'].includes(sheet?.kind ?? '');
   useEffect(() => {
-    if (viewerToken || !banker || !client || accountChanged || loggingOut || !online) return;
+    if (viewerToken || !banker || !client || authPending || !authVerified || accountChanged || loggingOut || !online) return;
     let active = true;
     const controller = new AbortController();
     void client.api<ChatStatus>('/api/chat/status', 'GET', undefined, controller.signal).then(result => {
@@ -1080,7 +1258,7 @@ export function App() {
       }
     }).catch(() => {});
     return () => { active = false; controller.abort(); };
-  }, [banker, client, accountChanged, loggingOut, online, askStatusRound]);
+  }, [banker, client, authPending, authVerified, accountChanged, loggingOut, online, askStatusRound]);
   const handleAskDataChanged = useCallback((outcome: ProposalMutationOutcome) => {
     if (!banker || !client || !client.isCurrent()) return;
     const generation = epoch.current;
@@ -1125,7 +1303,10 @@ export function App() {
   }, [banker, client, update, refreshSessions]);
   const refreshAskStatus = useCallback(() => setAskStatusRound(value => value + 1), []);
   const updateBanner = pwa.waiting ? <div className="update-banner" role="status"><div className="update-banner-row"><span>Update ready</span><button type="button" data-testid="update-reload" disabled={pending.length > 0 || formBusy || undoBusy || askBusy || loggingOut} onClick={() => { setUpdateError(''); void pwa.activate().catch(problem => setUpdateError(problem instanceof Error ? problem.message : 'Could not reload update')); }}>Reload</button></div><ErrorText text={updateError} /></div> : null;
-  const shellStatus = useHoldOutsidePress('shell', { online, updateBanner: !sheet && !childDialog ? updateBanner : null, updateError: pwa.waiting && !sheet && !childDialog ? updateError : '' });
+  const syncNotice = !viewerToken && online && state
+    ? (serverSyncError || (serverStalled ? 'Could not reach the server yet. Showing saved numbers, not yet refreshed.' : ''))
+    : '';
+  const shellStatus = useHoldOutsidePress('shell', { online, updateBanner: !sheet && !childDialog ? updateBanner : null, updateError: pwa.waiting && !sheet && !childDialog ? updateError : '', syncNotice });
   const visibleSubmittedForms = submittedForms.filter(form => !isDraftSubmissionInFlight(form.key));
   const workspaceStatus = useHoldOutsidePress('workspace', { error, submittedForms: visibleSubmittedForms, submittedFormError });
   const authStatus = useHoldOutsidePress('auth', { updateBanner, error });
@@ -1158,15 +1339,16 @@ export function App() {
   }, [visiblePending, sessionId, notify]);
   const submittedFormLabels: Record<string, string> = { 'new-session': 'New session', settings: 'Session settings', reopen: 'Reopen session', timing: 'Correct times', correction: 'Entry correction', 'add-player': 'Add player', rename: 'Rename player' };
   const provider = useMemo(() => ({ banker: viewerToken ? null : banker, client, state, online, pending, open: boundOpen, openSessions: boundOpenSessions, update: boundUpdate, notify: boundNotify, mutate: boundMutate, offerUndo: boundOfferUndo, choose: boundChoose, recoverFocus: boundRecoverFocus, updateBanner, formBusy: formBusy || undoBusy || loggingOut, setFormBusy, isCurrent: guarded }), [banker, viewerToken, client, state, online, pending, boundOpen, boundOpenSessions, boundUpdate, boundNotify, boundMutate, boundOfferUndo, boundChoose, boundRecoverFocus, updateBanner, formBusy, undoBusy, loggingOut, setFormBusy, guarded]);
-  useShellClearance(backgroundRef, !!banker && !viewerToken && !checking && !accountChanged && recovery?.kind !== 'unresolved', !!notice, !!sheet || childDialog, `${screen}/${sessionId}`, `${shellStatus.online ? 1 : 0}/${shellStatus.updateBanner ? 1 : 0}/${shellStatus.updateError}`);
-  if (checking) {
+  useShellClearance(backgroundRef, !!banker && !viewerToken && !booting && !accountChanged && recovery?.kind !== 'unresolved', !!notice, !!sheet || childDialog, `${screen}/${sessionId}`, `${shellStatus.online ? 1 : 0}/${shellStatus.updateBanner ? 1 : 0}/${shellStatus.updateError}/${shellStatus.syncNotice}`);
+  if (booting) {
     let known = false;
     try { known = !!localStorage.getItem('pb-banker'); } catch {}
     return known ? <div className="app-shell banker-shell"><div className="workspace-status" data-status-surface="workspace"><DraftSaveStatus surface="workspace" /></div><main className="workspace"><TableSkeleton /></main><div className="bottom-navigation navigation-placeholder" aria-hidden="true" /></div> : <main className="auth" aria-busy="true"><DraftSaveStatus surface="auth" /></main>;
   }
   if (accountChanged) return <main className="auth auth-guard"><DraftSaveStatus surface="auth" /><AuthBrand /><header className="auth-intro"><h1>Account changed</h1><p className="auth-lede">Reload account state to continue. Saved drafts and entries stay with their account.</p></header><ErrorText text={error} /><button className="primary wide" disabled={reloadingAccount} onClick={() => { void reloadAccount(); }}>{reloadingAccount ? 'Reloading…' : 'Reload account state'}</button></main>;
   if (recovery?.kind === 'unresolved' && !viewerToken) return <main className="auth auth-guard"><AuthBrand /><header className="auth-intro"><h1>Restore your recovery codes</h1><p className="auth-lede">Could not check this device for {recovery.banker.username}'s unacknowledged recovery codes. Retry before opening the table.</p></header><ErrorText text={recovery.error} /><ErrorText text={error} /><button className="primary wide" disabled={reloadingAccount} onClick={() => { void reloadAccount(); }}>{reloadingAccount ? 'Restoring…' : 'Retry restoring recovery codes'}</button></main>;
-  if (!banker && !viewerToken) return <div className="auth-page"><div className="auth-status" data-status-surface="auth">{authStatus.updateBanner}</div><Suspense fallback={<main className="auth" aria-busy="true" />}><Auth signedIn={(account, bootstrap) => { const generation = epoch.current; void restoreAccount(account, () => epoch.current === generation, bootstrap); }} pendingCodes={recovery?.kind === 'codes' ? recovery.value : undefined} pendingCursor={recovery?.kind === 'codes' ? recovery.cursor : undefined} codesVisible={setAuthCodesVisible} busyChanged={setFormBusy} initialSession={initialSession.current} externalError={authStatus.error} status={!authCodesVisible && recovery?.kind !== 'codes' ? <div className="auth-draft-status" data-status-surface="auth"><DraftSaveStatus surface="auth" /></div> : undefined} /></Suspense></div>;
+  if (!banker && !viewerToken) return <div className="auth-page"><div className="auth-status" data-status-surface="auth">{authStatus.updateBanner}</div><Suspense fallback={<main className="auth" aria-busy="true" />}><Auth signedIn={(account, bootstrap) => { const generation = epoch.current; void restoreAccount(account, () => epoch.current === generation, bootstrap, { verified: true }); }} pendingCodes={recovery?.kind === 'codes' ? recovery.value : undefined} pendingCursor={recovery?.kind === 'codes' ? recovery.cursor : undefined} codesVisible={setAuthCodesVisible} busyChanged={setFormBusy} initialSession={initialSession.current} externalError={authStatus.error} status={!authCodesVisible && recovery?.kind !== 'codes' ? <div className="auth-draft-status" data-status-surface="auth"><DraftSaveStatus surface="auth" /></div> : undefined} /></Suspense></div>;
+  const viewerStatusText = viewerSyncError || (viewerStalled ? 'Could not reach the server yet. Showing the last saved update.' : '');
   return <ClientContext.Provider value={provider}><div className={`app-shell${!viewerToken ? ' banker-shell' : ''}`}><div className="app-background" ref={backgroundRef}>
     {!viewerToken && <header className="app-bar">
       <a className="wordmark" href="/" onClick={event => { event.preventDefault(); showTab('workspace'); }}>Poker banker</a>
@@ -1175,6 +1357,7 @@ export function App() {
     <div className="shell-status" data-status-surface="shell">
       {shellStatus.updateBanner}
       {!shellStatus.online && <p className="offline-banner" role="status">{viewerToken ? (state ? 'Offline. Showing the last saved update.' : 'Offline. Reconnect to load this session.') : 'Offline. Saved totals are read only. New entries wait to sync.'}</p>}
+      {shellStatus.online && shellStatus.syncNotice && <p className="sync-banner" data-testid="saved-not-refreshed" role="status">{shellStatus.syncNotice}</p>}
     </div>
     {!viewerToken && <div className="workspace-status" data-status-surface="workspace">
       {!sheet && !childDialog && <DraftSaveStatus surface="workspace" />}
@@ -1186,8 +1369,8 @@ export function App() {
     </div>}
     {!viewerToken && notice && <div ref={noticeElement} className="notice" role="status" onPointerEnter={event => { if (event.pointerType === 'mouse') setNoticeHovered(true); }} onPointerLeave={() => setNoticeHovered(false)} onPointerDown={() => setNoticePressed(true)} onFocus={() => setNoticeFocused(true)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setNoticeFocused(false); }} data-testid={notice.startsWith('Saved ') ? 'saved-confirmation' : 'save-status'}>{noticeSplit ? <><span className="notice-visual" aria-hidden="true"><span className="notice-text"><span className="notice-label">{noticeParts[0]}</span><span className="notice-sep"> · </span><span className="notice-tail">{noticeParts[2]}</span><span className="notice-sep"> · </span><span className="notice-name">{noticeParts[1]}</span></span></span><span className="sr-only">{notice}</span></> : <span className="notice-text">{notice}</span>}{undoSave && undoSave.sessionId === sessionId && state?.session.status === 'open' && <button type="button" disabled={undoBusy || formBusy || !online} onClick={() => { void undoConfirmedSave(); }}>{undoBusy ? 'Undoing…' : 'Undo'}</button>}{restoreUndo && restoreUndo.bankerId === banker?.id && (restoreUndo.sessionId === null || restoreUndo.sessionId === sessionId) && <button type="button" disabled={undoBusy || formBusy || !online} onClick={() => { void undoRestore(); }}>{undoBusy ? 'Undoing…' : 'Undo'}</button>}{noticeTiming && state?.session.status === 'open' && <button type="button" disabled={formBusy || undoBusy || loggingOut} onClick={() => boundOpen({ kind: 'timing' })}>Correct times</button>}</div>}
     {viewerToken ? <main className="workspace viewer">
-      {state && <p className="viewer-label" data-testid="viewer-label">View only · {lastUpdated ? new Date(lastUpdated).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'offline'}</p>}
-      {state && online && viewerSyncError && <p className="viewer-sync-error" role="status"><StatusText tone="warning">{viewerSyncError}</StatusText></p>}
+      {state && <p className="viewer-label" data-testid="viewer-label">View only · {lastUpdated ? `${!viewerRefreshed ? 'saved ' : ''}${new Date(lastUpdated).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${!viewerRefreshed ? ' · not yet refreshed' : ''}` : 'offline'}</p>}
+      {state && online && viewerStatusText && <p className="viewer-sync-error" role="status"><StatusText tone="warning">{viewerStatusText}</StatusText></p>}
       {state ? <SessionView state={state} viewer /> : !error && <TableSkeleton />}
       {!state && viewerRevoked && <div className="viewer-state">
         <p className="viewer-brand" aria-hidden="true"><PBChip /><span>Poker Banker</span></p>

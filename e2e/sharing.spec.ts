@@ -154,16 +154,22 @@ test.describe('Flattened Share sheet and isolated read-only viewer', () => {
         await expect(synced.locator('.viewer-sync-error')).toHaveCount(0, { timeout: 5000 });
         await synced.close();
 
-        const failed = await faultContext.newPage();
-        await failed.route(/\/api\/view\//, abortView);
-        await failed.goto(link);
-        await expect(failed.getByRole('heading', { name: 'Unable to load this session', exact: true })).toBeVisible();
-        await expect(failed.getByText('Reconnect to try again.', { exact: true })).toBeVisible();
-        await expect(failed.getByRole('heading', { name: 'This viewer link isn’t available' })).toHaveCount(0);
-        await failed.unroute(/\/api\/view\//, abortView);
-        await failed.getByRole('button', { name: 'Retry', exact: true }).click();
-        await expect(failed.getByTestId(`player-${theo.id}`)).toContainText('$125.00');
-        await failed.close();
+        // First-visit load failure uses a separate context because `synced` saved a viewer snapshot in `faultContext`.
+        const uncachedFaultContext = await browser.newContext({ baseURL: baseURL!, ignoreHTTPSErrors: true, viewport: page.viewportSize() ?? undefined, serviceWorkers: 'block', locale: 'en-US', timezoneId: 'UTC' });
+        try {
+          const failed = await uncachedFaultContext.newPage();
+          await failed.route(/\/api\/view\//, abortView);
+          await failed.goto(link);
+          await expect(failed.getByRole('heading', { name: 'Unable to load this session', exact: true })).toBeVisible();
+          await expect(failed.getByText('Reconnect to try again.', { exact: true })).toBeVisible();
+          await expect(failed.getByRole('heading', { name: 'This viewer link isn’t available' })).toHaveCount(0);
+          await failed.unroute(/\/api\/view\//, abortView);
+          await failed.getByRole('button', { name: 'Retry', exact: true }).click();
+          await expect(failed.getByTestId(`player-${theo.id}`)).toContainText('$125.00');
+          await failed.close();
+        } finally {
+          await uncachedFaultContext.close();
+        }
       } finally {
         await faultContext.close();
       }
