@@ -209,7 +209,7 @@ async function run(entry: Entry, code: string, target: number | 'ready') {
     rm: async (path: string) => { if (scratch.has(path)) scratch.delete(path); },
     readFile: async () => 'fixture', basename, dirname, isAbsolute, resolve, join, tmpdir, fileURLToPath: (value: URL) => value.pathname,
     testDatabase: async () => database, seedBenchmark: async () => ({ username: 'fixture', password: randomUUID(), counts: { main_open_entries: 0 } }),
-    createServer: () => server, createHttpsServer: () => server, closeOwnedServer: async () => {},
+    createServer: () => server, createHttpsServer: () => server, closeOwnedServer: async () => {}, trackOwnedServer: <T>(value: T) => value,
     createWriteStream: () => { queueMicrotask(() => log.emit('open')); return log; },
     LocalClient: class { async request() { return { status: 200, body: { entries: [], session: { name: 'fixture' }, players: [], totals: { total_in_minor: '0' } } }; } cookie() { return 'fixture'; } close() {} },
     CpuBudget: class { start() {} async pause() {} }, writeFile: async () => {},

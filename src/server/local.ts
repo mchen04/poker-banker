@@ -7,7 +7,7 @@ import { createApp } from './app.js';
 import { createPool } from './db.js';
 import { emulateEdgeHeaders } from './local-edge.js';
 import { createProcessOwner } from '../../scripts/owned-process.js';
-import { closeOwnedServer } from '../../scripts/close-server.js';
+import { closeOwnedServer, trackOwnedServer } from '../../scripts/close-server.js';
 import { createBenchmarkTiming } from './benchmark.js';
 
 const owner = createProcessOwner();
@@ -58,9 +58,9 @@ async function initialize() {
   const fetchApp = benchmarkTiming ? (request: Request) => benchmarkTiming.fetch(request, app.fetch) : app.fetch;
   const fetch = process.env.PB_TEST_EDGE_HEADERS === '1' ? async (request: Request) => emulateEdgeHeaders(await fetchApp(request)) : fetchApp;
   await owner.launch(() => {
-    const server = serve({ ...tls, fetch, port: Number(process.env.PORT || 3000), hostname: '127.0.0.1' }, info => {
+    const server = trackOwnedServer(serve({ ...tls, fetch, port: Number(process.env.PORT || 3000), hostname: '127.0.0.1' }, info => {
       console.log(`Poker banker ready at ${tlsKey ? 'https' : 'http'}://127.0.0.1:${info.port}`);
-    });
+    }));
     owner.addCleanup('Local HTTP server shutdown', 'pool', () => closeOwnedServer(server));
     return server;
   });
