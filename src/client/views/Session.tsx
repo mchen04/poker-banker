@@ -387,7 +387,7 @@ export function PlayerSheet({ playerId }: { playerId: string }) {
   </div>;
 }
 function RemovePlayer({ playerId }: { playerId: string }) {
-  const { banker, state, pending, open, notify } = useClient();
+  const { banker, state, pending, open, notify, online } = useClient();
   const player = state!.players.find(player => player.id === playerId);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -415,7 +415,8 @@ function RemovePlayer({ playerId }: { playerId: string }) {
     setBusy(true); setError('');
     try {
       await enqueue({ banker_id: banker!.id, session_id: state!.session.id, path, body: { op_id: crypto.randomUUID() }, label: `Remove ${who}` });
-      notify('Not saved yet'); open(null);
+      if (!online || !navigator.onLine) notify('Not saved yet');
+      open(null);
     } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not remove player'); setBusy(false); }
   }
   return confirming ? <DestructiveConfirm
@@ -528,7 +529,7 @@ function ClearAmount({ clear, disabled }: { clear: () => void; disabled?: boolea
   return <button type="button" className="amount-clear" aria-label="Clear amount" title="Clear amount" data-testid="clear-amount" disabled={disabled} onMouseDown={event => event.preventDefault()} onClick={clear}><svg className="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M18 6 6 18M6 6l12 12" /></svg></button>;
 }
 export function MoneySheet({ title, playerId, kind: initialKind, initialAmount }: { title: string; playerId: string; kind: EntryKind; initialAmount?: string }) {
-  const { banker, state, notify, open } = useClient();
+  const { banker, state, notify, open, online } = useClient();
   const currency = state!.session.currency;
   const player = state!.players.find(player => player.id === playerId)!;
   const who = useMemo(() => playerLabels(state!.players)(player), [state!.players, player]);
@@ -667,7 +668,8 @@ export function MoneySheet({ title, playerId, kind: initialKind, initialAmount }
       if (draft.value.note) body.note = draft.value.note;
       body.occurred_at = draft.value.occurred_at ? new Date(draft.value.occurred_at).toISOString() : draft.value.__recovered_occurred_at !== undefined ? draft.value.__recovered_occurred_at : submittedAt(chip ? { started_at: state!.session.started_at, ended_at: state!.session.ended_at, server_now: state!.server_now } : undefined);
       await draft.queue({ banker_id: banker!.id, session_id: state!.session.id, path: `/api/sessions/${state!.session.id}/entries`, body, label: `${entryLabels[draft.value.kind]} · ${money(String(amount), currency)}`, draft_key: key });
-      notify('Not saved yet'); open(null);
+      if (!online || !navigator.onLine) notify('Not saved yet');
+      open(null);
     } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not save entry'); submitting.current = false; setSaving(false); }
   }
   const sheetTitle = `${title} · ${who}`;
@@ -684,7 +686,7 @@ export function MoneySheet({ title, playerId, kind: initialKind, initialAmount }
     <details className="money-extra" ref={timeDetails} onToggle={event => { if (event.currentTarget.open) setTimeBoundsRevision(value => value + 1); }}><summary>Record an earlier time or note</summary><FieldGroup><div className="money-time-field"><ReadingField label="Entry time"><input ref={timeInput} type="datetime-local" step="1" data-testid="money-time" {...timeBounds} aria-invalid={!!timeError} aria-describedby={timeError ? 'money-time-error' : undefined} value={entryTime.value} onChange={event => { entryTime.onChange(event); setTimeError(validateEntryTime(event.target.value, timeWindow)); }} /></ReadingField>{timeError && <p id="money-time-error" className="error field-error" data-testid="money-time-error" role="alert">{timeError}</p>}{draft.value.__recovered_occurred_at !== undefined && <p className="hint">{draft.value.__recovered_occurred_at === null ? 'The original entry time is unknown. It stays unknown unless you enter a time.' : 'The original entry time is kept unless you enter another time.'}</p>}</div>{initialKind !== 'expense' && <ReadingField label="Note"><input value={draft.value.note} onChange={event => updateDraft({ ...draft.value, note: event.target.value })} /></ReadingField>}</FieldGroup></details></div><footer className={`money-actions${below ? ' content-below' : ''}`}><ErrorText text={draft.error || error} /><button className={`primary wide money-submit${committed === null && !saving ? ' is-empty' : ''}${timeError ? ' is-blocked' : ''}`} data-testid="money-submit" aria-describedby={timeError ? 'money-time-error' : undefined} disabled={saving || !draft.ready}>{saving ? 'Saving…' : <><span className="submit-part">{labelStart}</span><span className="submit-name">{labelEnd ? `${shortWho} ` : shortWho}</span>{labelEnd && <span className="submit-part">{labelEnd.trimStart()}</span>}</>}</button></footer></form>}</Sheet>;
 }
 export function CorrectionSheet({ entryId }: { entryId: string }) {
-  const { banker, state, pending, open, notify } = useClient();
+  const { banker, state, pending, open, notify, online } = useClient();
   const entry = state!.entries.find(row => row.id === entryId);
   const allPlayers = useMemo(() => [...state!.players, ...(state!.removed_players ?? [])], [state!.players, state!.removed_players]);
   const player = entry ? allPlayers.find(row => row.id === entry.player_id) : undefined;
@@ -753,7 +755,8 @@ export function CorrectionSheet({ entryId }: { entryId: string }) {
     setBusy(true); setError('');
     try {
       await draft.queue({ banker_id: banker!.id, session_id: state!.session.id, path: voidPath, body: { op_id: draft.value.op_id }, label: `Delete ${entryNouns[entry.kind]} · ${name} · ${shown}`, draft_key: key });
-      notify('Not saved yet'); open(null);
+      if (!online || !navigator.onLine) notify('Not saved yet');
+      open(null);
     } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not delete entry'); setBusy(false); }
   }
   if (!draft.ready) return draft.error ? <ErrorText text={draft.error} /> : <p>Restoring draft…</p>;

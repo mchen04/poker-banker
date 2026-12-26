@@ -420,7 +420,7 @@ function LineRow({ line, index, badge, currency, colorMode, flagged, marker, raw
 }
 
 export function PhotoCashout({ title, playerId }: { title: string; playerId: string }) {
-  const { banker, state, notify, open } = useClient();
+  const { banker, state, online, notify, open } = useClient();
   const currency = state!.session.currency;
   const player = state!.players.find(candidate => candidate.id === playerId);
   const who = useMemo(() => player ? playerLabels(state!.players)(player) : '', [state!.players, player]);
@@ -652,7 +652,7 @@ export function PhotoCashout({ title, playerId }: { title: string; playerId: str
       if (plan.entry.method) body.method = plan.entry.method;
       if (plan.entry.note) body.note = plan.entry.note;
       await draft.queue({ banker_id: banker!.id, session_id: state!.session.id, path: `/api/sessions/${state!.session.id}/entries`, body, label: `${entryLabels.cash_out} · ${money(plan.entry.amount_minor, currency)}`, draft_key: key });
-      notify('Not saved yet');
+      if (!online || !navigator.onLine) notify('Not saved yet');
       open(null);
     } catch (problem) {
       dispatch({ type: 'thaw' });

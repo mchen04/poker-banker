@@ -247,14 +247,16 @@ export async function money(page: Page, player: string, amount: string, options:
   }
   if (options.method) await page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: options.method[0]!.toUpperCase() + options.method.slice(1), exact: true }).click();
   if (options.testInfo) await screen(page, options.testInfo, kind === 'Buy-in' ? 'buy-in' : kind === 'Cash out' ? 'cash-out' : kind === 'Record payment' ? 'payment' : 'expense');
+  const before = await current(page);
+  const formatted = formatMoney(parseMoney(amount, before.session.currency), before.session.currency);
   const submit = page.getByTestId('money-submit');
   await expect(submit).toHaveText(/^(Record|Collect|Pay) \S*\d/);
   await submit.click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByTestId('saved-confirmation')).toContainText(formatted);
   await expect(page.getByText('Not saved yet', { exact: true })).toHaveCount(0);
-  const saved = await current(page);
-  await expect(page.getByTestId('saved-confirmation')).toContainText(formatMoney(parseMoney(amount, saved.session.currency), saved.session.currency));
-  return saved;
+  await expect.poll(async () => (await current(page)).revision).not.toBe(before.revision);
+  return current(page);
 }
 export async function menu(page: Page, action: string) {
   await page.getByRole('button', { name: 'Session menu', exact: true }).click();

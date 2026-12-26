@@ -8,7 +8,7 @@ import { playerLabels } from './Seats';
 import { Amount, ChevronRightIcon, FieldGroup, FlatList, FlatRow, ReadingField, ReadingSection, ReadingSurface, StatusText } from './ui';
 export { SessionForm, SessionFormBody, type SessionFormBodyProps, type SessionFormStatus } from './SessionForm';
 export function MenuSheet() {
-  const { banker, state, pending, open, notify } = useClient();
+  const { banker, state, pending, open, notify, online } = useClient();
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -30,7 +30,8 @@ export function MenuSheet() {
     setBusy(true); setError('');
     try {
       await enqueue({ banker_id: banker!.id, session_id: session.id, path, body: { op_id: crypto.randomUUID() }, label: `Delete session · ${session.name}` });
-      notify('Not saved yet'); open(null);
+      if (!online || !navigator.onLine) notify('Not saved yet');
+      open(null);
     } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not delete session'); setBusy(false); }
   }
   if (confirming) return <DestructiveConfirm

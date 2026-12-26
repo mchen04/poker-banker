@@ -57,10 +57,49 @@ const acknowledgedKey = (key: string, request: DraftRequest) => `${key.split('/'
 const operationKey = (banker: string, op: unknown) => `${banker}/_operations/requests/${String(op)}`;
 const operationMessage = 'An earlier save may already exist. Your edit is kept. Review the game before saving again.';
 type SnapshotRecord = { key: string; banker_id: string; state: SessionState };
+export const ONLINE_PENDING_DELAY_MS = 150;
+export function pendingNoticeDelay(
+  item: Pick<OutboxItem, 'op_id' | 'status' | 'attempts'>,
+  online: boolean,
+  enqueued: { at: number } | undefined,
+  now = Date.now(),
+): number {
+  if (!online || item.status === 'rejected' || item.status === 'uncertain' || item.attempts > 1) return 0;
+  if (!enqueued || enqueued.at <= 0) return 0;
+  return Math.max(0, ONLINE_PENDING_DELAY_MS - (now - enqueued.at));
+}
+type BankerMirror = {
+  bankerId: string;
+  hydrated: boolean;
+  outboxStale: boolean;
+  drafts: Map<string, DraftRecord>;
+  outbox: Map<string, OutboxItem>;
+};
+type ChangeScope = 'draft' | 'outbox' | 'both';
+type MirrorDelta = {
+  banker: string;
+  draftPuts?: DraftRecord[];
+  draftDeletes?: string[];
+  outboxPuts?: OutboxItem[];
+  outboxDeletes?: string[];
+  cleared?: boolean;
+};
+type ChannelMessage = 'snapshot' | 'changed' | { scope: ChangeScope; delta?: MirrorDelta };
+type PendingDraftEntry = {
+  intent: DraftIntent;
+  restoreAbsent: boolean;
+  resolvers: { resolve: () => void; reject: (error: unknown) => void }[];
+};
 let database: Promise<IDBDatabase> | undefined;
 const draftWrites = new Map<string, Promise<void>>();
+const pendingDraftEntries = new Map<string, PendingDraftEntry>();
 const enqueueWrites = new Set<Promise<OutboxItem | DraftConflict>>();
 export const enqueuedAt = new Map<string, { at: number; scrollY: number }>();
+const mirrors = new Map<string, BankerMirror>();
+const hydratingMirrors = new Map<string, Promise<void>>();
+const mirrorMutations = new Map<string, number>();
+const activeDraftSubmissions = new Map<string, number>();
+const externalDataWindows = new WeakSet<object>();
 type DraftIntent = { value: unknown; revision: number; cursor: DraftCursor; expectedVersion?: string | null; error?: unknown; observations?: Set<DraftCursor> };
 type DraftConflictNotice = { key: string; value: unknown; error: DraftConflictError; cursor: DraftCursor };
 const draftConflicts = new WeakMap<DraftCursor, DraftConflictNotice>();
@@ -83,13 +122,140 @@ export function hasInFlightRequests(): boolean { return inFlightRequests > 0; }
 const generation = (banker: string) => generations.get(banker) ?? 0;
 const syncRuns = new Map<string, symbol>();
 const draftReplays = new Map<string, symbol>();
-export function invalidateBankerWork(banker: string): void {
+function bumpMirrorMutation(banker: string): void {
+  mirrorMutations.set(banker, (mirrorMutations.get(banker) ?? 0) + 1);
+}
+export function clearBankerMirror(banker?: string): void {
+  if (!banker) {
+    mirrors.clear();
+    hydratingMirrors.clear();
+    mirrorMutations.clear();
+    activeDraftSubmissions.clear();
+    return;
+  }
+  mirrors.delete(banker);
+  hydratingMirrors.delete(banker);
+  mirrorMutations.delete(banker);
+  for (const key of [...activeDraftSubmissions.keys()]) {
+    if (key.startsWith(`${banker}/`)) activeDraftSubmissions.delete(key);
+  }
+}
+export function isMirrorHydrated(banker: string): boolean {
+  return mirrors.get(banker)?.hydrated === true;
+}
+export function beginDraftSubmission(key: string): () => void {
+  activeDraftSubmissions.set(key, (activeDraftSubmissions.get(key) ?? 0) + 1);
+  let ended = false;
+  return () => {
+    if (ended) return;
+    ended = true;
+    const count = (activeDraftSubmissions.get(key) ?? 1) - 1;
+    if (count <= 0) activeDraftSubmissions.delete(key);
+    else activeDraftSubmissions.set(key, count);
+    const banker = key.split('/')[0]!;
+    const mirror = mirrors.get(banker);
+    const record = mirror?.hydrated ? mirror.drafts.get(key) : undefined;
+    const stillSubmitted = !mirror?.hydrated || Boolean((record?.value as DraftValue | undefined)?.__submitted);
+    if (stillSubmitted) emitChange('draft', false);
+  };
+}
+export function isDraftSubmissionInFlight(key: string): boolean {
+  return (activeDraftSubmissions.get(key) ?? 0) > 0;
+}
+function stageMirror(banker: string) {
+  const draftPuts: DraftRecord[] = [];
+  const draftDeletes: string[] = [];
+  const outboxPuts: OutboxItem[] = [];
+  const outboxDeletes: string[] = [];
+  return {
+    putDraft(store: IDBObjectStore, record: DraftRecord) {
+      store.put(record);
+      draftPuts.push(structuredClone(record));
+    },
+    delDraft(store: IDBObjectStore, key: string) {
+      store.delete(key);
+      draftDeletes.push(key);
+    },
+    putOutbox(store: IDBObjectStore, item: OutboxItem) {
+      store.put(item);
+      outboxPuts.push(structuredClone(item));
+    },
+    addOutbox(store: IDBObjectStore, item: OutboxItem) {
+      store.add(item);
+      outboxPuts.push(structuredClone(item));
+    },
+    delOutbox(store: IDBObjectStore, op: string) {
+      store.delete(op);
+      outboxDeletes.push(op);
+    },
+    recordDraft(record: DraftRecord | undefined) {
+      if (record) draftPuts.push(structuredClone(record));
+    },
+    commit(expectedEpoch?: number): MirrorDelta {
+      bumpMirrorMutation(banker);
+      const delta: MirrorDelta = {
+        banker,
+        ...(draftPuts.length ? { draftPuts } : {}),
+        ...(draftDeletes.length ? { draftDeletes } : {}),
+        ...(outboxPuts.length ? { outboxPuts } : {}),
+        ...(outboxDeletes.length ? { outboxDeletes } : {}),
+      };
+      if (expectedEpoch === undefined || generation(banker) === expectedEpoch) {
+        applyMirrorDelta(delta);
+      }
+      return delta;
+    },
+  };
+}
+function applyMirrorDelta(delta: MirrorDelta): void {
+  const mirror = mirrors.get(delta.banker);
+  if (!mirror?.hydrated) return;
+  if (delta.cleared) {
+    mirror.drafts.clear();
+    mirror.outbox.clear();
+    mirror.outboxStale = false;
+    return;
+  }
+  for (const key of delta.draftDeletes ?? []) mirror.drafts.delete(key);
+  for (const record of delta.draftPuts ?? []) {
+    if (record.banker_id === delta.banker) mirror.drafts.set(record.key, structuredClone(record));
+  }
+  for (const op of delta.outboxDeletes ?? []) mirror.outbox.delete(op);
+  for (const item of delta.outboxPuts ?? []) {
+    if (item.banker_id === delta.banker) mirror.outbox.set(item.op_id, structuredClone(item));
+  }
+}
+function invalidateAllMirrors(): void {
+  const bankers = [...mirrors.keys()];
+  for (const mirror of mirrors.values()) {
+    mirror.hydrated = false;
+    mirror.outboxStale = true;
+  }
+  for (const banker of bankers) void hydrateBankerMirror(banker).catch(() => {});
+}
+function ensureExternalDataListener(): void {
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function' || externalDataWindows.has(window)) return;
+  externalDataWindows.add(window);
+  window.addEventListener('pb-data', () => {
+    invalidateAllMirrors();
+    dispatchLocal('draft', false);
+    dispatchLocal('outbox', false);
+  });
+}
+function dispatchLocal(scope: ChangeScope, remote: boolean): void {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+  const make = (type: string) => typeof CustomEvent === 'function' ? new CustomEvent(type, { detail: { remote } }) : new Event(type);
+  if (scope === 'draft' || scope === 'both') window.dispatchEvent(make('pb-draft'));
+  if (scope === 'outbox' || scope === 'both') window.dispatchEvent(make('pb-outbox'));
+}
+export function invalidateBankerWork(banker: string, options?: { keepMirror?: boolean }): void {
   generations.set(banker, generation(banker) + 1);
+  if (!options?.keepMirror) clearBankerMirror(banker);
   for (const controller of ownerRequests.get(banker) ?? []) controller.abort();
 }
 export function resumeBankerWork(banker: string): void {
   // Always advance generation so any in-flight snapshot clear from a prior reset aborts before deleting new sign-in data.
-  invalidateBankerWork(banker);
+  invalidateBankerWork(banker, { keepMirror: true });
   blockedOwners.delete(banker);
 }
 export function blockBankerWork(banker: string): void {
@@ -105,15 +271,28 @@ function ensureChannel(): BroadcastChannel | undefined {
   if (!channel && typeof window !== 'undefined' && 'BroadcastChannel' in window) {
     channel = new BroadcastChannel('poker-banker');
     channel.onmessage = event => {
-      if (event.data === 'snapshot') window.dispatchEvent(new Event('pb-snapshot'));
-      else window.dispatchEvent(new CustomEvent('pb-data', { detail: { remote: true } }));
+      const payload = event.data as ChannelMessage | undefined;
+      if (payload === 'snapshot') {
+        window.dispatchEvent(new Event('pb-snapshot'));
+        return;
+      }
+      if (payload && typeof payload === 'object' && 'scope' in payload) {
+        if (payload.delta) applyMirrorDelta(payload.delta);
+        else invalidateAllMirrors();
+        dispatchLocal(payload.scope, true);
+        return;
+      }
+      invalidateAllMirrors();
+      dispatchLocal('both', true);
     };
   }
   return channel;
 }
-function changed() {
-  window.dispatchEvent(new Event('pb-data'));
-  channel?.postMessage('changed');
+function emitChange(scope: ChangeScope, broadcast = true, delta?: MirrorDelta) {
+  dispatchLocal(scope, false);
+  if (broadcast) {
+    ensureChannel()?.postMessage({ scope, ...(delta ? { delta } : {}) } satisfies ChannelMessage);
+  }
 }
 function snapshotChanged() {
   ensureChannel()?.postMessage('snapshot');
@@ -171,7 +350,42 @@ function storage(): Promise<IDBDatabase> {
   });
   return database;
 }
-export function warmStorage(): Promise<void> { return storage().then(() => {}, () => {}); }
+export async function hydrateBankerMirror(banker: string): Promise<void> {
+  if (!banker) return;
+  ensureChannel();
+  ensureExternalDataListener();
+  const inFlight = hydratingMirrors.get(banker);
+  if (inFlight) return inFlight;
+  const run = (async () => {
+    const epoch = generation(banker);
+    const beforeMutation = mirrorMutations.get(banker) ?? 0;
+    const db = await storage();
+    if (generation(banker) !== epoch || blockedOwners.has(banker)) return;
+    const transaction = db.transaction(['drafts', 'outbox'], 'readonly');
+    const [drafts, outbox] = await Promise.all([
+      req(transaction.objectStore('drafts').getAll()) as Promise<DraftRecord[]>,
+      req(transaction.objectStore('outbox').getAll()) as Promise<OutboxItem[]>,
+    ]);
+    if (generation(banker) !== epoch || blockedOwners.has(banker)) return;
+    if ((mirrorMutations.get(banker) ?? 0) !== beforeMutation) {
+      hydratingMirrors.delete(banker);
+      return hydrateBankerMirror(banker);
+    }
+    const draftMap = new Map<string, DraftRecord>();
+    for (const record of drafts) if (record?.banker_id === banker) draftMap.set(record.key, record);
+    const outboxMap = new Map<string, OutboxItem>();
+    for (const item of outbox) if (item?.banker_id === banker) outboxMap.set(item.op_id, item);
+    mirrors.set(banker, { bankerId: banker, hydrated: true, outboxStale: false, drafts: draftMap, outbox: outboxMap });
+  })();
+  hydratingMirrors.set(banker, run);
+  try { await run; }
+  finally { if (hydratingMirrors.get(banker) === run) hydratingMirrors.delete(banker); }
+}
+export function warmStorage(bankerId?: string): Promise<void> {
+  ensureChannel();
+  ensureExternalDataListener();
+  return (bankerId ? hydrateBankerMirror(bankerId) : storage().then(() => {})).catch(() => {});
+}
 async function all<T>(name: string): Promise<T[]> {
   const db = await storage();
   const transaction = db.transaction(name, 'readonly');
@@ -339,7 +553,7 @@ function rejectDraftIntent(key: string, cursor: DraftCursor, intent: DraftIntent
   const notice = { key, value: intent.value, error: problem, cursor };
   draftConflicts.set(cursor, notice);
   draftConflictNotifications.set(key, notice);
-  changed();
+  emitChange('draft', false);
 }
 function assertDraftVersion(key: string, record: DraftRecord | undefined, expected: string | null | undefined): void {
   const actual = draftVersion(record);
@@ -466,18 +680,20 @@ function requestIdentity(value: unknown): string {
   return `{${Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => `${JSON.stringify(key)}:${requestIdentity(item)}`).join(',')}}`;
 }
 const sameRequest = (left: unknown, right: unknown) => requestIdentity(JSON.parse(JSON.stringify(left))) === requestIdentity(JSON.parse(JSON.stringify(right)));
-function rememberOperation(store: IDBObjectStore, banker: string, request: DraftRequest, existing: DraftRecord | undefined, acknowledged = false, source?: { key: string; value: unknown }): void {
+function rememberOperation(store: IDBObjectStore, banker: string, request: DraftRequest, existing: DraftRecord | undefined, acknowledged = false, source?: { key: string; value: unknown }): DraftRecord | undefined {
   const previous = operationRequest(existing);
   if (previous && !sameRequest(previous, request)) throw new Error('This operation belongs to a different request. Review the saved result before continuing.');
   if (existing?.kind === 'acknowledged_operation' && !acknowledged) return;
-  store.put({ key: operationKey(banker, request.body.op_id), banker_id: banker, kind: acknowledged ? 'acknowledged_operation' : 'operation_request', value: { request, ...(operationSource(existing) || source ? { source: operationSource(existing) ?? source } : {}) }, updated_at: Date.now() } satisfies DraftRecord);
+  const record: DraftRecord = { key: operationKey(banker, request.body.op_id), banker_id: banker, kind: acknowledged ? 'acknowledged_operation' : 'operation_request', value: { request, ...(operationSource(existing) || source ? { source: operationSource(existing) ?? source } : {}) }, updated_at: Date.now() };
+  store.put(record);
+  return record;
 }
 function operationNotice(key: string, value: unknown, version: string | null, cursor: DraftCursor): DraftConflictError {
   const error = new DraftConflictError(key, value, version, operationMessage);
   const notice = { key, value, error, cursor };
   draftConflicts.set(cursor, notice);
   draftConflictNotifications.set(key, notice);
-  changed();
+  emitChange('draft', false);
   return error;
 }
 function reserveDraft(cursor: DraftCursor, value?: unknown): DraftReservation {
@@ -505,7 +721,7 @@ export function acceptDraftConflict(key: string, cursor: DraftCursor, conflict: 
   const notice = draftConflicts.get(cursor);
   if (notice?.key === key && notice.error === conflict) draftConflicts.delete(cursor);
   if (conflict instanceof DraftConflictError) forgetDraftConflict(conflict);
-  changed();
+  emitChange('draft', false);
 }
 function forgetDraftConflict(problem: DraftConflictError): boolean {
   const notice = draftConflictNotifications.get(problem.key);
@@ -521,7 +737,41 @@ export function draftConflictNotices(banker?: string): DraftConflictError[] {
   return [...draftConflictNotifications.values()].filter(notice => !banker || notice.key.split('/')[0] === banker).map(notice => notice.error);
 }
 export function dismissDraftConflict(problem: DraftConflictError): void {
-  if (forgetDraftConflict(problem)) changed();
+  if (forgetDraftConflict(problem)) emitChange('draft', false);
+}
+export function peekDraft<T>(key: string, cursor?: DraftCursor, options?: { includeNext?: boolean }): { hit: true; value: T | undefined } | { hit: false } {
+  const banker = key.split('/')[0]!;
+  const mirror = mirrors.get(banker);
+  if (!mirror?.hydrated || draftWrites.has(key)) return { hit: false };
+  const record = mirror.drafts.get(key);
+  const intent = draftIntents.get(key);
+  const stored = record?.value as DraftValue | undefined;
+  if (record && !intent && stored?.op_id && !stored.__submitted) {
+    if (mirror.drafts.has(operationKey(banker, stored.op_id)) || mirror.drafts.has(acknowledgedKey(key, { path: '', method: '', body: { op_id: stored.op_id } }))) {
+      return { hit: false };
+    }
+  }
+  if (!record && intent?.error !== undefined) return { hit: false };
+  if (stored?.__operation_conflict && !draftConflictNotice(key)) return { hit: false };
+  const observation = cursorFor(key, cursor);
+  if (stored?.__submitted) {
+    observedDraftIntents.delete(observation);
+    observation.version = draftVersion(record);
+    if (options?.includeNext && record!.next_value !== undefined) {
+      observation.submitted = stored.__submitted;
+      return { hit: true, value: structuredClone(record!.next_value) as T };
+    }
+    return { hit: true, value: structuredClone(record!.value) as T };
+  }
+  if (intent) {
+    observedDraftIntents.set(observation, { key, intent });
+    (intent.observations ??= new Set()).add(observation);
+    observation.version = intent.expectedVersion;
+    return { hit: true, value: structuredClone(intent.value) as T };
+  }
+  observedDraftIntents.delete(observation);
+  observation.version = draftVersion(record);
+  return { hit: true, value: record ? structuredClone(record.value) as T : undefined };
 }
 export async function readDraft<T>(key: string, cursor?: DraftCursor, options?: { includeNext?: boolean }): Promise<T | undefined> {
   await draftWrites.get(key)?.catch(() => {});
@@ -529,6 +779,12 @@ export async function readDraft<T>(key: string, cursor?: DraftCursor, options?: 
     const db = await storage();
     const store = db.transaction('drafts').objectStore('drafts');
     const record = await req(store.get(key)) as DraftRecord | undefined;
+    const banker = key.split('/')[0]!;
+    const mirror = mirrors.get(banker);
+    if (mirror?.hydrated && !draftWrites.has(key)) {
+      if (record) mirror.drafts.set(key, structuredClone(record));
+      else mirror.drafts.delete(key);
+    }
     const intent = draftIntents.get(key);
     const stored = record?.value as DraftValue | undefined;
     if (record && !intent && stored?.op_id && !stored.__submitted) {
@@ -586,9 +842,12 @@ export async function readDraft<T>(key: string, cursor?: DraftCursor, options?: 
 }
 function draftWrite(key: string, action: () => Promise<void>): Promise<void> {
   const previous = draftWrites.get(key) ?? Promise.resolve();
-  const pending = previous.catch(() => {}).then(action);
+  let pending!: Promise<void>;
+  pending = previous.catch(() => {}).then(async () => {
+    try { await action(); }
+    finally { if (draftWrites.get(key) === pending) draftWrites.delete(key); }
+  });
   draftWrites.set(key, pending);
-  void pending.finally(() => { if (draftWrites.get(key) === pending) draftWrites.delete(key); }).catch(() => {});
   return pending;
 }
 export function writeDraft(key: string, value: unknown, observation?: DraftCursor): Promise<void> {
@@ -598,57 +857,94 @@ export function writeDraft(key: string, value: unknown, observation?: DraftCurso
   draftIntents.set(key, intent);
   return saveDraftIntent(key, intent);
 }
+async function executeDraftIntent(key: string, intent: DraftIntent, restoreAbsent: boolean): Promise<void> {
+  const banker = key.split('/')[0]!;
+  let completion: Promise<void> | undefined;
+  try {
+    const db = await storage();
+    const transaction = db.transaction('drafts', 'readwrite');
+    const done = complete(transaction);
+    completion = done;
+    const store = transaction.objectStore('drafts');
+    const existing = await req(store.get(key)) as DraftRecord | undefined;
+    const restoring = restoreAbsent && !existing && intent.error !== undefined && draftIntents.get(key) === intent;
+    const fresh = restoring ? editableOperation(intent.value, true) : undefined;
+    const value = fresh ?? intent.value;
+    if (!restoring && (intent.expectedVersion === undefined || (intent.expectedVersion === unknownDraftVersion && !existing))) {
+      const observed = draftVersion(existing);
+      advanceDraftCursor(intent.cursor, intent.expectedVersion, observed, intent.revision);
+      intent.expectedVersion = observed;
+    }
+    try { assertDraftVersion(key, existing, restoring ? null : intent.expectedVersion); } catch (problem) {
+      await done;
+      const mirror = mirrors.get(banker);
+      if (mirror?.hydrated) {
+        if (existing) mirror.drafts.set(key, structuredClone(existing));
+        else mirror.drafts.delete(key);
+      }
+      throw problem;
+    }
+    let next: DraftRecord;
+    if ((existing?.value as DraftValue | undefined)?.__submitted) next = { ...existing!, next_value: value, updated_at: Date.now() };
+    else {
+      next = { key, banker_id: banker, value, updated_at: Date.now() };
+    }
+    const staged = stageMirror(banker);
+    staged.putDraft(store, next);
+    await done;
+    const delta = staged.commit();
+    intent.cursor.submitted = (next.value as DraftValue | undefined)?.__submitted;
+    if (restoring) { intent.value = value; intent.revision = ++draftRevision; }
+    advanceDraftCursor(intent.cursor, intent.expectedVersion, draftVersion(next), intent.revision);
+    if (draftIntents.get(key) === intent) draftIntents.delete(key);
+    if (fresh) operationNotice(key, fresh, draftVersion(next), intent.cursor);
+    emitChange('draft', true, delta);
+  } catch (problem) {
+    await completion?.catch(() => {});
+    if (intent.expectedVersion === undefined) {
+      advanceDraftCursor(intent.cursor, undefined, unknownDraftVersion, intent.revision);
+      intent.expectedVersion = unknownDraftVersion;
+    }
+    const latest = draftIntents.get(key);
+    if (problem instanceof DraftConflictError) {
+      rejectDraftIntent(key, intent.cursor, intent, problem);
+    } else {
+      intent.error = problem;
+      if (latest) latest.error ??= problem;
+    }
+    emitChange('draft', false);
+    throw problem;
+  }
+}
 function saveDraftIntent(key: string, intent: DraftIntent, restoreAbsent = false): Promise<void> {
   const banker = key.split('/')[0]!;
   activeClears.get(banker)?.abort();
   queuedDraftIntents.add(intent);
-  const pending = draftWrite(key, async () => {
-    let completion: Promise<void> | undefined;
-    try {
-      const db = await storage();
-      const transaction = db.transaction('drafts', 'readwrite');
-      const done = complete(transaction);
-      completion = done;
-      const store = transaction.objectStore('drafts');
-      const existing = await req(store.get(key)) as DraftRecord | undefined;
-      const restoring = restoreAbsent && !existing && intent.error !== undefined && draftIntents.get(key) === intent;
-      const fresh = restoring ? editableOperation(intent.value, true) : undefined;
-      const value = fresh ?? intent.value;
-      if (!restoring && (intent.expectedVersion === undefined || (intent.expectedVersion === unknownDraftVersion && !existing))) {
-        const observed = draftVersion(existing);
-        advanceDraftCursor(intent.cursor, intent.expectedVersion, observed, intent.revision);
-        intent.expectedVersion = observed;
-      }
-      try { assertDraftVersion(key, existing, restoring ? null : intent.expectedVersion); } catch (problem) { await done; throw problem; }
-      let next: DraftRecord;
-      if ((existing?.value as DraftValue | undefined)?.__submitted) next = { ...existing!, next_value: value, updated_at: Date.now() };
-      else {
-        next = { key, banker_id: banker, value, updated_at: Date.now() };
-      }
-      store.put(next);
-      await done;
-      if (restoring) { intent.value = value; intent.revision = ++draftRevision; }
-      advanceDraftCursor(intent.cursor, intent.expectedVersion, draftVersion(next), intent.revision);
-      if (draftIntents.get(key) === intent) draftIntents.delete(key);
-      if (fresh) operationNotice(key, fresh, draftVersion(next), intent.cursor);
-      changed();
-    } catch (problem) {
-      await completion?.catch(() => {});
-      if (intent.expectedVersion === undefined) {
-        advanceDraftCursor(intent.cursor, undefined, unknownDraftVersion, intent.revision);
-        intent.expectedVersion = unknownDraftVersion;
-      }
-      const latest = draftIntents.get(key);
-      if (problem instanceof DraftConflictError) {
-        rejectDraftIntent(key, intent.cursor, intent, problem);
-      } else {
-        intent.error = problem;
-        if (latest) latest.error ??= problem;
-      }
-      changed();
-      throw problem;
-    }
-  });
+  // Coalesce rapid edits arriving while a previous IDB write is in flight for the same form
+  // without delaying the leading write or reporting an uncommitted write as saved.
+  const waiting = pendingDraftEntries.get(key);
+  if (waiting && !restoreAbsent && !waiting.restoreAbsent && waiting.intent.cursor === intent.cursor) {
+    queuedDraftIntents.delete(waiting.intent);
+    waiting.intent = intent;
+    return new Promise<void>((resolve, reject) => { waiting.resolvers.push({ resolve, reject }); });
+  }
+  if (draftWrites.has(key) && !restoreAbsent) {
+    let settle!: { resolve: () => void; reject: (error: unknown) => void };
+    const promise = new Promise<void>((resolve, reject) => { settle = { resolve, reject }; });
+    const entry: PendingDraftEntry = { intent, restoreAbsent, resolvers: [settle] };
+    pendingDraftEntries.set(key, entry);
+    const pending = draftWrite(key, async () => {
+      if (pendingDraftEntries.get(key) === entry) pendingDraftEntries.delete(key);
+      try { await executeDraftIntent(key, entry.intent, entry.restoreAbsent); }
+      finally { queuedDraftIntents.delete(entry.intent); }
+    });
+    void pending.then(
+      () => { for (const waiter of entry.resolvers) waiter.resolve(); },
+      problem => { for (const waiter of entry.resolvers) waiter.reject(problem); },
+    );
+    return promise;
+  }
+  const pending = draftWrite(key, () => executeDraftIntent(key, intent, restoreAbsent));
   void pending.finally(() => queuedDraftIntents.delete(intent)).catch(() => {});
   return pending;
 }
@@ -681,10 +977,13 @@ export function deleteDraft(key: string, isCurrent = () => true, observation?: D
     if (generation(banker) !== epoch || !isCurrent()) { await done; return; }
     try { assertDraftVersion(key, existing, expected); } catch (problem) { await done; if (isCurrent()) rejectDraftIntent(key, cursor, intent, problem); throw problem; }
     if ((existing?.value as DraftValue | undefined)?.__submitted) { await done; throw new Error('Check the saved result before discarding this submitted form'); }
-    store.delete(key); await done;
+    const staged = stageMirror(banker);
+    staged.delDraft(store, key);
+    await done;
+    const delta = staged.commit(epoch);
     advanceDraftCursor(cursor, expected, null);
     if (draftIntents.get(key) === intent) draftIntents.delete(key);
-    changed();
+    emitChange('draft', true, delta);
   });
   void pending.finally(() => draftReservations.delete(reservation)).catch(() => {});
   return pending;
@@ -725,25 +1024,31 @@ export async function prepareDraftSubmission<T extends object>(key: string, valu
   if (!previous && priorRequest && !sameRequest(priorRequest, request)) {
     const fresh = { ...recoveryFormValue(value, request), ...value, op_id: crypto.randomUUID(), __operation_conflict: operationMessage, __recovery_request: request };
     const nextRecord = { key, banker_id: banker, value: fresh, updated_at: Date.now() } satisfies DraftRecord;
-    store.put(nextRecord);
+    const staged = stageMirror(banker);
+    staged.putDraft(store, nextRecord);
     await done;
+    const delta = staged.commit(epoch);
     advanceDraftCursor(cursor, expected, draftVersion(nextRecord));
     operationNotice(key, fresh, draftVersion(nextRecord), cursor);
+    emitChange('draft', true, delta);
     return { request, first: false, value: fresh, previouslyConfirmed: true };
   }
   const selected = previous ?? priorRequest ?? structuredClone(request);
   const next = previous ? existing!.value as T & { __submitted: DraftRequest } : { ...value, __submitted: selected };
   const nextRecord = previous ? existing : { key, banker_id: banker, value: next, updated_at: Date.now() };
-  if (!previous) store.put(nextRecord!);
-  if (!claimedOperation) rememberOperation(store, banker, selected, claimedOperation, false, { key, value });
+  const staged = stageMirror(banker);
+  if (!previous) staged.putDraft(store, nextRecord!);
+  if (!claimedOperation) staged.recordDraft(rememberOperation(store, banker, selected, claimedOperation, false, { key, value }));
   await done;
+  const delta = staged.commit(epoch);
   advanceDraftCursor(cursor, expected, draftVersion(nextRecord));
-  changed();
+  emitChange('draft', true, delta);
   return { request: selected, first: !previous && !priorRequest, value: next, previouslyConfirmed: false };
   } finally { draftReservations.delete(reservation); }
 }
 async function claimDraftReplay(key: string, replayId: string, isCurrent: () => boolean, cursor: DraftCursor, intent: DraftIntent | undefined): Promise<{ value: DraftValue; version: string | null } | undefined> {
   const expected = cursor.version;
+  const banker = key.split('/')[0]!;
   await draftWrites.get(key);
   const db = await storage();
   if (!isCurrent()) return;
@@ -752,54 +1057,59 @@ async function claimDraftReplay(key: string, replayId: string, isCurrent: () => 
   const store = transaction.objectStore('drafts');
   const existing = await req(store.get(key)) as DraftRecord | undefined;
   const value = existing?.value as DraftValue | undefined;
-  if (!isCurrent() || (existing && existing.banker_id !== key.split('/')[0])) { await done; return; }
+  if (!isCurrent() || (existing && existing.banker_id !== banker)) { await done; return; }
   try { assertDraftVersion(key, existing, expected); } catch (problem) { await done; if (isCurrent()) rejectDraftIntent(key, cursor, intent, problem); throw problem; }
   if (!value?.__submitted) { await done; return; }
-  store.put({ ...existing, replay_id: replayId });
+  const staged = stageMirror(banker);
+  staged.putDraft(store, { ...existing!, replay_id: replayId });
   await done;
+  staged.commit();
   const version = draftVersion(existing);
   advanceDraftCursor(cursor, expected, version);
   return { value, version };
 }
 async function finishDraftSubmission(key: string, request: DraftRequest, replayId: string, isCurrent: () => boolean, cursor: DraftCursor, expected: string | null, capturedIntent: DraftIntent | undefined, replacement?: object, acknowledge = false, mismatch = false) {
+  const banker = key.split('/')[0]!;
   const db = await storage();
   if (!isCurrent()) throw new Error('Account changed. Sign in to check this form.');
   const transaction = db.transaction(['drafts', 'snapshots'], 'readwrite');
   const done = complete(transaction);
   const store = transaction.objectStore('drafts');
   const existing = await req(store.get(key)) as DraftRecord | undefined;
-  const operation = mismatch || acknowledge ? await operationRecord(store, key.split('/')[0]!, request) : undefined;
+  const operation = mismatch || acknowledge ? await operationRecord(store, banker, request) : undefined;
   const session = /^\/api\/sessions\/([^/]+)/.exec(request.path)?.[1];
-  const recoveredSource = mismatch && key.includes('/_operations/uncertain/') ? operationSource(operation)?.key ?? recoverySourceKey(key.split('/')[0]!, session ?? 'new', request) : undefined;
+  const recoveredSource = mismatch && key.includes('/_operations/uncertain/') ? operationSource(operation)?.key ?? recoverySourceKey(banker, session ?? 'new', request) : undefined;
   const recoveredExisting = recoveredSource ? await req(store.get(recoveredSource)) as DraftRecord | undefined : undefined;
-  const recoveredSnapshot = recoveredSource && session ? await req(transaction.objectStore('snapshots').get(snapshotKey(key.split('/')[0]!, session))) as SnapshotRecord | undefined : undefined;
+  const recoveredSnapshot = recoveredSource && session ? await req(transaction.objectStore('snapshots').get(snapshotKey(banker, session))) as SnapshotRecord | undefined : undefined;
   const previous = (existing?.value as DraftValue | undefined)?.__submitted;
-  const matched = isCurrent() && existing?.banker_id === key.split('/')[0] && existing?.replay_id === replayId && !!previous && JSON.stringify(previous) === JSON.stringify(request);
+  const matched = isCurrent() && existing?.banker_id === banker && existing?.replay_id === replayId && !!previous && JSON.stringify(previous) === JSON.stringify(request);
   if (matched) {
     try { assertDraftVersion(key, existing, expected); } catch (problem) { await done; if (isCurrent()) rejectDraftIntent(key, cursor, capturedIntent, problem); throw problem; }
   }
   const editable = existing?.next_value !== undefined ? { ...(existing.next_value as DraftValue), op_id: crypto.randomUUID(), ...(mismatch ? { __operation_conflict: operationMessage } : {}) } : replacement;
   let nextRecord: DraftRecord | undefined;
+  const staged = stageMirror(banker);
   if (matched) {
-    if (acknowledge) rememberOperation(store, key.split('/')[0]!, request, operation, true);
+    if (acknowledge) staged.recordDraft(rememberOperation(store, banker, request, operation, true));
     if (editable && recoveredSource) {
       const fresh = recoverOperation(operationSource(operation)?.value, request, snapshotState(recoveredSnapshot)?.session.currency);
-      nextRecord = recoveredExisting ?? { key: recoveredSource, banker_id: key.split('/')[0]!, value: fresh, updated_at: Date.now() };
-      if (!recoveredExisting) store.put(nextRecord);
-      else store.put({ key: `${key.split('/')[0]}/_operations/recovered/${String(request.body.op_id)}/${String(fresh.op_id)}`, banker_id: key.split('/')[0]!, kind: 'recovered_edit', value: { source_key: recoveredSource, editable: fresh }, updated_at: Date.now() } satisfies DraftRecord);
-      store.delete(key);
+      nextRecord = recoveredExisting ?? { key: recoveredSource, banker_id: banker, value: fresh, updated_at: Date.now() };
+      if (!recoveredExisting) staged.putDraft(store, nextRecord);
+      else staged.putDraft(store, { key: `${banker}/_operations/recovered/${String(request.body.op_id)}/${String(fresh.op_id)}`, banker_id: banker, kind: 'recovered_edit', value: { source_key: recoveredSource, editable: fresh }, updated_at: Date.now() } satisfies DraftRecord);
+      staged.delDraft(store, key);
     }
-    else if (editable) { nextRecord = { key, banker_id: key.split('/')[0]!, value: mismatch ? { ...recoveryFormValue(editable, request), __recovery_request: request } : editable, updated_at: Date.now() }; store.put(nextRecord); }
-    else store.delete(key);
+    else if (editable) { nextRecord = { key, banker_id: banker, value: mismatch ? { ...recoveryFormValue(editable, request), __recovery_request: request } : editable, updated_at: Date.now() }; staged.putDraft(store, nextRecord); }
+    else staged.delDraft(store, key);
     const original = operationRequest(operation);
     if (mismatch && original && operation?.kind !== 'acknowledged_operation' && !sameRequest(original, request)) {
-      const originalKey = `${key.split('/')[0]}/_operations/uncertain/${String(request.body.op_id)}`;
+      const originalKey = `${banker}/_operations/uncertain/${String(request.body.op_id)}`;
       const retained = await req(store.get(originalKey));
       if (!isCurrent()) { transaction.abort(); await done.catch(() => {}); throw new Error('Account changed. Sign in to check this form.'); }
-      if (!retained) store.put({ key: originalKey, banker_id: key.split('/')[0]!, value: { ...(operationSource(operation)?.value as DraftValue | undefined), op_id: original.body.op_id, __submitted: original }, updated_at: Date.now() } satisfies DraftRecord);
+      if (!retained) staged.putDraft(store, { key: originalKey, banker_id: banker, value: { ...(operationSource(operation)?.value as DraftValue | undefined), op_id: original.body.op_id, __submitted: original }, updated_at: Date.now() } satisfies DraftRecord);
     }
   }
   await done;
+  const delta = matched ? staged.commit() : undefined;
   if (matched) advanceDraftCursor(cursor, expected, recoveredSource ? null : draftVersion(nextRecord));
   if (matched && mismatch && nextRecord) operationNotice(nextRecord.key, nextRecord.value, draftVersion(nextRecord), recoveredSource ? cursorFor(recoveredSource) : cursor);
   if (matched && mismatch && isCurrent()) window.dispatchEvent(new Event('pb-session-stale'));
@@ -808,21 +1118,49 @@ async function finishDraftSubmission(key: string, request: DraftRequest, replayI
   if (matched && isCurrent() && intent && retained && !retained.__submitted && retained.op_id === request.body.op_id && (replacement || acknowledge)) {
     draftIntents.set(key, { ...intent, value: { ...retained, op_id: editable ? (editable as DraftValue).op_id : crypto.randomUUID() }, revision: ++draftRevision });
   }
-  changed();
+  emitChange('draft', true, delta);
   return matched;
 }
-export async function listSubmittedDrafts(banker: string): Promise<SubmittedDraft[]> {
-  return (await all<DraftRecord>('drafts')).filter(record => record.banker_id === banker).flatMap(record => {
+function submittedFromRecords(banker: string, records: Iterable<DraftRecord>): SubmittedDraft[] {
+  const result: SubmittedDraft[] = [];
+  for (const record of records) {
+    if (record.banker_id !== banker) continue;
     const request = (record.value as DraftValue | null)?.__submitted;
-    if (!request) return [];
+    if (!request) continue;
     const version = draftVersion(record);
     cursorFor(record.key).version = version;
-    return [{ key: record.key, form: record.key.split('/')[2] ?? 'form', request, cursor: { version } }];
-  });
+    result.push({ key: record.key, form: record.key.split('/')[2] ?? 'form', request: structuredClone(request), cursor: { version } });
+  }
+  return result;
+}
+export function peekSubmittedDrafts(banker: string): SubmittedDraft[] | null {
+  const mirror = mirrors.get(banker);
+  if (!mirror?.hydrated) return null;
+  return submittedFromRecords(banker, mirror.drafts.values());
+}
+export async function listSubmittedDrafts(banker: string): Promise<SubmittedDraft[]> {
+  return submittedFromRecords(banker, await all<DraftRecord>('drafts'));
 }
 export type RecoveredDraft = { key: string; source_key: string; value: unknown; source_value: unknown; version: string | null; source_version: string | null; collision: boolean; uncertain: boolean; request?: DraftRequest; request_error?: string; currency?: string; label: string };
+function hasRecoveredCandidates(banker: string, records: Iterable<DraftRecord>): boolean {
+  for (const record of records) {
+    if (record.banker_id !== banker || !record.key.startsWith(`${banker}/`)) continue;
+    if (record.kind === 'operation_request' || record.kind === 'acknowledged_operation') continue;
+    if (record.kind === 'recovered_edit') return true;
+    const raw = record.value;
+    const value = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as DraftValue : record.key.includes('/_operations/') ? { saved_value: raw } as DraftValue : undefined;
+    if (value && !value.__submitted && (value.__operation_conflict || value.__recovery_request || record.key.includes('/_operations/'))) return true;
+  }
+  return false;
+}
+export function peekRecoveredDrafts(banker: string): RecoveredDraft[] | null {
+  const mirror = mirrors.get(banker);
+  if (!mirror?.hydrated) return null;
+  return hasRecoveredCandidates(banker, mirror.drafts.values()) ? null : [];
+}
 export async function listRecoveredDrafts(banker: string): Promise<RecoveredDraft[]> {
   const records = (await all<DraftRecord>('drafts')).filter(record => record.banker_id === banker && record.key.startsWith(`${banker}/`));
+  if (!hasRecoveredCandidates(banker, records)) return [];
   const byKey = new Map(records.map(record => [record.key, record]));
   const collisions = new Set(records.filter(record => record.kind === 'recovered_edit').map(record => (record.value as { source_key?: string } | null)?.source_key));
   const snapshots = await all<SnapshotRecord>('snapshots');
@@ -875,6 +1213,7 @@ export async function editRecoveredDraft(recovery: RecoveredDraft, value: unknow
   if (!editable || typeof editable !== 'object' || Array.isArray(editable) || editable.__submitted) { await done; throw new Error('This recovered draft is not editable.'); }
   let next: DraftRecord | undefined;
   let request: DraftRequest | undefined;
+  const staged = stageMirror(banker);
   if (action === 'submit') {
     const original = editable.__recovery_request;
     if (!original) { await done; throw new Error('The original request is unavailable. Keep or discard this draft.'); }
@@ -883,20 +1222,21 @@ export async function editRecoveredDraft(recovery: RecoveredDraft, value: unknow
     request.body.op_id = crypto.randomUUID();
     const claimed = await operationRecord(store, banker, request);
     if (!current()) { await done; throw new AccountChangedError(banker); }
-    rememberOperation(store, banker, request, claimed, false, { key: record.key, value: editable });
+    staged.recordDraft(rememberOperation(store, banker, request, claimed, false, { key: record.key, value: editable }));
     next = { key: record.key, banker_id: banker, value: { ...editable, op_id: request.body.op_id, __recovery_request: request, __submitted: request }, updated_at: Date.now() };
-    store.put(next);
-  } else if (action === 'discard') store.delete(record.key);
+    staged.putDraft(store, next);
+  } else if (action === 'discard') staged.delDraft(store, record.key);
   else {
     const saved = { ...editable };
     next = { ...record, value: recovery.collision ? { source_key: recovery.source_key, editable: saved } : saved, updated_at: Date.now() };
-    store.put(next);
+    staged.putDraft(store, next);
   }
   await done;
+  const delta = staged.commit(epoch);
   if (!current()) throw new AccountChangedError(banker);
   const notice = draftConflictNotice(recovery.key);
   if (notice) forgetDraftConflict(notice);
-  changed();
+  emitChange('draft', true, delta);
   if (action === 'submit') return replaySubmittedDraft(record.key, current, { version: draftVersion(next) });
 }
 
@@ -921,18 +1261,20 @@ export async function resolveRecoveredDraft(recovery: RecoveredDraft, useRecover
   if (!record || record.kind !== 'recovered_edit' || record.banker_id !== banker) { await done; throw new Error('This recovered edit was already reviewed in another tab.'); }
   const retained = record.value as { source_key: string; editable: unknown };
   if (retained.source_key !== recovery.source_key || (source && source.banker_id !== banker)) { await done; throw new AccountChangedError(banker); }
+  const staged = stageMirror(banker);
   if (useRecovered) {
     if ((source?.value as DraftValue | undefined)?.__submitted) { await done; throw new Error('Check the submitted form\u2019s saved result before replacing its later draft.'); }
     const editable = editableOperation(retained.editable, true);
     if (!editable) { await done; throw new Error('This recovered edit is not an editable form.'); }
-    store.put({ key: recovery.source_key, banker_id: banker, value: editable, updated_at: Date.now() } satisfies DraftRecord);
+    staged.putDraft(store, { key: recovery.source_key, banker_id: banker, value: editable, updated_at: Date.now() } satisfies DraftRecord);
   }
-  store.delete(recovery.key);
+  staged.delDraft(store, recovery.key);
   await done;
+  const delta = staged.commit(epoch);
   if (!current()) return;
   const notice = draftConflictNotice(recovery.source_key);
   if (notice) forgetDraftConflict(notice);
-  changed();
+  emitChange('draft', true, delta);
 }
 export async function replaySubmittedDraft<T>(key: string, isCurrent = () => true, observation?: DraftCursor): Promise<T> {
   const cursor = cursorFor(key, observation);
@@ -957,7 +1299,7 @@ export async function replaySubmittedDraft<T>(key: string, isCurrent = () => tru
     catch (problem) {
       if (problem instanceof AccountChangedError) throw problem;
       ensureCurrent();
-      changed();
+      emitChange('draft', false);
       const mismatch = problem instanceof ApiError && problem.status === 409 && problem.code === 'idempotency_mismatch';
       if (isProvenNotApplied(problem) || mismatch) {
         const editable = { ...value, op_id: crypto.randomUUID(), ...(mismatch ? { __operation_conflict: operationMessage } : {}) };
@@ -1049,6 +1391,7 @@ export async function listSnapshots(banker: string): Promise<SessionState[]> {
 }
 export async function clearBankerSnapshots(banker: string): Promise<void> {
   if (!banker) return;
+  clearBankerMirror(banker);
   const epoch = generation(banker);
   const db = await storage();
   if (generation(banker) !== epoch) return;
@@ -1097,6 +1440,11 @@ export function listDeletedSessions(client: BankerClient, before?: string | null
 export function listDeletedPlayers(client: BankerClient, before?: string | null, signal?: AbortSignal): Promise<{ players: DeletedPlayer[]; next: string | null }> {
   return client.api<{ players: DeletedPlayer[]; next: string | null }>(`/api/players/deleted${before ? `?before=${encodeURIComponent(before)}` : ''}`, 'GET', undefined, signal);
 }
+export function peekOutbox(banker: string): OutboxItem[] | null {
+  const mirror = mirrors.get(banker);
+  if (!mirror?.hydrated || mirror.outboxStale) return null;
+  return [...mirror.outbox.values()].map(item => structuredClone(item)).sort((a, b) => a.order - b.order);
+}
 export async function listOutbox(banker: string): Promise<OutboxItem[]> {
   return (await all<OutboxItem>('outbox')).filter(item => item.banker_id === banker).sort((a, b) => a.order - b.order);
 }
@@ -1141,6 +1489,7 @@ async function enqueueRecord(input: EnqueueInput): Promise<OutboxItem | DraftCon
   const request = { path: input.path, method: input.method ?? 'POST', body: input.body };
   const claimed = await operationRecord(drafts, input.banker_id, request);
   const prior = operationRequest(claimed) ?? (existing ? { path: existing.path, method: existing.method, body: existing.body } : undefined);
+  const staged = stageMirror(input.banker_id);
   if (prior && !sameRequest(prior, request)) {
     const key = input.draft_key ?? recoverySourceKey(input.banker_id, input.session_id, request);
     const snapshot = await req(transaction.objectStore('snapshots').get(snapshotKey(input.banker_id, input.session_id))) as SnapshotRecord | undefined;
@@ -1148,11 +1497,13 @@ async function enqueueRecord(input: EnqueueInput): Promise<OutboxItem | DraftCon
     if (epoch !== generation(input.banker_id)) { await done; throw new AccountChangedError(input.banker_id); }
     const fresh = recoverOperation(input.draft_value ?? draft?.value, request, snapshotState(snapshot)?.session.currency);
     const next = !input.draft_key && currentDraft ? currentDraft : { key, banker_id: input.banker_id, value: fresh, updated_at: Date.now() } satisfies DraftRecord;
-    if (!input.draft_key && currentDraft) drafts.put({ key: `${input.banker_id}/_operations/recovered/${op}/${String(fresh.op_id)}`, banker_id: input.banker_id, kind: 'recovered_edit', value: { source_key: key, editable: fresh }, updated_at: Date.now() } satisfies DraftRecord);
-    else drafts.put(next);
+    if (!input.draft_key && currentDraft) staged.putDraft(drafts, { key: `${input.banker_id}/_operations/recovered/${op}/${String(fresh.op_id)}`, banker_id: input.banker_id, kind: 'recovered_edit', value: { source_key: key, editable: fresh }, updated_at: Date.now() } satisfies DraftRecord);
+    else staged.putDraft(drafts, next);
     await done;
+    const delta = staged.commit(epoch);
     if (cursor) advanceDraftCursor(cursor, expected, draftVersion(next));
     const problem = operationNotice(key, next.value, draftVersion(next), cursor ?? cursorFor(key));
+    emitChange('draft', true, delta);
     return { draft_conflict: true, key, value: next.value, version: problem.version, message: problem.message };
   }
   if (existing) {
@@ -1170,12 +1521,13 @@ async function enqueueRecord(input: EnqueueInput): Promise<OutboxItem | DraftCon
     attempts: 0, next_attempt_at: 0, status: 'pending', delivery: 'not_sent',
     ...(input.draft_key ? { draft_key: input.draft_key, draft_value: input.draft_value ?? draft?.value } : {}),
   };
-  if (!claimed) rememberOperation(drafts, input.banker_id, request, claimed, false, input.draft_key ? { key: input.draft_key, value: input.draft_value ?? draft?.value } : undefined);
-  store.add(item);
-  if (input.draft_key) transaction.objectStore('drafts').delete(input.draft_key);
+  if (!claimed) staged.recordDraft(rememberOperation(drafts, input.banker_id, request, claimed, false, input.draft_key ? { key: input.draft_key, value: input.draft_value ?? draft?.value } : undefined));
+  staged.addOutbox(store, item);
+  if (input.draft_key) staged.delDraft(drafts, input.draft_key);
   await done;
+  const delta = staged.commit(epoch);
   if (cursor) advanceDraftCursor(cursor, expected, null);
-  changed();
+  emitChange('both', true, delta);
   return item;
   } finally { if (reservation) draftReservations.delete(reservation); }
 }
@@ -1185,9 +1537,14 @@ async function updateItem(op: string, update: (item: OutboxItem) => OutboxItem):
   const done = complete(transaction);
   const store = transaction.objectStore('outbox');
   const item = await req(store.get(op)) as OutboxItem | undefined;
-  if (item) store.put(update(item));
+  let staged: ReturnType<typeof stageMirror> | undefined;
+  if (item) {
+    staged = stageMirror(item.banker_id);
+    staged.putOutbox(store, update(item));
+  }
   await done;
-  changed();
+  const delta = staged?.commit();
+  emitChange('outbox', true, delta);
 }
 export function outboxUncertain(item: OutboxItem): boolean {
   return item.delivery === 'uncertain' || (item.delivery === undefined && (item.attempts > 0 || item.status === 'sending' || item.status === 'uncertain'));
@@ -1209,9 +1566,12 @@ export async function discardItem(op: string, acceptMayExist = false): Promise<v
     await done;
     throw new Error('This entry may already exist on the server. Check its saved result before discarding, or explicitly accept that it may exist.');
   }
-  store.delete(op);
+  const staged = item ? stageMirror(item.banker_id) : undefined;
+  if (staged) staged.delOutbox(store, op);
+  else store.delete(op);
   await done;
-  changed();
+  const delta = staged?.commit();
+  emitChange('outbox', true, delta);
 }
 export async function hasUnsent(banker: string): Promise<boolean> {
   return (await readBankerWork(banker)).hasUnsent;
@@ -1222,6 +1582,12 @@ function workSnapshot(banker: string, drafts: DraftRecord[], outbox: OutboxItem[
   const ownedOutbox = outbox.filter(item => item.banker_id === banker).sort((a, b) => a.op_id.localeCompare(b.op_id));
   const dirty = [...draftIntents].filter(([key]) => key.split('/')[0] === banker).map(([key, intent]) => ({ key, revision: intent.revision, value: intent.value })).sort((a, b) => a.key.localeCompare(b.key));
   return { bankerId: banker, fingerprint: JSON.stringify([ownedDrafts, ownedOutbox, dirty]), hasUnsent: ownedDrafts.length > 0 || ownedOutbox.length > 0 || dirty.length > 0 };
+}
+export function peekBankerWork(banker: string): BankerWork | null {
+  const mirror = mirrors.get(banker);
+  if (!mirror?.hydrated || mirror.outboxStale || enqueueWrites.size > 0) return null;
+  for (const key of draftWrites.keys()) if (key.startsWith(`${banker}/`)) return null;
+  return workSnapshot(banker, [...mirror.drafts.values()], [...mirror.outbox.values()]);
 }
 function requireConsent(work: BankerWork, consent?: BankerWork): void {
   if (consent ? consent.bankerId !== work.bankerId || consent.fingerprint !== work.fingerprint : work.hasUnsent) throw new Error('Local work changed. Review and explicitly discard the current unsent entries and drafts before signing out.');
@@ -1256,7 +1622,7 @@ export async function clearBankerData(banker: string, consent?: BankerWork): Pro
     await done;
     for (const [key, intent] of accepted) if (draftIntents.get(key) === intent) draftIntents.delete(key);
     invalidateBankerWork(banker);
-    changed();
+    emitChange('both', true, { banker, cleared: true });
   } catch (problem) {
     try { transaction.abort(); } catch {}
     await done.catch(() => {});
@@ -1264,6 +1630,10 @@ export async function clearBankerData(banker: string, consent?: BankerWork): Pro
   } finally {
     if (activeClears.get(banker) === transaction) activeClears.delete(banker);
   }
+}
+function canSkipOutboxRead(banker: string): boolean {
+  const mirror = mirrors.get(banker);
+  return Boolean(mirror?.hydrated && !mirror.outboxStale && mirror.outbox.size === 0);
 }
 async function claim(banker: string, isCurrent: () => boolean): Promise<OutboxItem | undefined> {
   const db = await storage();
@@ -1277,14 +1647,22 @@ async function claim(banker: string, isCurrent: () => boolean): Promise<OutboxIt
   for (const item of items) if (!heads.has(item.session_id)) heads.set(item.session_id, item);
   const now = Date.now();
   const item = [...heads.values()].find(item => item.status !== 'rejected' && item.next_attempt_at <= now && (item.lease_until ?? 0) <= now);
+  const staged = stageMirror(banker);
   if (item) {
     item.status = 'sending';
     item.delivery = 'uncertain';
     item.attempts++;
     item.lease_until = now + 30000;
-    store.put(item);
+    staged.putOutbox(store, item);
   }
   await done;
+  if (item) staged.commit();
+  const mirror = mirrors.get(banker);
+  if (mirror?.hydrated && isCurrent()) {
+    mirror.outbox.clear();
+    for (const row of items) mirror.outbox.set(row.op_id, structuredClone(row));
+    mirror.outboxStale = false;
+  }
   return item;
 }
 function sameClaim(current: OutboxItem | undefined, item: OutboxItem): current is OutboxItem {
@@ -1296,6 +1674,7 @@ async function settleClaim(item: OutboxItem, isCurrent: () => boolean, error?: u
   const done = complete(transaction);
   const store = transaction.objectStore('outbox');
   const current = await req(store.get(item.op_id)) as OutboxItem | undefined;
+  const staged = stageMirror(item.banker_id);
   if (sameClaim(current, item) && isCurrent() && error instanceof ApiError && error.status === 409 && error.code === 'idempotency_mismatch') {
     const drafts = transaction.objectStore('drafts');
     const request = { path: item.path, method: item.method, body: item.body };
@@ -1309,31 +1688,35 @@ async function settleClaim(item: OutboxItem, isCurrent: () => boolean, error?: u
     if (!isCurrent()) { await done; return; }
     const fresh = recoverOperation(item.draft_value, request, snapshotState(snapshot)?.session.currency);
     const next = existing ?? { key, banker_id: item.banker_id, value: fresh, updated_at: Date.now() } satisfies DraftRecord;
-    if (!existing) drafts.put(next);
-    else drafts.put({ key: `${item.banker_id}/_operations/recovered/${item.op_id}/${String(fresh.op_id)}`, banker_id: item.banker_id, kind: 'recovered_edit', value: { source_key: key, editable: fresh }, updated_at: Date.now() } satisfies DraftRecord);
-    if (!operation) rememberOperation(drafts, item.banker_id, request, operation);
-    if (earlier && !sameRequest(earlier, request) && operation?.kind !== 'acknowledged_operation' && !retained) drafts.put({ key: earlierKey, banker_id: item.banker_id, value: { op_id: earlier.body.op_id, __submitted: earlier }, updated_at: Date.now() } satisfies DraftRecord);
-    store.delete(item.op_id);
+    if (!existing) staged.putDraft(drafts, next);
+    else staged.putDraft(drafts, { key: `${item.banker_id}/_operations/recovered/${item.op_id}/${String(fresh.op_id)}`, banker_id: item.banker_id, kind: 'recovered_edit', value: { source_key: key, editable: fresh }, updated_at: Date.now() } satisfies DraftRecord);
+    if (!operation) staged.recordDraft(rememberOperation(drafts, item.banker_id, request, operation));
+    if (earlier && !sameRequest(earlier, request) && operation?.kind !== 'acknowledged_operation' && !retained) staged.putDraft(drafts, { key: earlierKey, banker_id: item.banker_id, value: { op_id: earlier.body.op_id, __submitted: earlier }, updated_at: Date.now() } satisfies DraftRecord);
+    staged.delOutbox(store, item.op_id);
     await done;
+    const delta = staged.commit();
     if (isCurrent()) {
       operationNotice(key, next.value, draftVersion(next), cursorFor(key));
       window.dispatchEvent(new Event('pb-session-stale'));
     }
-    changed();
+    emitChange('both', true, delta);
     return;
   }
+  let settled = false;
   if (sameClaim(current, item)) {
     const valid = isCurrent();
     const unauthorized = error instanceof ApiError && error.status === 401;
     const rejected = valid && error instanceof ApiError && error.status >= 400 && error.status < 500 && ![401, 408, 429].includes(error.status);
-    store.put({
+    staged.putOutbox(store, {
       ...current, status: rejected ? 'rejected' : 'uncertain', delivery: valid && isProvenNotApplied(error) ? 'not_applied' : 'uncertain',
       next_attempt_at: valid && !unauthorized ? Date.now() + Math.min(30000, 1000 * 2 ** Math.min(current.attempts, 5)) : 0,
       lease_until: 0, error: valid && error instanceof Error ? error.message : 'Save not confirmed. Check your saved entry.',
     } satisfies OutboxItem);
+    settled = true;
   }
   await done;
-  changed();
+  const delta = settled ? staged.commit() : undefined;
+  emitChange('outbox', true, delta);
 }
 function sessionResponse(value: unknown): SessionState | undefined {
   if (!value || typeof value !== 'object' || !('session' in value)) return;
@@ -1363,11 +1746,13 @@ async function acknowledge(banker: string, item: OutboxItem, response: unknown, 
   const request = { path: item.path, method: item.method, body: item.body };
   const operation = await operationRecord(transaction.objectStore('drafts'), banker, request);
   if (!isCurrent()) { await done; return undefined; }
-  rememberOperation(transaction.objectStore('drafts'), banker, request, operation, true, item.draft_key ? { key: item.draft_key, value: item.draft_value } : undefined);
-  transaction.objectStore('outbox').delete(item.op_id);
+  const staged = stageMirror(banker);
+  staged.recordDraft(rememberOperation(transaction.objectStore('drafts'), banker, request, operation, true, item.draft_key ? { key: item.draft_key, value: item.draft_value } : undefined));
+  staged.delOutbox(transaction.objectStore('outbox'), item.op_id);
   await done;
+  const delta = staged.commit();
   if (updated && isCurrent()) snapshotChanged();
-  changed();
+  emitChange('both', true, delta);
   return latest;
 }
 export function syncOutbox(banker: string, onSaved: (state: SessionState, item: OutboxItem, receipt: SessionState) => void, onChange: () => void): () => void {
@@ -1382,11 +1767,13 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
   let timerAt = Infinity;
   const isCurrent = () => !stopped && generation(banker) === epoch && syncRuns.get(banker) === run;
   ensureChannel();
+  ensureExternalDataListener();
   const drain = async (): Promise<boolean> => {
     if (running || !isCurrent() || !navigator.onLine) return false;
     running = true;
     try {
       while (isCurrent() && navigator.onLine) {
+        if (canSkipOutboxRead(banker)) break;
         const item = await claim(banker, isCurrent);
         if (!item) break;
         if (!isCurrent()) { await settleClaim(item, isCurrent); break; }
@@ -1434,7 +1821,9 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
         pausedOnAuth = await drain();
         if (!isCurrent() || pausedOnAuth) return;
       }
-      const items = (await listOutbox(banker)).filter(item => item.status !== 'rejected');
+      if (canSkipOutboxRead(banker)) return;
+      const cached = peekOutbox(banker);
+      const items = (cached ?? await listOutbox(banker)).filter(item => item.status !== 'rejected');
       if (!isCurrent() || !items.length) return;
       if (!navigator.onLine) { schedule(500); return; }
       const now = Date.now();
@@ -1461,10 +1850,12 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
   const visibility = () => { if (!isCurrent()) return; if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return; signal(); };
   const online = () => {
     if (!isCurrent()) return;
+    const mirror = mirrors.get(banker);
+    if (mirror) mirror.outboxStale = true;
     void listOutbox(banker).then(items => isCurrent() ? Promise.all(items.filter(item => item.status === 'pending' || item.status === 'uncertain').map(item => updateItem(item.op_id, current => isCurrent() && current.status !== 'sending' ? { ...current, next_attempt_at: 0 } : current))) : undefined).then(() => signal()).catch(onStorageError);
   };
   window.addEventListener('online', online);
-  window.addEventListener('pb-data', signal);
+  window.addEventListener('pb-outbox', signal);
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', visibility);
   signal();
   return () => {
@@ -1472,7 +1863,7 @@ export function syncOutbox(banker: string, onSaved: (state: SessionState, item: 
     if (syncRuns.get(banker) === run) syncRuns.delete(banker);
     if (timer !== undefined) window.clearTimeout(timer);
     window.removeEventListener('online', online);
-    window.removeEventListener('pb-data', signal);
+    window.removeEventListener('pb-outbox', signal);
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', visibility);
   };
 }
