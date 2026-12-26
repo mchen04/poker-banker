@@ -51,7 +51,7 @@ async function initialize() {
   });
   app.use('*', serveStatic({ root: './dist' }));
   app.get('*', async (c, next) => {
-    if (/^\/(?:|players(?:\/[^/]+)?|sessions\/[^/]+|v\/[^/]+|login|signup|recover)\/?$/.test(c.req.path)) return serveStatic({ path: './dist/index.html' })(c, next);
+    if (/^\/(?:|ask|players(?:\/[^/]+)?|sessions\/[^/]+|v\/[^/]+|login|signup|recover)\/?$/.test(c.req.path)) return serveStatic({ path: './dist/index.html' })(c, next);
     c.header('Cache-Control', 'no-store');
     return c.notFound();
   });

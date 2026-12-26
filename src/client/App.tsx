@@ -7,6 +7,8 @@ import { usePwaUpdate } from './pwa';
 import { createSessionRefresh } from './session-refresh';
 import { autoStartedTimer, retainedTimerAfterUndo } from './undo-timing';
 import { Auth, AuthBrand, type PendingRecoveryCodes } from './views/Auth';
+import type { ChatStatus } from './views/Ask';
+import type { ProposalMutationOutcome } from './views/AskReview';
 import { PlayersScreen } from './views/Players';
 import { AddPlayerSheet, ChoosePlayerSheet, playerLabels } from './views/Seats';
 import { CorrectionSheet, MoneySheet, PlayerSheet, RestoreEntrySheet, SessionView } from './views/Session';
@@ -20,6 +22,7 @@ import { PBChip, RowsSkeleton, StatusText, TableSkeleton } from './views/ui';
 let loadedPhotoCashout: ComponentType<{ title: string; playerId: string }> | null = null;
 const loadPhotoCashout = () => import('./views/PhotoCashout').then(module => { loadedPhotoCashout = module.PhotoCashout; return { default: module.PhotoCashout }; });
 const LazyPhotoCashout = lazy(loadPhotoCashout);
+const LazyAsk = lazy(() => import('./views/Ask').then(module => ({ default: module.AskScreen })));
 
 type UndoSave = { bankerId: string; sessionId: string; entryId: string; revision: string; opId: string; timerStartedAt: string | null };
 type PendingRestore = RestoreUndo & { bankerId: string; opId: string };
@@ -59,8 +62,12 @@ export function App() {
   const [formsRevision, setFormsRevision] = useState(0);
   const [sheet, setSheet] = useState<SheetState>(null);
   const [childDialog, setChildDialog] = useState(false);
-  const [screen, setScreen] = useState<'workspace' | 'sessions' | 'players'>('workspace');
-  const [sessionsReturn, setSessionsReturn] = useState<'workspace' | 'players'>('workspace');
+  const [screen, setScreen] = useState<'workspace' | 'sessions' | 'ask' | 'players'>('workspace');
+  const [sessionsReturn, setSessionsReturn] = useState<'workspace' | 'ask' | 'players'>('workspace');
+  const [askStatus, setAskStatus] = useState<ChatStatus | null>(null);
+  const [askAllowed, setAskAllowed] = useState(false);
+  const [askStatusRound, setAskStatusRound] = useState(0);
+  const [askBusy, setAskBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [noticeSequence, setNoticeSequence] = useState(0);
   const [noticeHovered, setNoticeHovered] = useState(false);
@@ -71,18 +78,28 @@ export function App() {
   const noticeTarget = useRef<{ playerId?: string; entryId?: string; selector?: string; scrollY: number } | null>(null);
   const sheetOpen = useRef(false);
   const backgroundRef = useRef<HTMLDivElement | null>(null);
-  const tabScroll = useRef({ workspace: 0, sessions: 0, players: 0 });
+  const tabScroll = useRef({ workspace: 0, sessions: 0, ask: 0, players: 0 });
   const [visitedSessions, setVisitedSessions] = useState(false);
+  const [visitedAsk, setVisitedAsk] = useState(false);
   const [visitedPlayers, setVisitedPlayers] = useState(false);
+  const initialAskRoute = useRef(!viewerToken && /^\/ask\/?$/.test(location.pathname));
   function showTab(next: typeof screen) {
+    if (next === 'ask' && !askAllowed) return;
     if (next === screen) return;
+    initialAskRoute.current = false;
     cancelSheetCloseRestore();
     tabScroll.current[screen] = currentTableScroll();
     if (next === 'sessions') {
       if (screen !== 'sessions') setSessionsReturn(screen);
       setVisitedSessions(true);
     }
+    if (next === 'ask') setVisitedAsk(true);
     if (next === 'players') setVisitedPlayers(true);
+    if (!viewerToken) {
+      const qs = chosen.current ? `?session=${encodeURIComponent(chosen.current)}` : '';
+      if (next === 'ask') history.replaceState(null, '', `/ask${qs}`);
+      else if (screen === 'ask' || /^\/ask\/?$/.test(location.pathname)) history.replaceState(null, '', `/${qs}`);
+    }
     setScreen(next);
   }
   useLayoutEffect(() => {
@@ -148,7 +165,7 @@ export function App() {
   const renderEpoch = epoch.current;
   const client = useMemo(() => banker ? bankerClient(banker.id) : null, [banker, renderEpoch]);
   current.current = state; chosen.current = sessionId; pendingRef.current = pending; activeBanker.current = banker; checkingRef.current = checking;
-  const pwa = usePwaUpdate({ sheetOpen: sheet !== null || childDialog || checking || loggingOut || formBusy || recovery !== null || authCodesVisible || accountChanged || checkingForm || (!banker && !viewerToken), outboxCount: pending.length, busy: checking || loggingOut || formBusy || undoBusy || reloadingAccount || checkingForm });
+  const pwa = usePwaUpdate({ sheetOpen: sheet !== null || childDialog || checking || loggingOut || formBusy || askBusy || recovery !== null || authCodesVisible || accountChanged || checkingForm || (!banker && !viewerToken), outboxCount: pending.length, busy: checking || loggingOut || formBusy || undoBusy || askBusy || reloadingAccount || checkingForm });
   const pwaActivating = useRef(pwa.isActivating);
   pwaActivating.current = pwa.isActivating;
   // Defer speculative idle chunk preloading while a service worker update is pending,
@@ -242,7 +259,9 @@ export function App() {
     stopSync.current?.(); stopSync.current = null;
     activeBanker.current = null; restoringBanker.current = null; current.current = null; chosen.current = null; initialSession.current = null;
     hydrated.current = null; seededSessions.current = false; sessionsCheckId.current++;
-    tabScroll.current = { workspace: 0, sessions: 0, players: 0 }; setVisitedSessions(false); setVisitedPlayers(false); setSessionsReturn('workspace');
+    tabScroll.current = { workspace: 0, sessions: 0, ask: 0, players: 0 }; setVisitedSessions(false); setVisitedAsk(false); setVisitedPlayers(false); setSessionsReturn('workspace');
+    setAskStatus(null); setAskAllowed(false); setAskBusy(false);
+    if (options.clearIdentity !== false) initialAskRoute.current = false;
     setBanker(null); setState(null); setSessionId(null); setSessionsResolved(false); setHasDeletedSessions(false); setRecoveredCount(0); setWorkState('loading'); setInlineFormStatus(initialInlineFormStatus); setInlineFormActive(false); remembered.current = null; setPending([]); setSubmittedForms([]); setCheckingForm(false);
     setSheet(null); setChildDialog(false); setFormBusy(false); setNotice(''); setUndoSave(null); setRestoreUndo(null); setNoticeTiming(false); setUndoBusy(false); setError(''); setSessionError(''); setSessionErrorKind(''); setSessionsLoadError(''); setOutboxError(''); setSubmittedFormError(''); setUpdateError(''); setScreen('workspace'); setLastUpdated(null); setFocusPlan(null);
     setAccountChanged(false);
@@ -252,14 +271,14 @@ export function App() {
       clearStoredBanker(targetBanker);
       if (targetBanker) cleared = clearBankerSnapshots(targetBanker).catch(() => {});
     }
-    if (!viewerToken) history.replaceState(null, '', '/');
+    if (!viewerToken && (options.clearIdentity !== false || !initialAskRoute.current)) history.replaceState(null, '', '/');
     return cleared;
   }, []);
   useEffect(() => {
     const changed = (event: Event) => {
       if ((event as CustomEvent<{ bankerId: string }>).detail.bankerId !== activeBanker.current?.id) return;
       epoch.current++; stopSync.current?.(); stopSync.current = null;
-      setAccountChanged(true); setNotice(''); setUndoSave(null); setRestoreUndo(null); setNoticeTiming(false); setSheet(null); setChildDialog(false); setFormBusy(false); setCheckingForm(false); setLoggingOut(false); setError('');
+      setAccountChanged(true); setAskAllowed(false); setAskStatus(null); setAskBusy(false); setVisitedAsk(false); setNotice(''); setUndoSave(null); setRestoreUndo(null); setNoticeTiming(false); setSheet(null); setChildDialog(false); setFormBusy(false); setCheckingForm(false); setLoggingOut(false); setError('');
     };
     window.addEventListener('pb-account-changed', changed);
     return () => window.removeEventListener('pb-account-changed', changed);
@@ -301,7 +320,7 @@ export function App() {
     resetAuth({ clearIdentity: false });
     resumeBankerWork(account.id);
     setBanker(account); activeBanker.current = account;
-    if (requested) { chosen.current = requested; setSessionId(requested); history.replaceState(null, '', `/?session=${encodeURIComponent(requested)}`); }
+    if (requested) { chosen.current = requested; setSessionId(requested); history.replaceState(null, '', `${initialAskRoute.current ? '/ask' : '/'}?session=${encodeURIComponent(requested)}`); }
     else {
       let saved: string | null = null;
       try { saved = localStorage.getItem(`pb-session-${account.id}`); } catch {}
@@ -861,7 +880,68 @@ export function App() {
           },
         };
   const moneySheet = ['money', 'cash_out', 'payment_in', 'payment_out', 'expense', 'photo_cash_out'].includes(sheet?.kind ?? '');
-  const updateBanner = pwa.waiting ? <div className="update-banner" role="status"><div className="update-banner-row"><span>Update ready</span><button type="button" data-testid="update-reload" disabled={pending.length > 0 || formBusy || undoBusy || loggingOut} onClick={() => { setUpdateError(''); void pwa.activate().catch(problem => setUpdateError(problem instanceof Error ? problem.message : 'Could not reload update')); }}>Reload</button></div><ErrorText text={updateError} /></div> : null;
+  useEffect(() => {
+    if (viewerToken || !banker || !client || accountChanged || loggingOut || !online) return;
+    let active = true;
+    const controller = new AbortController();
+    void client.api<ChatStatus>('/api/chat/status', 'GET', undefined, controller.signal).then(result => {
+      if (!active || !client.isCurrent()) return;
+      setAskStatus(result);
+      const allowed = Boolean(result.enabled && result.allowed);
+      setAskAllowed(allowed);
+      if (allowed && initialAskRoute.current) {
+        initialAskRoute.current = false;
+        setVisitedAsk(true);
+        setScreen('ask');
+      } else if (!allowed && (initialAskRoute.current || /^\/ask\/?$/.test(location.pathname))) {
+        initialAskRoute.current = false;
+        setScreen(currentScreen => currentScreen === 'ask' ? 'workspace' : currentScreen);
+        history.replaceState(null, '', chosen.current ? `/?session=${encodeURIComponent(chosen.current)}` : '/');
+      }
+    }).catch(() => {});
+    return () => { active = false; controller.abort(); };
+  }, [banker, client, accountChanged, loggingOut, online, askStatusRound]);
+  const handleAskDataChanged = useCallback((outcome: ProposalMutationOutcome) => {
+    if (!banker || !client || !client.isCurrent()) return;
+    const generation = epoch.current;
+    window.dispatchEvent(new Event('pb-roster'));
+    window.dispatchEvent(new Event('pb-sessions'));
+    window.dispatchEvent(new Event('pb-session-stale'));
+    const activeId = chosen.current;
+    const touchedIds = new Set(outcome.touchedSessions.map(s => s.id));
+    if (activeId && touchedIds.has(activeId)) {
+      void client.api<SessionState>(`/api/sessions/${activeId}`).then(fresh => {
+        if (epoch.current === generation && client.isCurrent()) update(fresh);
+      }).catch(async problem => {
+        if (epoch.current !== generation || !client.isCurrent()) return;
+        if ((problem as { status?: number })?.status === 404) {
+          const refreshed = await refreshSessions(banker);
+          if (epoch.current !== generation || refreshed.aborted) return;
+          const remaining = refreshed.sessions.find(row => row.id !== activeId)?.id ?? null;
+          setSessionId(remaining); chosen.current = remaining;
+          if (!remaining) {
+            setState(null); current.current = null;
+            setSessionsResolved(refreshed.confirmed); setHasDeletedSessions(refreshed.confirmed ? refreshed.hasDeleted : false);
+          }
+          try {
+            if (remaining) localStorage.setItem(`pb-session-${banker.id}`, remaining);
+            else localStorage.removeItem(`pb-session-${banker.id}`);
+          } catch {}
+        }
+      });
+    } else if (!activeId && outcome.createdSessionId) {
+      const nextId = outcome.createdSessionId;
+      chosen.current = nextId; setSessionId(nextId); setSessionsResolved(true); setHasDeletedSessions(false);
+      try { localStorage.setItem(`pb-session-${banker.id}`, nextId); } catch {}
+      void client.api<SessionState>(`/api/sessions/${nextId}`).then(fresh => {
+        if (epoch.current === generation && client.isCurrent()) update(fresh);
+      }).catch(() => {});
+    } else if (!activeId) {
+      setSelectionRound(value => value + 1);
+    }
+  }, [banker, client, update, refreshSessions]);
+  const refreshAskStatus = useCallback(() => setAskStatusRound(value => value + 1), []);
+  const updateBanner = pwa.waiting ? <div className="update-banner" role="status"><div className="update-banner-row"><span>Update ready</span><button type="button" data-testid="update-reload" disabled={pending.length > 0 || formBusy || undoBusy || askBusy || loggingOut} onClick={() => { setUpdateError(''); void pwa.activate().catch(problem => setUpdateError(problem instanceof Error ? problem.message : 'Could not reload update')); }}>Reload</button></div><ErrorText text={updateError} /></div> : null;
   const shellStatus = useHoldOutsidePress('shell', { online, updateBanner: !sheet && !childDialog ? updateBanner : null, updateError: pwa.waiting && !sheet && !childDialog ? updateError : '' });
   const workspaceStatus = useHoldOutsidePress('workspace', { error, submittedForms, submittedFormError });
   const authStatus = useHoldOutsidePress('auth', { updateBanner, error });
@@ -880,7 +960,7 @@ export function App() {
   return <ClientContext.Provider value={provider}><div className={`app-shell${!viewerToken ? ' banker-shell' : ''}`}><div className="app-background" ref={backgroundRef}>
     {!viewerToken && <header className="app-bar">
       <a className="wordmark" href="/" onClick={event => { event.preventDefault(); showTab('workspace'); }}>Poker banker</a>
-      <TableNavigation current={screen} workspace={() => showTab('workspace')} players={() => showTab('players')} action={navigationAction} />
+      <TableNavigation current={screen} workspace={() => showTab('workspace')} sessions={() => showTab('sessions')} ask={askAllowed ? () => showTab('ask') : undefined} players={() => showTab('players')} action={navigationAction} />
     </header>}
     <div className="shell-status" data-status-surface="shell">
       {shellStatus.updateBanner}
@@ -927,10 +1007,13 @@ export function App() {
         })}</ul><ErrorText text={outboxError} /></StatusPanel>}</main>
       </Activity>
       {visitedSessions && <Activity mode={screen === 'sessions' ? 'visible' : 'hidden'}>
-        <main className="workspace"><SessionsScreen choose={boundChoose} onBack={() => showTab(sessionsReturn)} backLabel={sessionsReturn === 'players' ? 'Back to players' : 'Back to table'} showNew={tableLoading || transaction.kind !== 'new'} /></main>
+        <main className="workspace"><SessionsScreen choose={boundChoose} onBack={() => showTab(sessionsReturn)} backLabel={sessionsReturn === 'players' ? 'Back to players' : sessionsReturn === 'ask' ? 'Back to ask' : 'Back to table'} showNew={tableLoading || transaction.kind !== 'new'} /></main>
+      </Activity>}
+      {visitedAsk && askAllowed && <Activity mode={screen === 'ask' ? 'visible' : 'hidden'}>
+        <main className="workspace"><Suspense fallback={<RowsSkeleton rows={3} />}><LazyAsk status={askStatus} onRefreshStatus={refreshAskStatus} onBusyChange={setAskBusy} onDataChanged={handleAskDataChanged} dialogChange={dialogChange} /></Suspense></main>
       </Activity>}
       {visitedPlayers && <Activity mode={screen === 'players' ? 'visible' : 'hidden'}>
-        <main className="workspace"><Suspense fallback={<RowsSkeleton />}><PlayersScreen key={formsRevision} chooseSession={choose} dialogChange={dialogChange} openSessions={boundOpenSessions} /></Suspense><section className="account-section" aria-label="Account"><span className="account-name"><span className="account-label">Signed in as</span> <strong>{banker?.username}</strong></span><button type="button" className="text-button" onClick={() => setSheet({ kind: 'signout' })}>Sign out</button></section></main>
+        <main className="workspace"><Suspense fallback={<RowsSkeleton />}><PlayersScreen key={formsRevision} chooseSession={choose} dialogChange={dialogChange} /></Suspense><section className="account-section" aria-label="Account"><span className="account-name"><span className="account-label">Signed in as</span> <strong>{banker?.username}</strong></span><button type="button" className="text-button" onClick={() => setSheet({ kind: 'signout' })}>Sign out</button></section></main>
       </Activity>}
     </>}
     </div>

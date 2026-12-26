@@ -369,6 +369,10 @@ export const TrashIcon = () => <Svg><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 
 export const SearchIcon = () => <Svg><path d="M11 4.5a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13M16 16l4.5 4.5" /></Svg>;
 export const CheckIcon = () => <Svg><path d="m5 12.5 4.5 4.5L19 7.5" /></Svg>;
 export const CameraIcon = () => <Svg><path d="M3 8h4l2-3h6l2 3h4v12H3zM12 10a3.5 3.5 0 1 0 .01 0" /></Svg>;
+export const SendIcon = () => <Svg><path d="M5 12h14M13 5l7 7-7 7" /></Svg>;
+export const StopIcon = () => <Svg><rect x="6" y="6" width="12" height="12" rx="2" /></Svg>;
+export const AlertIcon = () => <Svg><path d="M12 9v4m0 4h.01M10.3 3.9 2.6 17.3A2 2 0 0 0 4.3 20h15.4a2 2 0 0 0 1.7-2.7L13.7 3.9a2 2 0 0 0-3.4 0Z" /></Svg>;
+export const AskIcon = () => <Svg><path d="M20 14a4 4 0 0 1-4 4H9l-5 3v-5a5 5 0 0 1-1-3V8a4 4 0 0 1 4-4h9a4 4 0 0 1 4 4zM8 9h8m-8 4h5" /></Svg>;
 
 export function initialOf(name: string) {
   const first = [...name.trim()][0];

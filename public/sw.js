@@ -3,7 +3,7 @@ const PRECACHE = __PB_PRECACHE__;
 if (typeof RELEASE !== 'string' || !RELEASE || !Array.isArray(PRECACHE) || !PRECACHE.includes('/index.html')) throw new Error('Worker release and precache stamps are required');
 const CACHE = `poker-banker-${RELEASE}`;
 const RELEASE_URLS = new Set(PRECACHE.map(path => new URL(path, self.location.origin).href));
-const APP_NAV_PATH = /^\/(?:|index\.html|players(?:\/[^/]+)?|sessions\/[^/]+|v\/[^/]+|login|signup|recover)\/?$/;
+const APP_NAV_PATH = /^\/(?:|index\.html|ask|players(?:\/[^/]+)?|sessions\/[^/]+|v\/[^/]+|login|signup|recover)\/?$/;
 const UPDATE_PROTOCOL = 1;
 const MAX_UNKNOWN_RELEASES = 2;
 const ASSET_CHECK_COOLDOWN_MS = 2000;

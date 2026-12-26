@@ -145,6 +145,10 @@
   --status-layer: 20;
   --header-min: 72px;
   --workspace-max: 76rem;
+  --ask-width: 48rem;
+  --ask-stripe: 3px;
+  --ask-bubble-max: 88%;
+  --ask-empty-icon: 40px;
 
   /* Photo cash-out */
   --layer-photo-header: 2;

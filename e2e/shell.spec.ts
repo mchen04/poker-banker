@@ -21,7 +21,7 @@ test('both tabs offer only the next session action, returning to the same search
       await expect(nav.locator('[aria-pressed=true]')).toHaveText('Table');
     }
   }
-  await expect(nav.getByRole('button')).toHaveText(['Table', 'Players']);
+  await expect(nav.getByRole('button')).toHaveText(['Table', 'Sessions', 'Players']);
   await expect(page.getByRole('heading', { name: 'Start a game', exact: true })).toBeVisible();
   await expect(action).toHaveText('Create session');
   await tab('Players');
