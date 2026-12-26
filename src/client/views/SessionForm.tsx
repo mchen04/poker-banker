@@ -1,8 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type Ref } from 'react';
 import { parseMoney } from '../../domain/money';
 import type { SessionState } from '../../domain/session';
-import { draftKey } from '../data';
-import { decimal, DraftRecovery, ErrorText, revealField, useClient, useDraft, useFormBusy } from './common';
+import {
+  beginReadCacheFetch, commitReadCacheFetch, draftKey, normalizeMinimalPlayers, peekReadCache,
+  ROSTER_MINIMAL_CACHE_KEY, SUGGESTIONS_CACHE_KEY, type SessionSuggestions,
+} from '../data';
+import { decimal, DraftRecovery, ErrorText, revealField, useClient, useDraft, useFocusRefresh, useFormBusy } from './common';
 import { playerLabels } from './Seats';
 import { CheckIcon, FieldGroup, PlusIcon, ReadingField, ReadingSection, ReadingSurface, StatusText } from './ui';
 
@@ -48,8 +51,9 @@ export function SessionFormBody({
   rosterHint,
   onStatusChange,
 }: SessionFormBodyProps) {
-  const { banker, state, client } = useClient();
+  const { banker, state, client, online } = useClient();
   const api = client!.api;
+  const bankerId = banker!.id;
   const initial = {
     op_id: crypto.randomUUID(),
     name: creating ? '' : state!.session.name,
@@ -61,9 +65,11 @@ export function SessionFormBody({
     roster_ids: [] as string[],
     new_players: [] as SetupPlayer[],
   };
-  const draft = useDraft(draftKey(banker!.id, creating ? 'new' : state!.session.id, creating ? 'new-session' : 'settings'), initial);
-  const [suggestions, setSuggestions] = useState<{ locations: string[]; games: string[] }>({ locations: [], games: [] });
-  const [roster, setRoster] = useState<RosterPlayer[]>([]);
+  const draft = useDraft(draftKey(bankerId, creating ? 'new' : state!.session.id, creating ? 'new-session' : 'settings'), initial);
+  const initialSuggestions = peekReadCache<SessionSuggestions>(bankerId, SUGGESTIONS_CACHE_KEY);
+  const initialRoster = creating ? peekReadCache<RosterPlayer[]>(bankerId, ROSTER_MINIMAL_CACHE_KEY) : undefined;
+  const [suggestions, setSuggestions] = useState<SessionSuggestions>(() => initialSuggestions ?? { locations: [], games: [] });
+  const [roster, setRoster] = useState<RosterPlayer[]>(() => initialRoster ?? []);
   const [showAll, setShowAll] = useState(false);
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState('');
@@ -76,18 +82,52 @@ export function SessionFormBody({
   const [busy, setBusy] = useState(false);
   useFormBusy(busy);
 
-  useEffect(() => {
-    let active = true;
-    void api<typeof suggestions>('/api/suggestions')
-      .then(result => { if (active && client!.isCurrent()) setSuggestions(result); })
-      .catch(() => {});
-    return () => { active = false; };
-  }, [api, client]);
-
-  const [rosterStatus, setRosterStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
+  const [rosterStatus, setRosterStatus] = useState<'loading' | 'loaded' | 'error'>(() => initialRoster !== undefined ? 'loaded' : 'loading');
   const [rosterError, setRosterError] = useState('');
   const [rosterAttempt, setRosterAttempt] = useState(0);
+  const hasRosterRef = useRef(initialRoster !== undefined);
   const retryRoster = () => setRosterAttempt(attempt => attempt + 1);
+
+  useEffect(() => {
+    const onCache = (event: Event) => {
+      const detail = (event as CustomEvent<{ banker?: string; resource?: string; hydrated?: boolean; cleared?: boolean }> | undefined)?.detail;
+      if (detail?.banker && detail.banker !== bankerId) return;
+      if (detail?.cleared) {
+        setSuggestions({ locations: [], games: [] });
+        if (creating) { setRoster([]); hasRosterRef.current = false; setRosterStatus('loading'); }
+        return;
+      }
+      if (detail?.hydrated || detail?.resource === SUGGESTIONS_CACHE_KEY) {
+        const cached = peekReadCache<SessionSuggestions>(bankerId, SUGGESTIONS_CACHE_KEY);
+        if (cached) setSuggestions(cached);
+      }
+      if (creating && (detail?.hydrated || detail?.resource === ROSTER_MINIMAL_CACHE_KEY)) {
+        const cached = peekReadCache<RosterPlayer[]>(bankerId, ROSTER_MINIMAL_CACHE_KEY);
+        if (cached !== undefined) { setRoster(cached); hasRosterRef.current = true; setRosterStatus('loaded'); setRosterError(''); }
+      }
+    };
+    window.addEventListener('pb-cache', onCache);
+    return () => window.removeEventListener('pb-cache', onCache);
+  }, [bankerId, creating]);
+
+  useFocusRefresh(online, () => setRosterAttempt(attempt => attempt + 1));
+
+  useEffect(() => {
+    if (!online) return;
+    let active = true;
+    const controller = new AbortController();
+    const cacheToken = beginReadCacheFetch(bankerId, SUGGESTIONS_CACHE_KEY);
+    void api<SessionSuggestions>('/api/suggestions', 'GET', undefined, controller.signal)
+      .then(result => {
+        if (!active || !client!.isCurrent()) return;
+        const clean: SessionSuggestions = { locations: [...result.locations], games: [...result.games] };
+        const committed = commitReadCacheFetch(cacheToken, clean);
+        const resolved = committed ? clean : (peekReadCache<SessionSuggestions>(bankerId, SUGGESTIONS_CACHE_KEY) ?? clean);
+        setSuggestions(resolved);
+      })
+      .catch(() => {});
+    return () => { active = false; controller.abort(); };
+  }, [api, bankerId, client, online, rosterAttempt]);
 
   useEffect(() => {
     if (!creating) return;
@@ -98,13 +138,29 @@ export function SessionFormBody({
 
   useEffect(() => {
     if (!creating) return;
+    if (!online && hasRosterRef.current) return;
     let active = true;
-    setRosterStatus('loading'); setRosterError('');
-    void api<{ players: RosterPlayer[] }>('/api/players?minimal=1')
-      .then(result => { if (active && client!.isCurrent()) { setRoster(result.players); setRosterStatus('loaded'); } })
-      .catch(problem => { if (active && client!.isCurrent()) { setRosterError(problem instanceof Error ? problem.message : 'Could not load saved players.'); setRosterStatus('error'); } });
-    return () => { active = false; };
-  }, [api, client, creating, rosterAttempt]);
+    const controller = new AbortController();
+    if (!hasRosterRef.current) setRosterStatus('loading');
+    setRosterError('');
+    const cacheToken = beginReadCacheFetch(bankerId, ROSTER_MINIMAL_CACHE_KEY);
+    void api<{ players: RosterPlayer[] }>('/api/players?minimal=1', 'GET', undefined, controller.signal)
+      .then(result => {
+        if (!active || !client!.isCurrent()) return;
+        const clean = normalizeMinimalPlayers(result.players);
+        const committed = commitReadCacheFetch(cacheToken, clean);
+        const resolved = committed ? clean : (peekReadCache<RosterPlayer[]>(bankerId, ROSTER_MINIMAL_CACHE_KEY) ?? clean);
+        setRoster(resolved);
+        hasRosterRef.current = true;
+        setRosterStatus('loaded');
+      })
+      .catch(problem => {
+        if (!active || !client!.isCurrent() || controller.signal.aborted) return;
+        setRosterError(problem instanceof Error ? problem.message : 'Could not load saved players.');
+        setRosterStatus('error');
+      });
+    return () => { active = false; controller.abort(); };
+  }, [api, bankerId, client, creating, online, rosterAttempt]);
 
   const closed = !creating && state!.session.status === 'closed';
   const phase: SessionFormStatus['phase'] = !draft.ready

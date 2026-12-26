@@ -2,6 +2,21 @@ import { observeServerTime } from './clock';
 import { currentTableScroll } from './scroll';
 import { MAX_MINOR, parseMoney } from '../domain/money';
 import type { SessionState } from '../domain/session';
+import {
+  applyReadCacheBroadcast, clearBankerReadCache, clearReadCacheMemory, configureReadCache,
+  hydrateReadCache, type ReadCacheBroadcast,
+} from './cache';
+
+export {
+  beginReadCacheFetch, byNewestSession, byPlayerNameKey, clearBankerReadCache, commitReadCacheFetch,
+  evictSessionFromCache, hydrateReadCache, isReadCacheHydrated, normalizeMinimalPlayers,
+  normalizeSessionSummary, OPEN_SESSIONS_CACHE_KEY, patchMinimalRosterPlayer, patchReadCache,
+  peekReadCache, playerNameKey, playerReportCacheKey, PLAYERS_ROSTER_CACHE_KEY, prefetchBankerCaches,
+  readCacheKey, ROSTER_MINIMAL_CACHE_KEY, seedSessionsFromBootstrap, SESSIONS_CACHE_KEY,
+  SUGGESTIONS_CACHE_KEY, syncSessionStateToCache, writeReadCache,
+  type CachedSessionSummary, type CachedSessionsPage, type MinimalPlayer, type ReadCacheFetchToken,
+  type SessionSuggestions,
+} from './cache';
 
 export type Banker = { id: string; username: string };
 export class ApiError extends Error {
@@ -74,6 +89,7 @@ type BankerMirror = {
   outboxStale: boolean;
   drafts: Map<string, DraftRecord>;
   outbox: Map<string, OutboxItem>;
+  snapshots: Map<string, SessionState>;
 };
 type ChangeScope = 'draft' | 'outbox' | 'both';
 type MirrorDelta = {
@@ -84,7 +100,12 @@ type MirrorDelta = {
   outboxDeletes?: string[];
   cleared?: boolean;
 };
-type ChannelMessage = 'snapshot' | 'changed' | { scope: ChangeScope; delta?: MirrorDelta };
+type ChannelMessage =
+  | 'snapshot'
+  | 'changed'
+  | { scope: ChangeScope; delta?: MirrorDelta }
+  | { scope: 'snapshot'; snapshot: { banker: string; state: SessionState } }
+  | { scope: 'cache'; cache: ReadCacheBroadcast };
 type PendingDraftEntry = {
   intent: DraftIntent;
   restoreAbsent: boolean;
@@ -126,6 +147,7 @@ function bumpMirrorMutation(banker: string): void {
   mirrorMutations.set(banker, (mirrorMutations.get(banker) ?? 0) + 1);
 }
 export function clearBankerMirror(banker?: string): void {
+  clearReadCacheMemory(banker);
   if (!banker) {
     mirrors.clear();
     hydratingMirrors.clear();
@@ -213,6 +235,7 @@ function applyMirrorDelta(delta: MirrorDelta): void {
   if (delta.cleared) {
     mirror.drafts.clear();
     mirror.outbox.clear();
+    mirror.snapshots.clear();
     mirror.outboxStale = false;
     return;
   }
@@ -224,6 +247,31 @@ function applyMirrorDelta(delta: MirrorDelta): void {
   for (const item of delta.outboxPuts ?? []) {
     if (item.banker_id === delta.banker) mirror.outbox.set(item.op_id, structuredClone(item));
   }
+}
+function recordSnapshotInMemory(banker: string, state: SessionState): SessionState {
+  if (!banker || blockedOwners.has(banker)) return state;
+  let mirror = mirrors.get(banker);
+  if (!mirror) {
+    mirror = { bankerId: banker, hydrated: false, outboxStale: true, drafts: new Map(), outbox: new Map(), snapshots: new Map() };
+    mirrors.set(banker, mirror);
+  }
+  const next = newerSnapshot(mirror.snapshots.get(state.session.id), state);
+  mirror.snapshots.set(state.session.id, next);
+  return next;
+}
+export function peekSnapshot(banker: string, session: string): SessionState | undefined {
+  if (!banker || blockedOwners.has(banker)) return undefined;
+  return mirrors.get(banker)?.snapshots.get(session);
+}
+export function peekSnapshots(banker: string): SessionState[] | null {
+  if (!banker || blockedOwners.has(banker)) return null;
+  const mirror = mirrors.get(banker);
+  if (!mirror?.hydrated) return null;
+  const states: SessionState[] = [];
+  for (const state of mirror.snapshots.values()) {
+    if (!state.session.deleted_at) states.push(state);
+  }
+  return states;
 }
 function invalidateAllMirrors(): void {
   const bankers = [...mirrors.keys()];
@@ -277,6 +325,17 @@ function ensureChannel(): BroadcastChannel | undefined {
         return;
       }
       if (payload && typeof payload === 'object' && 'scope' in payload) {
+        if (payload.scope === 'snapshot') {
+          const applied = Boolean(payload.snapshot?.banker && payload.snapshot.state);
+          if (applied) recordSnapshotInMemory(payload.snapshot.banker, payload.snapshot.state);
+          const ev = typeof CustomEvent === 'function' ? new CustomEvent('pb-snapshot', { detail: { inMemory: applied } }) : new Event('pb-snapshot');
+          window.dispatchEvent(ev);
+          return;
+        }
+        if (payload.scope === 'cache') {
+          applyReadCacheBroadcast(payload.cache);
+          return;
+        }
         if (payload.delta) applyMirrorDelta(payload.delta);
         else invalidateAllMirrors();
         dispatchLocal(payload.scope, true);
@@ -288,14 +347,19 @@ function ensureChannel(): BroadcastChannel | undefined {
   }
   return channel;
 }
+configureReadCache({
+  epoch: generation,
+  isBlocked: banker => blockedOwners.has(banker),
+  broadcast: cache => { ensureChannel()?.postMessage({ scope: 'cache', cache } satisfies ChannelMessage); },
+});
 function emitChange(scope: ChangeScope, broadcast = true, delta?: MirrorDelta) {
   dispatchLocal(scope, false);
   if (broadcast) {
     ensureChannel()?.postMessage({ scope, ...(delta ? { delta } : {}) } satisfies ChannelMessage);
   }
 }
-function snapshotChanged() {
-  ensureChannel()?.postMessage('snapshot');
+function snapshotChanged(banker?: string, state?: SessionState) {
+  ensureChannel()?.postMessage(banker && state ? ({ scope: 'snapshot', snapshot: { banker, state } } satisfies ChannelMessage) : 'snapshot');
 }
 function req<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -359,12 +423,15 @@ export async function hydrateBankerMirror(banker: string): Promise<void> {
   const run = (async () => {
     const epoch = generation(banker);
     const beforeMutation = mirrorMutations.get(banker) ?? 0;
+    const readCacheReady = hydrateReadCache(banker).catch(() => {});
     const db = await storage();
-    if (generation(banker) !== epoch || blockedOwners.has(banker)) return;
-    const transaction = db.transaction(['drafts', 'outbox'], 'readonly');
-    const [drafts, outbox] = await Promise.all([
+    if (generation(banker) !== epoch || blockedOwners.has(banker)) { await readCacheReady; return; }
+    const transaction = db.transaction(['drafts', 'outbox', 'snapshots'], 'readonly');
+    const [drafts, outbox, snapshots] = await Promise.all([
       req(transaction.objectStore('drafts').getAll()) as Promise<DraftRecord[]>,
       req(transaction.objectStore('outbox').getAll()) as Promise<OutboxItem[]>,
+      req(transaction.objectStore('snapshots').getAll()) as Promise<SnapshotRecord[]>,
+      readCacheReady,
     ]);
     if (generation(banker) !== epoch || blockedOwners.has(banker)) return;
     if ((mirrorMutations.get(banker) ?? 0) !== beforeMutation) {
@@ -375,7 +442,14 @@ export async function hydrateBankerMirror(banker: string): Promise<void> {
     for (const record of drafts) if (record?.banker_id === banker) draftMap.set(record.key, record);
     const outboxMap = new Map<string, OutboxItem>();
     for (const item of outbox) if (item?.banker_id === banker) outboxMap.set(item.op_id, item);
-    mirrors.set(banker, { bankerId: banker, hydrated: true, outboxStale: false, drafts: draftMap, outbox: outboxMap });
+    const existingSnapshots = mirrors.get(banker)?.snapshots;
+    const snapshotMap = new Map<string, SessionState>(existingSnapshots ? [...existingSnapshots.entries()] : []);
+    for (const record of snapshots) {
+      if (!record || record.banker_id !== banker) continue;
+      const state = snapshotState(record);
+      if (state) snapshotMap.set(state.session.id, newerSnapshot(snapshotMap.get(state.session.id), state));
+    }
+    mirrors.set(banker, { bankerId: banker, hydrated: true, outboxStale: false, drafts: draftMap, outbox: outboxMap, snapshots: snapshotMap });
   })();
   hydratingMirrors.set(banker, run);
   try { await run; }
@@ -1346,6 +1420,8 @@ function snapshotAdvanced(existing: SessionState | undefined, incoming: SessionS
 }
 export async function storeSnapshot(banker: string, state: SessionState): Promise<void> {
   const epoch = generation(banker);
+  if (blockedOwners.has(banker)) return;
+  recordSnapshotInMemory(banker, state);
   const db = await storage();
   if (blockedOwners.has(banker) || generation(banker) !== epoch) return;
   const transaction = db.transaction('snapshots', 'readwrite');
@@ -1359,7 +1435,21 @@ export async function storeSnapshot(banker: string, state: SessionState): Promis
   const advanced = snapshotAdvanced(prior, next);
   store.put({ key, banker_id: banker, state: next } satisfies SnapshotRecord);
   await done;
-  if (advanced && !blockedOwners.has(banker) && generation(banker) === epoch) snapshotChanged();
+  if (!blockedOwners.has(banker) && generation(banker) === epoch) {
+    recordSnapshotInMemory(banker, next);
+    if (advanced) snapshotChanged(banker, next);
+  }
+}
+export async function deleteSnapshot(banker: string, session: string): Promise<void> {
+  if (!banker || !session) return;
+  const epoch = generation(banker);
+  mirrors.get(banker)?.snapshots.delete(session);
+  const db = await storage();
+  if (generation(banker) !== epoch) return;
+  const transaction = db.transaction('snapshots', 'readwrite');
+  const done = complete(transaction);
+  transaction.objectStore('snapshots').delete(snapshotKey(banker, session));
+  await done;
 }
 function snapshotState(record: unknown): SessionState | undefined {
   if (!record || typeof record !== 'object') return;
@@ -1404,6 +1494,7 @@ export async function clearBankerSnapshots(banker: string): Promise<void> {
     if (record?.banker_id === banker || (typeof record?.key === 'string' && record.key.startsWith(`${banker}/`))) store.delete(record.key);
   }
   await done;
+  if (generation(banker) === epoch) await clearBankerReadCache(banker, { broadcast: true });
 }
 export function storedBankerId(): string | undefined {
   try {
@@ -1622,6 +1713,7 @@ export async function clearBankerData(banker: string, consent?: BankerWork): Pro
     await done;
     for (const [key, intent] of accepted) if (draftIntents.get(key) === intent) draftIntents.delete(key);
     invalidateBankerWork(banker);
+    await clearBankerReadCache(banker, { broadcast: true });
     emitChange('both', true, { banker, cleared: true });
   } catch (problem) {
     try { transaction.abort(); } catch {}
@@ -1751,7 +1843,10 @@ async function acknowledge(banker: string, item: OutboxItem, response: unknown, 
   staged.delOutbox(transaction.objectStore('outbox'), item.op_id);
   await done;
   const delta = staged.commit();
-  if (updated && isCurrent()) snapshotChanged();
+  if (latest && isCurrent()) {
+    recordSnapshotInMemory(banker, latest);
+    if (updated) snapshotChanged(banker, latest);
+  }
   emitChange('both', true, delta);
   return latest;
 }

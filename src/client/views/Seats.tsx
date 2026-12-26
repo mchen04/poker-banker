@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { draftKey } from '../data';
-import { useDebouncedSearch } from '../search';
-import { DraftRecovery, ErrorText, type SheetState, useClient, useDraft, useFormBusy } from './common';
+import { beginReadCacheFetch, commitReadCacheFetch, draftKey, normalizeMinimalPlayers, peekReadCache, ROSTER_MINIMAL_CACHE_KEY } from '../data';
+import { DraftRecovery, ErrorText, type SheetState, useClient, useDraft, useFocusRefresh, useFormBusy } from './common';
 import { ChevronRightIcon, EmptyState, FieldGroup, FlatList, FlatRow, ReadingField, ReadingSection, ReadingSurface, StatusText } from './ui';
 
 type Player = { id: string; display_name: string };
@@ -29,25 +28,73 @@ export function playerLabels(players: Player[]) {
 }
 
 function useRoster(search: string) {
-  const { client, online } = useClient();
+  const { banker, client, online } = useClient();
+  const bankerId = banker?.id ?? '';
   const query = search.trim();
-  const settled = useDebouncedSearch(query);
-  const [result, setResult] = useState<{ query: string; players?: Player[]; error?: string }>();
+  const [allPlayers, setAllPlayers] = useState<Player[] | undefined>(() =>
+    bankerId ? peekReadCache<Player[]>(bankerId, ROSTER_MINIMAL_CACHE_KEY) : undefined,
+  );
+  const [freshPlayers, setFreshPlayers] = useState<Player[] | undefined>(undefined);
+  const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const generationRef = useRef(0);
+
   useEffect(() => {
-    if (!online) { setResult(undefined); return; }
+    if (!bankerId) { setAllPlayers(undefined); setFreshPlayers(undefined); return; }
+    const cached = peekReadCache<Player[]>(bankerId, ROSTER_MINIMAL_CACHE_KEY);
+    if (cached !== undefined) setAllPlayers(cached);
+    const onCache = (event: Event) => {
+      const detail = (event as CustomEvent<{ banker?: string; resource?: string; hydrated?: boolean; cleared?: boolean }> | undefined)?.detail;
+      if (detail?.banker && detail.banker !== bankerId) return;
+      if (detail?.cleared) { setAllPlayers(undefined); setFreshPlayers(undefined); return; }
+      if (detail?.hydrated || detail?.resource === ROSTER_MINIMAL_CACHE_KEY) {
+        const latest = peekReadCache<Player[]>(bankerId, ROSTER_MINIMAL_CACHE_KEY);
+        if (latest !== undefined) setAllPlayers(latest);
+      }
+    };
+    const onRoster = () => setAttempt(value => value + 1);
+    window.addEventListener('pb-cache', onCache);
+    window.addEventListener('pb-roster', onRoster);
+    return () => {
+      window.removeEventListener('pb-cache', onCache);
+      window.removeEventListener('pb-roster', onRoster);
+    };
+  }, [bankerId]);
+
+  useFocusRefresh(online && Boolean(bankerId), () => setAttempt(value => value + 1));
+
+  useEffect(() => {
+    if (!online || !client || !bankerId) { setFreshPlayers(undefined); setError(''); return; }
     let active = true;
-    setResult(undefined);
-    void client!.api<{ players: Player[] }>(`/api/players?q=${encodeURIComponent(settled)}&minimal=1`)
-      .then(({ players }) => { if (active && client!.isCurrent()) setResult({ query: settled, players }); })
-      .catch(problem => { if (active && client!.isCurrent()) setResult({ query: settled, error: problem.message || 'Could not load saved players.' }); });
-    return () => { active = false; };
-  }, [client, online, settled, attempt]);
-  const current = online && settled === query && result?.query === query ? result : undefined;
+    const generation = ++generationRef.current;
+    const controller = new AbortController();
+    const cacheToken = beginReadCacheFetch(bankerId, ROSTER_MINIMAL_CACHE_KEY);
+    setError('');
+    void client.api<{ players: Player[] }>('/api/players?minimal=1', 'GET', undefined, controller.signal)
+      .then(({ players }) => {
+        if (!active || !client.isCurrent() || generation !== generationRef.current) return;
+        const clean = normalizeMinimalPlayers(players);
+        const committed = commitReadCacheFetch(cacheToken, clean);
+        const resolved = committed ? clean : (peekReadCache<Player[]>(bankerId, ROSTER_MINIMAL_CACHE_KEY) ?? clean);
+        setAllPlayers(resolved);
+        setFreshPlayers(resolved);
+      })
+      .catch(problem => {
+        if (!active || !client.isCurrent() || generation !== generationRef.current || controller.signal.aborted) return;
+        setError(problem instanceof Error ? problem.message : 'Could not load saved players.');
+      });
+    return () => { active = false; controller.abort(); };
+  }, [bankerId, client, online, attempt]);
+
+  const needle = nameKey(query);
+  const filtered = online && allPlayers
+    ? (needle ? allPlayers.filter(player => nameKey(player.display_name).includes(needle)) : allPlayers)
+    : undefined;
   return {
-    players: current?.players,
-    problem: !online ? <StatusText role="status">Reconnect to look up saved players.</StatusText> : current?.error && <div>
-      <ErrorText text={current.error} />
+    players: filtered,
+    freshPlayers: online ? freshPlayers : undefined,
+    problem: !online ? <StatusText role="status">Reconnect to look up saved players.</StatusText> : error && <div>
+      <ErrorText text={error} />
       <button className="text-button" onClick={() => setAttempt(value => value + 1)}>Retry</button>
     </div>,
   };
@@ -98,12 +145,13 @@ export function AddPlayerSheet({ suggestion }: { suggestion?: NonNullable<SheetS
   useFormBusy(busy);
   const search = draft.value.search;
   const name = search.trim();
-  const { players, problem } = useRoster(selected ? '' : search);
+  const { players, freshPlayers, problem } = useRoster(selected ? '' : search);
   async function add(body: { player_id: string } | { new_player_name: string }) {
     if (busy) return;
     setBusy(true); setError('');
     try {
       await draft.submit(`/api/sessions/${session}/players`, { op_id: draft.value.op_id, ...body });
+      if ('new_player_name' in body) window.dispatchEvent(new Event('pb-roster'));
       open(null);
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'Could not add player');
@@ -116,15 +164,15 @@ export function AddPlayerSheet({ suggestion }: { suggestion?: NonNullable<SheetS
   useEffect(() => {
     if (!selected || consumed.current || !draft.ready) return;
     if (draft.submitted) { setSelected(undefined); return; }
-    if (!players && !problem) return;
+    if (!freshPlayers && !problem) return;
     consumed.current = true;
     setSelected(undefined);
-    const safe = players && suggestions(players, state!.removed_players ?? []);
+    const safe = freshPlayers && suggestions(freshPlayers, state!.removed_players ?? []);
     if (!draft.error && session === selected.session && !state!.players.length && state!.session.status === 'open' &&
         safe?.some(player => player.id === selected.id && player.display_name === selected.display_name)) {
       void add({ player_id: selected.id });
     } else setError('Review the saved players before adding someone.');
-  }, [selected, players, problem, draft.ready, draft.submitted, draft.error, state, session]);
+  }, [selected, freshPlayers, problem, draft.ready, draft.submitted, draft.error, state, session]);
   if (!draft.ready && draft.error) return <ErrorText text={draft.error} />;
   if (busy) return <p role="status">Adding player…</p>;
   if (draft.submitted) return <DraftRecovery notice={draft.error} recover={() => draft.reconcile()} recovered={() => open(null)} />;
