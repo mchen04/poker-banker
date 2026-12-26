@@ -37,7 +37,7 @@ function mount(data: Tab, pendingCodes: PendingRecoveryCodes, pendingCursor: Dra
   };
   const signedIn = vi.fn<(banker: Banker) => void>();
   const module = { exports: {} as { Auth: (props: unknown) => unknown } };
-  runInNewContext(authSource, { module, exports: module.exports, require: (name: string) => name === 'react' ? hooks : name === '../data' ? data : name === './common' ? { ErrorText: () => null } : require(name), localStorage });
+  runInNewContext(authSource, { module, exports: module.exports, require: (name: string) => name === 'react' ? hooks : name === '../data' ? data : name === './common' ? { ErrorText: () => null } : name === './ui' ? { FieldGroup: () => null, PBChip: () => null, ReadingField: () => null, StatusText: () => null } : require(name), localStorage });
   const render = () => {
     cursor = 0; effectIndex = 0;
     const tree = nodes(module.exports.Auth({ signedIn, pendingCodes, pendingCursor, busyChanged }));

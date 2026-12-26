@@ -6,6 +6,7 @@
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 
   --font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, monospace;
   --text-large-title: 2.125rem; --leading-large-title: 2.5625rem;
   --text-title1: 1.75rem; --leading-title1: 2.125rem;
   --text-title2: 1.375rem; --leading-title2: 1.75rem;
@@ -37,6 +38,9 @@
   --inset-control: 10px var(--inset-edge);
 
   --rule: 1px;
+  --viewport-min: 100dvh;
+  --auth-width: 26rem;
+  --recovery-body-min: min(12rem, 45dvh);
   --sheet-viewport-height: 100dvh;
   --sheet-width: 40rem;
   --sheet-limit: 92dvh;
