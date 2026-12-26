@@ -664,6 +664,12 @@ export function App() {
       setSubmittedForms(previous => previous.length === 0 && forms.length === 0 ? previous : forms);
       setRecoveredCount(previous => previous === recovered ? previous : recovered);
       setWorkState('ready');
+      // Clear any prior confirmation toast and Undo action as soon as a newer write is queued for this session.
+      if (items.some(item => item.session_id === chosen.current && item.status !== 'rejected')) {
+        setUndoSave(saved => saved?.sessionId === chosen.current ? null : saved);
+        setRestoreUndo(saved => saved && (saved.sessionId === null || saved.sessionId === chosen.current) ? null : saved);
+        setNotice(current => /^(Saved |Deleted |Removed )/.test(current) ? '' : current);
+      }
       if (!items.length) {
         setOutboxError('');
         announcedPendingRef.current.clear();
@@ -1031,7 +1037,7 @@ export function App() {
   }
   async function undoConfirmedSave() {
     const saved = undoSave;
-    if (!saved || undoBusy || formBusy || !sameAccount() || saved.bankerId !== activeBanker.current?.id || saved.sessionId !== chosen.current || current.current?.session.status !== 'open') return;
+    if (!saved || undoBusy || formBusy || !sameAccount() || saved.bankerId !== activeBanker.current?.id || saved.sessionId !== chosen.current || current.current?.session.status !== 'open' || pendingRef.current.some(item => item.session_id === saved.sessionId && item.status !== 'rejected')) return;
     if (current.current.revision !== saved.revision) { notify('Session changed. Review activity before undoing.'); return; }
     const startingEpoch = epoch.current;
     setUndoBusy(true); setError('');
@@ -1310,6 +1316,7 @@ export function App() {
   const visibleSubmittedForms = submittedForms.filter(form => !isDraftSubmissionInFlight(form.key));
   const workspaceStatus = useHoldOutsidePress('workspace', { error, submittedForms: visibleSubmittedForms, submittedFormError });
   const authStatus = useHoldOutsidePress('auth', { updateBanner, error });
+  const hasSessionPending = pending.some(item => item.session_id === sessionId && item.status !== 'rejected');
   const sessionOrRejectedPending = pending.filter(item => item.session_id === sessionId || item.status === 'rejected');
   const now = Date.now();
   let nextPendingReveal = Infinity;
@@ -1367,7 +1374,7 @@ export function App() {
         <ErrorText text={workspaceStatus.submittedFormError} />
       </StatusPanel>}
     </div>}
-    {!viewerToken && notice && <div ref={noticeElement} className="notice" role="status" onPointerEnter={event => { if (event.pointerType === 'mouse') setNoticeHovered(true); }} onPointerLeave={() => setNoticeHovered(false)} onPointerDown={() => setNoticePressed(true)} onFocus={() => setNoticeFocused(true)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setNoticeFocused(false); }} data-testid={notice.startsWith('Saved ') ? 'saved-confirmation' : 'save-status'}>{noticeSplit ? <><span className="notice-visual" aria-hidden="true"><span className="notice-text"><span className="notice-label">{noticeParts[0]}</span><span className="notice-sep"> · </span><span className="notice-tail">{noticeParts[2]}</span><span className="notice-sep"> · </span><span className="notice-name">{noticeParts[1]}</span></span></span><span className="sr-only">{notice}</span></> : <span className="notice-text">{notice}</span>}{undoSave && undoSave.sessionId === sessionId && state?.session.status === 'open' && <button type="button" disabled={undoBusy || formBusy || !online} onClick={() => { void undoConfirmedSave(); }}>{undoBusy ? 'Undoing…' : 'Undo'}</button>}{restoreUndo && restoreUndo.bankerId === banker?.id && (restoreUndo.sessionId === null || restoreUndo.sessionId === sessionId) && <button type="button" disabled={undoBusy || formBusy || !online} onClick={() => { void undoRestore(); }}>{undoBusy ? 'Undoing…' : 'Undo'}</button>}{noticeTiming && state?.session.status === 'open' && <button type="button" disabled={formBusy || undoBusy || loggingOut} onClick={() => boundOpen({ kind: 'timing' })}>Correct times</button>}</div>}
+    {!viewerToken && notice && <div ref={noticeElement} className="notice" role="status" onPointerEnter={event => { if (event.pointerType === 'mouse') setNoticeHovered(true); }} onPointerLeave={() => setNoticeHovered(false)} onPointerDown={() => setNoticePressed(true)} onFocus={() => setNoticeFocused(true)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setNoticeFocused(false); }} data-testid={notice.startsWith('Saved ') ? 'saved-confirmation' : 'save-status'}>{noticeSplit ? <><span className="notice-visual" aria-hidden="true"><span className="notice-text"><span className="notice-label">{noticeParts[0]}</span><span className="notice-sep"> · </span><span className="notice-tail">{noticeParts[2]}</span><span className="notice-sep"> · </span><span className="notice-name">{noticeParts[1]}</span></span></span><span className="sr-only">{notice}</span></> : <span className="notice-text">{notice}</span>}{undoSave && undoSave.sessionId === sessionId && state?.session.status === 'open' && <button type="button" disabled={undoBusy || formBusy || !online || hasSessionPending} onClick={() => { void undoConfirmedSave(); }}>{undoBusy ? 'Undoing…' : 'Undo'}</button>}{restoreUndo && restoreUndo.bankerId === banker?.id && (restoreUndo.sessionId === null || restoreUndo.sessionId === sessionId) && <button type="button" disabled={undoBusy || formBusy || !online || hasSessionPending} onClick={() => { void undoRestore(); }}>{undoBusy ? 'Undoing…' : 'Undo'}</button>}{noticeTiming && state?.session.status === 'open' && <button type="button" disabled={formBusy || undoBusy || loggingOut} onClick={() => boundOpen({ kind: 'timing' })}>Correct times</button>}</div>}
     {viewerToken ? <main className="workspace viewer">
       {state && <p className="viewer-label" data-testid="viewer-label">View only · {lastUpdated ? `${!viewerRefreshed ? 'saved ' : ''}${new Date(lastUpdated).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${!viewerRefreshed ? ' · not yet refreshed' : ''}` : 'offline'}</p>}
       {state && online && viewerStatusText && <p className="viewer-sync-error" role="status"><StatusText tone="warning">{viewerStatusText}</StatusText></p>}

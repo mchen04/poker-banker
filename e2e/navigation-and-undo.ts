@@ -38,7 +38,11 @@ export async function uxFollowups({ page, browser, baseURL, evidence, runId }: U
     taps.push({ journey, taps: controls.length, controls });
     await writeFile(join(evidence, 'tap-counts.json'), JSON.stringify(taps, null, 2));
   }
-  async function settled() { await expect(page.getByRole('dialog')).toHaveCount(0); await expect(page.getByText('Not saved yet', { exact: true })).toHaveCount(0); }
+  async function settled(confirmation?: string) {
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    if (confirmation) await expect(page.getByTestId('saved-confirmation')).toContainText(confirmation);
+    await expect(page.getByText('Not saved yet', { exact: true })).toHaveCount(0);
+  }
   try {
     await page.goto('/'); await workspaceReady(page);
     const name = `Footer and Undo ${runId.slice(-8)}-${randomUUID().slice(0, 4)}`;
@@ -129,7 +133,7 @@ export async function uxFollowups({ page, browser, baseURL, evidence, runId }: U
       await tap(page.getByTestId(`choose-buy-in-${owing.id}`)); await expect(page.getByTestId('money-player')).toHaveText(owing.display_name);
       await typeInput(page.getByTestId('money-amount'), '10');
       await tap(page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: 'Venmo', exact: true }));
-      await tap(page.getByTestId('money-submit')); await settled();
+      await tap(page.getByTestId('money-submit')); await settled('$10.00');
     });
     expect((await current(page)).session.id).toBe(session.session.id);
     await menu(page, 'Close session');
@@ -139,7 +143,7 @@ export async function uxFollowups({ page, browser, baseURL, evidence, runId }: U
     for (const row of blockerBounds) { expect(['left', 'start']).toContain(row.align); expect(Math.abs(row.width - row.parent)).toBeLessThanOrEqual(1); expect(row.height).toBeGreaterThanOrEqual(44); }
     await page.getByRole('dialog').getByRole('button', { name: `Cash out ${owing.display_name}`, exact: true }).click();
     await expect(page.getByTestId('money-player')).toHaveText(owing.display_name);
-    await typeInput(page.getByTestId('money-amount'), '60'); await page.getByTestId('money-submit').click(); await settled();
+    await typeInput(page.getByTestId('money-amount'), '60'); await page.getByTestId('money-submit').click(); await settled('$60.00');
     await money(page, paid.id, '50', { kind: 'Cash out', paid: true });
     await expect(primary).toHaveText('Buy-in');
     await measure('Close a balanced session', async tap => {

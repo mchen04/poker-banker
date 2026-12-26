@@ -365,3 +365,51 @@ test('suppresses Unconfirmed forms during active submit and preloads PhotoCashou
   expect((await readWatch(page)).photoLoading).toBe(0);
   await page.unroute('**/assets/PhotoCashout-*.js');
 });
+
+// Intent (docs/ARCHITECTURE.md — newer write disables old Undo): queuing a newer online money write clears the prior
+// Saved confirmation and Undo action immediately during the 150 ms grace window so Undo cannot reverse an earlier entry while the new write is in flight.
+test('clears prior Saved confirmation and Undo immediately while a newer online money write is in flight', async ({ page }) => {
+  await createAccount(page);
+  const session = await newSession(page, 'Friday night');
+  const maya = await addPlayer(page, 'Maya');
+  await money(page, maya.id, '50', { method: 'venmo' });
+  await expect(page.getByTestId('saved-confirmation')).toContainText('$50.00');
+  await expect(page.getByTestId('saved-confirmation').getByRole('button', { name: 'Undo', exact: true })).toBeVisible();
+
+  let releaseHold!: () => void;
+  let held = false;
+  const gate = new Promise<void>(resolve => { releaseHold = resolve; });
+  const holdHandler = async (route: Parameters<Parameters<Page['route']>[1]>[0]) => {
+    if (route.request().method() === 'POST' && !held) {
+      held = true;
+      await gate;
+    }
+    await route.continue().catch(() => {});
+  };
+  await page.route(`**/api/sessions/${session.session.id}/entries`, holdHandler);
+
+  try {
+    await page.getByTestId(`repeat-buy-in-${maya.id}`).click();
+    await typeInput(page.getByTestId('money-amount'), '25');
+    await page.getByTestId('money-submit').click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect.poll(() => held).toBe(true);
+    const duringHold = await page.evaluate(() => ({
+      savedConfirmation: document.querySelectorAll('[data-testid="saved-confirmation"]').length,
+      undoButtons: [...document.querySelectorAll('.notice button')].filter(el => el.textContent?.trim() === 'Undo').length,
+      notSavedToast: [...document.querySelectorAll('.notice')].filter(el => (el.textContent ?? '').includes('Not saved yet')).length,
+    }));
+    expect(duringHold).toEqual({ savedConfirmation: 0, undoButtons: 0, notSavedToast: 0 });
+
+    releaseHold();
+    await expect(page.getByTestId('saved-confirmation')).toContainText('$25.00');
+    await page.getByTestId('saved-confirmation').getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect.poll(async () => (await current(page, session.session.id)).entries.filter(entry => entry.voids_entry_id).length).toBe(2);
+    const afterUndo = await current(page, session.session.id);
+    expect(afterUndo.totals.total_in_minor).toBe('5000');
+    expect(afterUndo.players[0]!.payment_in_minor).toBe('5000');
+  } finally {
+    releaseHold();
+    await page.unroute(`**/api/sessions/${session.session.id}/entries`, holdHandler);
+  }
+});

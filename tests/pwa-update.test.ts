@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
@@ -547,4 +548,74 @@ it.each(['activation', 'reload'] as const)('retries %s immediately on pb-request
   } finally {
     harness.close();
   }
+});
+
+// Intent (tsx browser callback serialization): verify.sh drive updates runs scripts/verify-update-review.ts and
+// scripts/verify-update-journey.ts under tsx (esbuild keepNames: true), so browser-serialized callbacks must run without __name.
+it('keeps update proof browser callbacks free of tsx __name helpers and runs R1 lifecycle burst without __name', async () => {
+  const require = createRequire(import.meta.url);
+  const tsxRequire = createRequire(require.resolve('tsx'));
+  const esbuild = tsxRequire('esbuild') as {
+    transformSync(input: string, options: { loader: 'ts'; keepNames: boolean; format: 'esm' }): { code: string };
+  };
+  let r1CallbackSource: string | undefined;
+
+  for (const relativePath of ['../scripts/verify-update-review.ts', '../scripts/verify-update-journey.ts']) {
+    const source = await readFile(new URL(relativePath, import.meta.url), 'utf8');
+    const transformed = esbuild.transformSync(source, { loader: 'ts', keepNames: true, format: 'esm' }).code;
+    const ast = ts.createSourceFile(relativePath, transformed, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
+    const callbacks: string[] = [];
+    const visit = (node: ts.Node) => {
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+        const method = node.expression.name.text;
+        const firstArg = node.arguments[0];
+        if ((method === 'evaluate' || method === 'addInitScript') && firstArg && (ts.isArrowFunction(firstArg) || ts.isFunctionExpression(firstArg))) {
+          callbacks.push(firstArg.getText(ast));
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(ast);
+    expect(callbacks.length).toBeGreaterThan(0);
+    for (const callback of callbacks) {
+      const fnAst = ts.createSourceFile('cb.js', `(${callback})`, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
+      let usesNameHelper = false;
+      const checkIds = (node: ts.Node) => {
+        if (ts.isIdentifier(node) && node.text === '__name') usesNameHelper = true;
+        ts.forEachChild(node, checkIds);
+      };
+      checkIds(fnAst);
+      expect(usesNameHelper, `${relativePath} browser callback must not reference __name:\n${callback}`).toBe(false);
+      if (callback.includes('__pbProofLifecycleSignal')) r1CallbackSource = callback;
+    }
+  }
+
+  expect(r1CallbackSource).toBeDefined();
+  const windowEvents = new EventTarget();
+  const documentEvents = new EventTarget();
+  const seen: string[] = [];
+  let signals = 0;
+  documentEvents.addEventListener('visibilitychange', () => seen.push('visibilitychange'));
+  for (const type of ['focus', 'pageshow', 'online']) windowEvents.addEventListener(type, () => seen.push(type));
+  let intervalFn: (() => void) | undefined;
+  let cleared = false;
+  const runBurst = runInNewContext(`(${r1CallbackSource})`, {
+    Event,
+    document: { dispatchEvent: documentEvents.dispatchEvent.bind(documentEvents) },
+    window: {
+      __pbProofLifecycleSignal: async () => { signals++; },
+      dispatchEvent: windowEvents.dispatchEvent.bind(windowEvents),
+      setInterval: (fn: () => void) => { intervalFn = fn; return 1; },
+      setTimeout: (fn: () => void) => { fn(); return 2; },
+    },
+    clearInterval: () => { cleared = true; },
+  }) as () => void;
+  runBurst();
+  expect(signals).toBe(1);
+  expect(seen).toEqual(['visibilitychange', 'focus', 'pageshow', 'online']);
+  expect(intervalFn).toBeTypeOf('function');
+  expect(cleared).toBe(true);
+  intervalFn!();
+  expect(signals).toBe(2);
+  expect(seen).toEqual(['visibilitychange', 'focus', 'pageshow', 'online', 'visibilitychange', 'focus', 'pageshow', 'online']);
 });
