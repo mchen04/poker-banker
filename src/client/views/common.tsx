@@ -6,6 +6,7 @@ import { currencyExponent, formatMoney } from '../../domain/money';
 import { formatRational, formatSquareRoot, type Rational } from '../../domain/rational';
 import { CloseIcon, FieldGroup, ReadingField } from './ui';
 import { beginSheetSession, endSheetSession, tableScroll } from '../scroll';
+import type { FocusRequest } from './Destructive';
 
 export type SheetState = { kind: string; player?: string; entry?: string; amount?: string; suggestion?: { id: string; display_name: string; session: string } } | null;
 export type RestoreUndo = { path: string; done: string; sessionId: string | null; reopen?: string };
@@ -26,6 +27,7 @@ export type ClientState = {
   mutate: (path: string, body: Record<string, unknown>, method?: string) => Promise<SessionState>;
   offerUndo: (text: string, undo: RestoreUndo) => void;
   choose: (id: string | null, notice?: string) => void;
+  recoverFocus?: (request: FocusRequest) => void;
 };
 export const ClientContext = createContext<ClientState | null>(null);
 export function useClient() {

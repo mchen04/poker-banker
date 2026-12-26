@@ -3,6 +3,7 @@ import { draftKey, enqueue, listOutbox } from '../data';
 import type { SessionState } from '../../domain/session';
 import { localInputTime } from '../clock';
 import { DraftRecovery, ErrorText, money, useClient, useDraft, useFormBusy, useRevealError } from './common';
+import { DestructiveBlocked, DestructiveConfirm, unsettledSumNodes } from './Destructive';
 import { playerLabels } from './Seats';
 import { Amount, ChevronRightIcon, FieldGroup, FlatList, FlatRow, ReadingField, ReadingSection, ReadingSurface, StatusText } from './ui';
 export { SessionForm, SessionFormBody, type SessionFormBodyProps, type SessionFormStatus } from './SessionForm';
@@ -11,21 +12,43 @@ export function MenuSheet() {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const panel = useRef<HTMLElement>(null);
+  const deleteTrigger = useRef<HTMLButtonElement>(null);
+  const wasConfirming = useRef(false);
   useFormBusy(busy);
-  useEffect(() => { if (confirming) panel.current?.focus(); }, [confirming]);
-  const session = state!.session;
+  useEffect(() => {
+    if (wasConfirming.current && !confirming) deleteTrigger.current?.focus();
+    wasConfirming.current = confirming;
+  }, [confirming]);
+  if (!state) return <DestructiveBlocked initialFocus title="Session unavailable" message="This session is no longer available." />;
+  const session = state.session;
   const path = `/api/sessions/${session.id}/delete`;
+  const pendingDelete = pending.some(item => item.path === path);
+  const disabledReason = session.deleted_at ? 'This session is already deleted.' : pendingDelete ? 'Delete not saved yet.' : '';
+  const unsettledNodes = unsettledSumNodes(state.totals.owed_to_banker_minor, state.totals.owed_by_banker_minor, session.currency);
   async function remove() {
-    if (busy) return;
+    if (busy || disabledReason) return;
     setBusy(true); setError('');
     try {
       await enqueue({ banker_id: banker!.id, session_id: session.id, path, body: { op_id: crypto.randomUUID() }, label: `Delete session · ${session.name}` });
       notify('Not saved yet'); open(null);
     } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not delete session'); setBusy(false); }
   }
-  if (confirming) return <section className="confirmation-panel" role="alertdialog" aria-label="Delete session" tabIndex={-1} ref={panel}><h3>Delete {session.name}?</h3><p>It disappears from history and reports, and its viewer link stops working.</p>{(state!.totals.owed_to_banker_minor !== '0' || state!.totals.owed_by_banker_minor !== '0') && <p className="warning">Not settled yet: {[state!.totals.owed_to_banker_minor !== '0' ? `${money(state!.totals.owed_to_banker_minor, session.currency)} owed to you` : '', state!.totals.owed_by_banker_minor !== '0' ? `${money(state!.totals.owed_by_banker_minor, session.currency)} you owe` : ''].filter(Boolean).join(', ')}. These amounts leave player balances until you restore the session.</p>}<ErrorText text={error} /><div className="confirm-actions"><button type="button" disabled={busy} onClick={() => setConfirming(false)}>Keep session</button><button type="button" className="danger" disabled={busy} onClick={() => { void remove(); }}>Confirm delete</button></div></section>;
-  const readiness = closeReadiness(state!, pending);
+  if (confirming) return <DestructiveConfirm
+    pinned
+    label="Delete session"
+    question={`Delete ${session.name}?`}
+    consequence="It disappears from history and reports, and its viewer link stops working. You can restore it from Recently deleted."
+    unsettled={unsettledNodes.length ? <>Not settled yet: {unsettledNodes}. These amounts leave player balances until you restore the session.</> : undefined}
+    keepLabel="Keep session"
+    confirmLabel="Confirm delete"
+    busyLabel="Deleting…"
+    busy={busy}
+    disabledReason={disabledReason}
+    error={error}
+    onKeep={() => setConfirming(false)}
+    onConfirm={() => { void remove(); }}
+  />;
+  const readiness = closeReadiness(state, pending);
   const discrepancy = readiness.discrepancy ?? '0';
   const closeHint = readiness.waiting.length ? 'Close is blocked: save or discard unsaved entries first.' : readiness.blockers.length ? `Close is blocked: cash out ${readiness.blockers.length} ${readiness.blockers.length === 1 ? 'player' : 'players'} first.` : discrepancy !== '0' ? `Close will ask you to accept ${money(String(BigInt(discrepancy) < 0n ? -BigInt(discrepancy) : BigInt(discrepancy)), session.currency)} ${BigInt(discrepancy) < 0n ? 'short' : 'over'}.` : '';
   const closeHintWarns = readiness.waiting.length > 0 || (!readiness.blockers.length && discrepancy !== '0');
@@ -46,9 +69,9 @@ export function MenuSheet() {
         : <FlatRow label="Reopen session" value={<ChevronRightIcon />} onOpen={() => open({ kind: 'reopen' })} />}
     </FlatList>
     <div className="menu-danger">
-      {pending.some(item => item.path === path)
+      {pendingDelete
         ? <StatusText tone="warning" role="status">Delete not saved yet</StatusText>
-        : <button type="button" className="quiet-danger" onClick={() => setConfirming(true)}>Delete session</button>}
+        : <button ref={deleteTrigger} type="button" className="quiet-danger" onClick={() => setConfirming(true)}>Delete session</button>}
     </div>
   </ReadingSurface>;
 }

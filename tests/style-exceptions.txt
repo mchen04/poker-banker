@@ -4,8 +4,6 @@ style.css .avatar-sm .player-avatar-badge { width: 14px; height: 14px; right: -3
 style.css .callout label.check { font-weight: 600 }
 style.css .callout strong { font-weight: 600 }
 style.css .callout { border: 1px solid var(--line) }
-style.css .confirmation-panel h3, .sheet .confirmation-panel > h3 { font-weight: 600 }
-style.css .confirmation-panel { border: 1px solid var(--line) }
 style.css .eyebrow { font-weight: 600 }
 style.css .fit-text { padding-block-end: .1em }
 style.css .form-body .setting-pair .setting-row input:not([type='checkbox']), .form-body .setting-pair .setting-row select, .setting-pair .setting-row input:not([type='checkbox']), .setting-pair .setting-row select, .form-body .setting-stack .setting-row input:not([type='checkbox']), .form-body .setting-stack .setting-row select { padding: 0 var(--space-3) 2px }
@@ -16,11 +14,6 @@ style.css .player-avatar-badge svg { width: 12px; height: 12px; stroke-width: 3 
 style.css .player-avatar-badge { top: -2px; right: -4px; width: 18px; height: 18px; box-shadow: 0 0 0 2px var(--surface) }
 style.css .player-avatar.avatar-lg { width: 56px; height: 56px }
 style.css .player-avatar.avatar-sm { width: 32px; height: 32px }
-style.css .recover-list li + li { border-top: 1px solid var(--line) }
-style.css .recover-list li { min-height: 56px; padding: 6px var(--space-3) 6px var(--space-4) }
-style.css .recover-list summary { font-weight: 600 }
-style.css .recover-list ul { border: 1px solid var(--line) }
-style.css .recover-list.deleted-card { border: 1px solid var(--line) }
 style.css .section-heading .count, .activity h2 .count { font-weight: 500 }
 style.css .setting-pair .setting-label, .setting-stack .setting-label { font-weight: 600 }
 style.css .setting-pair .setting-row select, .form-body .setting-stack .setting-row select { padding-right: 36px; background-position: right 10px center }
@@ -58,10 +51,8 @@ style.css body::before { z-index: 30; top: var(--viewport-top, 0px) }
 style.css button { box-shadow: inset 0 0 0 1px var(--control-border); font-weight: 600 }
 style.css button.primary { letter-spacing: .005em }
 style.css button.primary:disabled { opacity: 1; box-shadow: inset 0 0 0 1px var(--control-border) }
-style.css button.quiet-danger { min-height: 48px; font-weight: 500 }
 style.css button.wide { min-height: 52px }
 style.css details[open] > summary::after { margin-top: 3px }
-style.css details[open].recover-list.deleted-card > summary { border-bottom: 1px solid var(--line) }
 style.css h1 { font-weight: 700; letter-spacing: -.02em }
 style.css h2 { font-weight: 650; letter-spacing: -.01em }
 style.css h3 { font-weight: 650 }

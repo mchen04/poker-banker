@@ -1087,8 +1087,8 @@ export type DeletedPlayer = { id: string; display_name: string; deleted_at: stri
 export function listDeletedSessions(client: BankerClient, before?: string | null, signal?: AbortSignal): Promise<{ sessions: DeletedSession[]; next: string | null }> {
   return client.api<{ sessions: DeletedSession[]; next: string | null }>(`/api/sessions/deleted${before ? `?before=${encodeURIComponent(before)}` : ''}`, 'GET', undefined, signal);
 }
-export function listDeletedPlayers(client: BankerClient, before?: string | null): Promise<{ players: DeletedPlayer[]; next: string | null }> {
-  return client.api<{ players: DeletedPlayer[]; next: string | null }>(`/api/players/deleted${before ? `?before=${encodeURIComponent(before)}` : ''}`);
+export function listDeletedPlayers(client: BankerClient, before?: string | null, signal?: AbortSignal): Promise<{ players: DeletedPlayer[]; next: string | null }> {
+  return client.api<{ players: DeletedPlayer[]; next: string | null }>(`/api/players/deleted${before ? `?before=${encodeURIComponent(before)}` : ''}`, 'GET', undefined, signal);
 }
 export async function listOutbox(banker: string): Promise<OutboxItem[]> {
   return (await all<OutboxItem>('outbox')).filter(item => item.banker_id === banker).sort((a, b) => a.order - b.order);

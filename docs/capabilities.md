@@ -2,7 +2,7 @@
 
 # Poker Banker capabilities
 
-Generated from the live registry: **51 CLI commands** covering **36 shared operations**, **42 HTTP routes**, and **44 client screen API call sites**.
+Generated from the live registry: **51 CLI commands** covering **36 shared operations**, **42 HTTP routes**, and **45 client screen API call sites**.
 
 Poker Banker records poker amounts only; cash, Venmo, and Zelle remain payment labels and never move real money.
 
