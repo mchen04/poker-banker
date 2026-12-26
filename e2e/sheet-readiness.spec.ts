@@ -413,3 +413,75 @@ test('clears prior Saved confirmation and Undo immediately while a newer online 
     await page.unroute(`**/api/sessions/${session.session.id}/entries`, holdHandler);
   }
 });
+
+// Intent (frame-0 warm reload): opening a sheet while unchanged /api/auth/me?bootstrap=1 and GET /api/players?q=
+// resolve in the background runs zero IndexedDB transactions on either poker-banker or poker-banker-cache.
+test('skips redundant snapshot and roster cache writes when unchanged bootstrap and prefetch finish during frame-0 sheet open', async ({ page }) => {
+  await createAccount(page);
+  await newSession(page, 'Friday night');
+  const maya = await addPlayer(page, 'Maya');
+  await money(page, maya.id, '50', { method: 'venmo' });
+
+  await page.getByTestId(`repeat-buy-in-${maya.id}`).click();
+  await typeInput(page.getByTestId('money-amount'), '73.45');
+  await keepMoneyDraft(page);
+
+  let releaseAuth!: () => void;
+  const authGate = new Promise<void>(resolve => { releaseAuth = resolve; });
+  let authSeen = false;
+  const authHandler = async (route: Parameters<Parameters<Page['route']>[1]>[0]) => {
+    if (!authSeen) {
+      authSeen = true;
+      await authGate;
+    }
+    await route.continue().catch(() => {});
+  };
+  await page.route('**/api/auth/me*', authHandler);
+
+  let playersPrefetchDone!: () => void;
+  const playersPrefetchSeen = new Promise<void>(resolve => { playersPrefetchDone = resolve; });
+  const playersHandler = async (route: Parameters<Parameters<Page['route']>[1]>[0]) => {
+    const url = new URL(route.request().url());
+    if (route.request().method() === 'GET' && url.pathname === '/api/players' && url.searchParams.get('q') === '') {
+      await route.continue().catch(() => {});
+      playersPrefetchDone();
+      return;
+    }
+    await route.continue().catch(() => {});
+  };
+  await page.route('**/api/players*', playersHandler);
+
+  try {
+    await page.reload();
+    await expect(page.getByTestId(`player-${maya.id}`)).toBeVisible();
+    await expect.poll(() => authSeen).toBe(true);
+    await installWatchers(page);
+
+    await resetWatch(page);
+    await page.getByTestId(`repeat-buy-in-${maya.id}`).click();
+    await expect(page.getByTestId('money-amount')).toHaveValue('73.45');
+
+    const authResponse = page.waitForResponse(response => response.url().includes('/api/auth/me') && response.status() === 200);
+    const playersResponse = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return response.request().method() === 'GET' && url.pathname === '/api/players' && url.searchParams.get('q') === '' && response.status() === 200;
+    });
+    releaseAuth();
+    await Promise.all([authResponse, playersPrefetchSeen, playersResponse]);
+    await page.waitForTimeout(80);
+
+    const watch = await readWatch(page);
+    expect(watch).toMatchObject({
+      restoringDraft: 0,
+      moneyInputDisabled: 0,
+      moneySubmitDisabled: 0,
+      firstMoneyValue: '73.45',
+      txCount: 0,
+      txLog: [],
+    });
+  } finally {
+    releaseAuth();
+    await page.unroute('**/api/auth/me*', authHandler);
+    await page.unroute('**/api/players*', playersHandler);
+  }
+});

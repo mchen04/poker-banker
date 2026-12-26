@@ -101,6 +101,7 @@ export function pendingNoticeDelay(
   if (!enqueued || enqueued.at <= 0) return 0;
   return Math.max(0, ONLINE_PENDING_DELAY_MS - (now - enqueued.at));
 }
+type PersistedSnapshotMeta = { revision: string; serverNow: string; deletedAt: string | null };
 type BankerMirror = {
   bankerId: string;
   hydrated: boolean;
@@ -109,6 +110,7 @@ type BankerMirror = {
   drafts: Map<string, DraftRecord>;
   outbox: Map<string, OutboxItem>;
   snapshots: Map<string, SessionState>;
+  persistedSnapshots: Map<string, PersistedSnapshotMeta>;
 };
 type ChangeScope = 'draft' | 'outbox' | 'both';
 type MirrorDelta = {
@@ -262,6 +264,7 @@ function applyMirrorDelta(delta: MirrorDelta): void {
     mirror.drafts.clear();
     mirror.outbox.clear();
     mirror.snapshots.clear();
+    mirror.persistedSnapshots.clear();
     mirror.outboxStale = false;
     mirror.hasPendingRecoveryCodes = false;
     return;
@@ -282,15 +285,31 @@ function applyMirrorDelta(delta: MirrorDelta): void {
     if (item.banker_id === delta.banker) mirror.outbox.set(item.op_id, structuredClone(item));
   }
 }
-function recordSnapshotInMemory(banker: string, state: SessionState): SessionState {
+function recordPersistedSnapshot(mirror: BankerMirror, state: SessionState): void {
+  const existing = mirror.persistedSnapshots.get(state.session.id);
+  if (existing) {
+    const oldRevision = BigInt(existing.revision), newRevision = BigInt(state.revision);
+    if (oldRevision > newRevision || (oldRevision === newRevision && Date.parse(existing.serverNow) > Date.parse(state.server_now))) return;
+  }
+  mirror.persistedSnapshots.set(state.session.id, {
+    revision: state.revision,
+    serverNow: state.server_now,
+    deletedAt: state.session.deleted_at ?? null,
+  });
+}
+function recordSnapshotInMemory(banker: string, state: SessionState, options?: { persisted?: boolean }): SessionState {
   if (!banker || blockedOwners.has(banker)) return state;
   let mirror = mirrors.get(banker);
   if (!mirror) {
-    mirror = { bankerId: banker, hydrated: false, outboxStale: true, hasPendingRecoveryCodes: false, drafts: new Map(), outbox: new Map(), snapshots: new Map() };
+    mirror = {
+      bankerId: banker, hydrated: false, outboxStale: true, hasPendingRecoveryCodes: false,
+      drafts: new Map(), outbox: new Map(), snapshots: new Map(), persistedSnapshots: new Map(),
+    };
     mirrors.set(banker, mirror);
   }
   const next = newerSnapshot(mirror.snapshots.get(state.session.id), state);
   mirror.snapshots.set(state.session.id, next);
+  if (options?.persisted) recordPersistedSnapshot(mirror, next);
   return next;
 }
 export function renamePlayerInSessionState(state: SessionState, player: MinimalPlayer): SessionState | null {
@@ -371,6 +390,7 @@ function invalidateAllMirrors(): void {
   for (const mirror of mirrors.values()) {
     mirror.hydrated = false;
     mirror.outboxStale = true;
+    mirror.persistedSnapshots.clear();
   }
   for (const banker of bankers) void hydrateBankerMirror(banker).catch(() => {});
 }
@@ -420,7 +440,7 @@ function ensureChannel(): BroadcastChannel | undefined {
       if (payload && typeof payload === 'object' && 'scope' in payload) {
         if (payload.scope === 'snapshot') {
           const applied = Boolean(payload.snapshot?.banker && payload.snapshot.state);
-          if (applied) recordSnapshotInMemory(payload.snapshot.banker, payload.snapshot.state);
+          if (applied) recordSnapshotInMemory(payload.snapshot.banker, payload.snapshot.state, { persisted: true });
           const ev = typeof CustomEvent === 'function' ? new CustomEvent('pb-snapshot', { detail: { inMemory: applied } }) : new Event('pb-snapshot');
           window.dispatchEvent(ev);
           return;
@@ -569,18 +589,23 @@ export async function hydrateBankerMirror(banker: string): Promise<void> {
     for (const record of drafts) if (record?.banker_id === banker) draftMap.set(record.key, record);
     const outboxMap = new Map<string, OutboxItem>();
     for (const item of outbox) if (item?.banker_id === banker) outboxMap.set(item.op_id, item);
-    const existingSnapshots = mirrors.get(banker)?.snapshots;
-    const snapshotMap = new Map<string, SessionState>(existingSnapshots ? [...existingSnapshots.entries()] : []);
+    const existingMirror = mirrors.get(banker);
+    const snapshotMap = new Map<string, SessionState>(existingMirror ? [...existingMirror.snapshots.entries()] : []);
+    const persistedSnapshots = new Map<string, PersistedSnapshotMeta>(existingMirror ? [...existingMirror.persistedSnapshots.entries()] : []);
+    const nextMirror: BankerMirror = {
+      bankerId: banker, hydrated: true, outboxStale: false,
+      hasPendingRecoveryCodes: Boolean(recoveryRecord || draftMap.has(recoveryKey)),
+      drafts: draftMap, outbox: outboxMap, snapshots: snapshotMap, persistedSnapshots,
+    };
     for (const record of snapshots) {
       if (!record || record.banker_id !== banker) continue;
       const state = snapshotState(record);
-      if (state) snapshotMap.set(state.session.id, newerSnapshot(snapshotMap.get(state.session.id), state));
+      if (state) {
+        snapshotMap.set(state.session.id, newerSnapshot(snapshotMap.get(state.session.id), state));
+        recordPersistedSnapshot(nextMirror, state);
+      }
     }
-    mirrors.set(banker, {
-      bankerId: banker, hydrated: true, outboxStale: false,
-      hasPendingRecoveryCodes: Boolean(recoveryRecord || draftMap.has(recoveryKey)),
-      drafts: draftMap, outbox: outboxMap, snapshots: snapshotMap,
-    });
+    mirrors.set(banker, nextMirror);
   })();
   hydratingMirrors.set(banker, run);
   try { await run; }
@@ -1704,9 +1729,32 @@ function snapshotAdvanced(existing: SessionState | undefined, incoming: SessionS
   const oldRevision = BigInt(existing.revision), newRevision = BigInt(incoming.revision);
   return newRevision > oldRevision || (newRevision === oldRevision && Date.parse(incoming.server_now) > Date.parse(existing.server_now));
 }
-export async function storeSnapshot(banker: string, state: SessionState): Promise<void> {
+export async function storeSnapshot(banker: string, state: SessionState, options?: { skipSameRevisionWithinMs?: number }): Promise<void> {
   const epoch = generation(banker);
   if (blockedOwners.has(banker)) return;
+  const mirror = mirrors.get(banker);
+  const persisted = mirror?.hydrated ? mirror.persistedSnapshots.get(state.session.id) : undefined;
+  if (persisted) {
+    const persistedRev = BigInt(persisted.revision);
+    const incomingRev = BigInt(state.revision);
+    if (persistedRev > incomingRev) return;
+    if (persistedRev === incomingRev && persisted.deletedAt === (state.session.deleted_at ?? null)) {
+      const deltaMs = Date.parse(state.server_now) - Date.parse(persisted.serverNow);
+      if (Number.isFinite(deltaMs) && deltaMs <= 0) {
+        recordSnapshotInMemory(banker, state);
+        return;
+      }
+      if (options?.skipSameRevisionWithinMs !== undefined) {
+        // Avoid contending on poker-banker's SQLite/IDB write lock with drafts/outbox during warm-reload bootstrap
+        // when the ledger revision is unchanged and any running timer snapshot is still fresh.
+        const runningTimer = state.timing.elapsed_ms !== null && state.session.ended_at === null;
+        if (!runningTimer || (Number.isFinite(deltaMs) && deltaMs < options.skipSameRevisionWithinMs)) {
+          recordSnapshotInMemory(banker, state);
+          return;
+        }
+      }
+    }
+  }
   recordSnapshotInMemory(banker, state);
   const db = await storage();
   if (blockedOwners.has(banker) || generation(banker) !== epoch) return;
@@ -1722,14 +1770,16 @@ export async function storeSnapshot(banker: string, state: SessionState): Promis
   store.put({ key, banker_id: banker, state: next } satisfies SnapshotRecord);
   await done;
   if (!blockedOwners.has(banker) && generation(banker) === epoch) {
-    recordSnapshotInMemory(banker, next);
+    recordSnapshotInMemory(banker, next, { persisted: true });
     if (advanced) snapshotChanged(banker, next);
   }
 }
 export async function deleteSnapshot(banker: string, session: string): Promise<void> {
   if (!banker || !session) return;
   const epoch = generation(banker);
-  mirrors.get(banker)?.snapshots.delete(session);
+  const mirror = mirrors.get(banker);
+  mirror?.snapshots.delete(session);
+  mirror?.persistedSnapshots.delete(session);
   const db = await storage();
   if (generation(banker) !== epoch) return;
   const transaction = db.transaction('snapshots', 'readwrite');
@@ -2149,7 +2199,7 @@ async function acknowledge(banker: string, item: OutboxItem, response: unknown, 
   await done;
   const delta = staged.commit();
   if (latest && isCurrent()) {
-    recordSnapshotInMemory(banker, latest);
+    recordSnapshotInMemory(banker, latest, { persisted: true });
     if (updated) snapshotChanged(banker, latest);
   }
   emitChange('both', true, delta);

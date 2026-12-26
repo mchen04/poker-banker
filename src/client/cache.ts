@@ -61,11 +61,14 @@ export const normalizeRosterPlayers = (players: readonly CachedRosterPlayer[]): 
     id: player.id,
     display_name: player.display_name,
     cumulative: player.cumulative.map(item => ({ currency: item.currency, result_minor: item.result_minor })),
-    outstanding: player.outstanding.map(item => ({
-      currency: item.currency,
-      owed_to_banker_minor: item.owed_to_banker_minor,
-      owed_by_banker_minor: item.owed_by_banker_minor,
-    })),
+    // Omit zero-balance currency rows so server roster responses match locally seeded players and skip no-op IDB writes.
+    outstanding: player.outstanding
+      .filter(item => item.owed_to_banker_minor !== '0' || item.owed_by_banker_minor !== '0')
+      .map(item => ({
+        currency: item.currency,
+        owed_to_banker_minor: item.owed_to_banker_minor,
+        owed_by_banker_minor: item.owed_by_banker_minor,
+      })),
   }));
 
 function mergeSessionSummary(existing: CachedSessionSummary | undefined, incoming: CachedSessionSummary): CachedSessionSummary {

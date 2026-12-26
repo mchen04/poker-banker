@@ -383,4 +383,118 @@ describe('shared banker-scoped read cache and snapshot mirror', () => {
       { id: 'p2', display_name: 'Leo', cumulative: [{ currency: 'USD', result_minor: '500' }], outstanding: [] },
     ]);
   });
+
+  // Intent: zero-balance outstanding currency rows from GET /api/players?q= normalize to [] so post-reload prefetch
+  // matches players seeded by syncSessionStateToCache and skips spurious poker-banker-cache readwrite transactions.
+  it('omits zero-balance outstanding rows when normalizing players-roster so unchanged prefetch skips IndexedDB writes', async () => {
+    vi.resetModules();
+    const idb = dualIndexedDb({
+      entries: [
+        { key: 'banker-a/sessions', banker_id: 'banker-a', resource: 'sessions', value: { sessions: [], next: null, nextKnown: true }, updated_at: 100 },
+        { key: 'banker-a/open-sessions', banker_id: 'banker-a', resource: 'open-sessions', value: [], updated_at: 100 },
+        { key: 'banker-a/roster-minimal', banker_id: 'banker-a', resource: 'roster-minimal', value: [{ id: 'p1', display_name: 'Maya' }], updated_at: 100 },
+        {
+          key: 'banker-a/players-roster',
+          banker_id: 'banker-a',
+          resource: 'players-roster',
+          value: [{ id: 'p1', display_name: 'Maya', cumulative: [], outstanding: [] }],
+          updated_at: 100,
+        },
+        { key: 'banker-a/suggestions', banker_id: 'banker-a', resource: 'suggestions', value: { locations: [], games: [] }, updated_at: 100 },
+      ],
+    });
+    vi.stubGlobal('indexedDB', idb.factory);
+    vi.stubGlobal('window', eventWindow());
+    const data = await import('../src/client/data');
+    await data.hydrateBankerMirror('banker-a');
+
+    expect(data.normalizeRosterPlayers([
+      {
+        id: 'p1',
+        display_name: 'Maya',
+        cumulative: [{ currency: 'USD', result_minor: '0' }],
+        outstanding: [
+          { currency: 'EUR', owed_to_banker_minor: '0', owed_by_banker_minor: '0' },
+          { currency: 'USD', owed_to_banker_minor: '5000', owed_by_banker_minor: '0' },
+        ],
+      },
+    ])).toEqual([
+      {
+        id: 'p1',
+        display_name: 'Maya',
+        cumulative: [{ currency: 'USD', result_minor: '0' }],
+        outstanding: [{ currency: 'USD', owed_to_banker_minor: '5000', owed_by_banker_minor: '0' }],
+      },
+    ]);
+
+    const txBeforePrefetch = idb.transactions.length;
+    await data.prefetchBankerCaches('banker-a', {
+      bankerId: 'banker-a',
+      isCurrent: () => true,
+      async api<T>(path: string): Promise<T> {
+        if (path === '/api/sessions?q=') return { sessions: [], next: null } as T;
+        if (path === '/api/sessions?status=open') return { sessions: [], next: null } as T;
+        if (path === '/api/players?minimal=1') return { players: [{ id: 'p1', display_name: 'Maya' }] } as T;
+        if (path === '/api/players?q=') {
+          return {
+            players: [{
+              id: 'p1',
+              display_name: 'Maya',
+              cumulative: [],
+              outstanding: [{ currency: 'USD', owed_to_banker_minor: '0', owed_by_banker_minor: '0' }],
+            }],
+          } as T;
+        }
+        if (path === '/api/suggestions') return { locations: [], games: [] } as T;
+        throw new Error(`Unexpected path ${path}`);
+      },
+    }, { force: true });
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    expect(idb.transactions.slice(txBeforePrefetch)).toEqual([]);
+  });
+
+  // Intent: warm-reload bootstrap storeSnapshot skips redundant poker-banker snapshots readwrite transactions
+  // when the hydrated snapshot already has the same revision and any running timer is still fresh, while still
+  // persisting revision advances, stale running timers, deletion changes, and unpersisted snapshots.
+  it('skips redundant same-revision bootstrap storeSnapshot writes while still persisting real changes', async () => {
+    vi.resetModules();
+    const base = sessionState('s1', 'Friday night', '3', '2026-11-10T01:00:00.000Z', { started_at: '2026-11-10T00:30:00.000Z' });
+    const idb = dualIndexedDb({
+      snapshots: [{ key: 'banker-a/s1', banker_id: 'banker-a', state: base }],
+    });
+    vi.stubGlobal('indexedDB', idb.factory);
+    vi.stubGlobal('window', eventWindow());
+    const data = await import('../src/client/data');
+    await data.hydrateBankerMirror('banker-a');
+    idb.transactions.length = 0;
+
+    const sameRevFresh = sessionState('s1', 'Friday night', '3', '2026-11-10T01:00:10.000Z', { started_at: '2026-11-10T00:30:00.000Z' });
+    await data.storeSnapshot('banker-a', sameRevFresh, { skipSameRevisionWithinMs: 60_000 });
+    expect(idb.transactions).toEqual([]);
+    expect(data.peekSnapshot('banker-a', 's1')?.server_now).toBe('2026-11-10T01:00:10.000Z');
+
+    const olderRev = sessionState('s1', 'Friday night', '2', '2026-11-10T00:50:00.000Z', { started_at: '2026-11-10T00:30:00.000Z' });
+    await data.storeSnapshot('banker-a', olderRev, { skipSameRevisionWithinMs: 60_000 });
+    expect(idb.transactions).toEqual([]);
+
+    const staleTimer = sessionState('s1', 'Friday night', '3', '2026-11-10T01:01:05.000Z', { started_at: '2026-11-10T00:30:00.000Z' });
+    await data.storeSnapshot('banker-a', staleTimer, { skipSameRevisionWithinMs: 60_000 });
+    expect(idb.transactions).toEqual([{ db: 'poker-banker', stores: ['snapshots'], mode: 'readwrite' }]);
+    idb.transactions.length = 0;
+
+    const newerRev = sessionState('s1', 'Friday night', '4', '2026-11-10T01:01:06.000Z', { started_at: '2026-11-10T00:30:00.000Z' });
+    await data.storeSnapshot('banker-a', newerRev, { skipSameRevisionWithinMs: 60_000 });
+    expect(idb.transactions).toEqual([{ db: 'poker-banker', stores: ['snapshots'], mode: 'readwrite' }]);
+    expect((idb.dbs['poker-banker']!.snapshots!.get('banker-a/s1')?.state as { revision: string }).revision).toBe('4');
+    idb.transactions.length = 0;
+
+    const closed = sessionState('s2', 'Closed night', '5', '2026-11-10T01:00:00.000Z', { status: 'closed', ended_at: '2026-11-10T00:55:00.000Z' });
+    await data.storeSnapshot('banker-a', closed, { skipSameRevisionWithinMs: 60_000 });
+    expect(idb.transactions).toEqual([{ db: 'poker-banker', stores: ['snapshots'], mode: 'readwrite' }]);
+    idb.transactions.length = 0;
+    const closedLater = sessionState('s2', 'Closed night', '5', '2026-11-10T05:00:00.000Z', { status: 'closed', ended_at: '2026-11-10T00:55:00.000Z' });
+    await data.storeSnapshot('banker-a', closedLater, { skipSameRevisionWithinMs: 60_000 });
+    expect(idb.transactions).toEqual([]);
+  });
 });
