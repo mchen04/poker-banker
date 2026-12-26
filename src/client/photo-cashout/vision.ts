@@ -43,7 +43,7 @@ function hueOf(r: number, g: number, b: number, max: number, delta: number): num
   return hue < 0 ? hue + 360 : hue;
 }
 
-function familyOf(max: number, delta: number, v: number, sat: number, hue: number): Family {
+function familyOf(v: number, sat: number, hue: number): Family {
   if (v < 0.14) return 'black';
   if (v < 0.32 && sat < 0.28) return 'black';
   if (sat < 0.17) return v > 0.48 ? 'white' : 'unknown';
@@ -58,7 +58,7 @@ function classify(r: number, g: number, b: number): Family {
   const max = Math.max(r, g, b);
   const min = Math.min(r, g, b);
   const delta = max - min;
-  return familyOf(max, delta, max / 255, max > 0 ? delta / max : 0, hueOf(r, g, b, max, delta));
+  return familyOf(max / 255, max > 0 ? delta / max : 0, hueOf(r, g, b, max, delta));
 }
 
 function pixel(rgba: Uint8ClampedArray, offset: number): Pixel {
@@ -156,7 +156,7 @@ function buildMask(rgba: Uint8ClampedArray, lum: Float32Array, width: number, he
       const delta = max - min;
       const sat = max > 0 ? delta / max : 0;
       const sampleLum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-      const family = familyOf(max, delta, max / 255, sat, hueOf(r, g, b, max, delta));
+      const family = familyOf(max / 255, sat, hueOf(r, g, b, max, delta));
       families[i] = FAMILY_INDEX[family];
       const edge = Math.max(Math.abs(lum[i + width]! - lum[i - width]!), Math.abs(lum[i + 1]! - lum[i - 1]!));
       const chroma = (family === 'red' && sat > 0.42) || (family === 'green' && sat > 0.30) || (family === 'blue' && sat > 0.34);
@@ -295,7 +295,7 @@ function autocorrelationPitch(signal: Float32Array, from: number, to: number, mi
 }
 
 
-function detectTopFaces(rgba: Uint8ClampedArray, mask: Mask, lum: Float32Array, bgLum: number, width: number, height: number) {
+function detectTopFaces(rgba: Uint8ClampedArray, mask: Mask, bgLum: number, width: number, height: number) {
   const face = new Uint8Array(width * height);
   for (let i = 0; i < width * height; i++) {
     if (!mask.values[i]) continue;
@@ -1024,7 +1024,7 @@ export function analyzeChipPixels(input: Uint8ClampedArray | readonly number[], 
     if (run.x1 - segmentStart >= 4) split.push({ x0: segmentStart, x1: run.x1, family: current, forceLow: false });
   }
   const wideCluster = split.some(piece => piece.x1 - piece.x0 > workWidth * 0.35);
-  const faces = wideCluster ? detectTopFaces(pixels, mask, lum, clues.bgLum, workWidth, workHeight) : [];
+  const faces = wideCluster ? detectTopFaces(pixels, mask, clues.bgLum, workWidth, workHeight) : [];
   split = mergeFlankedStripes(mask, pixels, clues.bg, workWidth, workHeight, split, Math.max(24, Math.round(workWidth * 0.03)));
   const expanded: { x0: number; x1: number; family: Family; forceLow: boolean; ambiguous?: boolean }[] = [];
   for (const piece of split) {

@@ -39,7 +39,7 @@ function cssInventory(file: string, css: string) {
       const { prop, value } = node;
       // Chip families describe the photographed chips, not interface roles.
       if (prop === '--chip-color' && rule.type === 'rule' && /^\.stack-index\.color-\w+$/.test(rule.selector)) continue;
-      const checked = value.replace(/url\((['"]?)data:image\/svg\+xml,([\s\S]*?)\1\)/gi, (_, quote, svg) => {
+      const checked = value.replace(/url\((['"]?)data:image\/svg\+xml,([\s\S]*?)\1\)/gi, (_, _quote, svg) => {
         const styles = inlineInventory('icon.svg', decodeURIComponent(svg));
         declarations.push(...styles);
         return '';

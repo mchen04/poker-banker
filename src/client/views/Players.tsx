@@ -8,7 +8,7 @@ import {
 import { useDebouncedSearch } from '../search';
 import { cancelSheetCloseRestore, DraftRecovery, ErrorText, money, resultMoney, Sheet, useClient, useClientActions, useClientOnline, useDraft, useFocusRefresh, useFormBusy, useRevealError } from './common';
 import { clearDirectOpId, clearDirectOpPrefix, DestructiveBlocked, DestructiveConfirm, directFailureMessage, directOpId, recoverFocusNow, RecoveryDisclosure, unsettledSumNodes } from './Destructive';
-import { PlayerReport, ReportFilterForm, type CurrencyResult, type Outstanding, type PlayerHistory as History } from './PlayerReport';
+import { PlayerReport, ReportFilterForm, type Outstanding, type PlayerHistory as History } from './PlayerReport';
 import { playerLabels } from './Seats';
 import { Amount, ChevronRightIcon, EmptyState, FieldGroup, FitText, PlayerAvatar, ReadingField, ReadingSurface, RowsSkeleton, SearchIcon, StatusText } from './ui';
 

@@ -11,8 +11,8 @@ type GtStack = { color: string; position: string; count: number };
 type GtPhoto = { id: string; file: string; category: string; has_occlusion: boolean; countable_stacks: GtStack[]; occluded_stacks: GtStack[] };
 type GtHoldout = { id: string; file: string; reason: string };
 
-const gtPath = process.env.PB_PHOTO_GT ?? '/Users/michaelchen/.cache/supervise/turns/poker-photo-t_413f7708/photos/benchmark_ground_truth.json';
-const root = dirname(gtPath);
+const gtPath = process.env.PB_PHOTO_GT ?? '';
+const root = gtPath ? dirname(gtPath) : '';
 const sizes = [null, 1400, 1000, 800, 600] as const;
 const lightings = [
   { id: 'original', factor: 1, offset: 0 },
@@ -182,7 +182,7 @@ function summarize(rows: ReturnType<typeof evaluate>[]) {
 }
 
 function main() {
-  if (!existsSync(gtPath)) throw new Error(`Missing ground truth: ${gtPath}`);
+  if (!gtPath || !existsSync(gtPath)) throw new Error(gtPath ? `Missing ground truth: ${gtPath}` : 'Set PB_PHOTO_GT to benchmark_ground_truth.json before running photo-benchmark.');
   const groundTruth = JSON.parse(readFileSync(gtPath, 'utf8')) as { countable_photos: GtPhoto[]; unreliable_holdouts: GtHoldout[] };
   const work = mkdtempSync(join(tmpdir(), 'pb-photo-bench-'));
   const report = { generated_at: new Date().toISOString(), ground_truth: gtPath, lightings: lightings.map(entry => entry.id), sizes: sizes.map(size => size ?? 'native'), countable: [] as unknown[], holdouts: [] as unknown[], summary: null as unknown };

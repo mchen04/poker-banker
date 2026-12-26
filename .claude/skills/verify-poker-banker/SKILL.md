@@ -28,7 +28,7 @@ For a deployed URL, explicitly select live mode:
 
 Set `PB_BASE_URL` to the intended deployment before that command. When invoking live launch through the mini runner, explicitly pass the target with `./scripts/mini.sh env PB_BASE_URL="$PB_BASE_URL" .claude/skills/verify-poker-banker/scripts/verify.sh launch --live`; SSH does not inherit this Mac's variable. This creates a new test banker through the public signup UI. It never signs in to an existing account. Live mode does not create a database, deploy code, load environment files or delete remote data. Do not execute live mode unless creating this disposable account is authorized for that target.
 
-When local Node and Playwright WebKit binaries are installed on this Mac (such as `mbp-main`), run the helper commands directly from the repository root:
+When local Node and Playwright WebKit binaries are installed locally, run the helper commands directly from the repository root:
 
 ```sh
 .claude/skills/verify-poker-banker/scripts/verify.sh launch --local

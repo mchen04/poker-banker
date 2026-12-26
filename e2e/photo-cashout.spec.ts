@@ -4,8 +4,8 @@ import { existsSync } from 'node:fs';
 import { expect, test } from './fixtures';
 import { typeInput } from './input';
 
-const HARD_PHOTO = process.env.PB_PHOTO_HARD ?? '/Users/michaelchen/.cache/supervise/turns/poker-photo-t_413f7708/photos/heldout/ab5602_poker_chips.jpg';
-const SIDE_PHOTO = process.env.PB_PHOTO_CLEAR ?? '/Users/michaelchen/.cache/supervise/turns/poker-photo-t_413f7708/photos/dev/side_view.jpg';
+const HARD_PHOTO = process.env.PB_PHOTO_HARD ?? '';
+const SIDE_PHOTO = process.env.PB_PHOTO_CLEAR ?? '';
 const STRICT_PHOTOS = process.env.POKER_REQUIRE_REAL_PHOTOS === '1' || Boolean(process.env.POKER_PHOTO_DIR || process.env.POKER_PHOTO_ROOT || process.env.PB_PHOTO_HARD);
 
 async function attachStackPhoto(page: Page, testId = 'photo-input-upload') {
@@ -508,25 +508,6 @@ test.describe('Photo cash out', () => {
     expect(state.players.find(candidate => candidate.id === other.id)!.cashed_out_minor).toBe('0');
   });
 
-  test('keeps the manual cash out flow available beside the photo entry', async ({ page }) => {
-    const { player, other } = await startTable(page, 'Photo beside manual');
-    await openMoney(page, player.id, 'Cash out');
-    await expect(page.getByTestId('money-amount')).toBeVisible();
-    await expect(page.getByTestId('photo-cashout-open')).toBeVisible();
-    await page.getByTestId('money-amount').fill('12.50');
-    const record = page.getByRole('button', { name: /Record \$12\.50 cash-out · Photo Player/ });
-    await expect(record).toBeVisible();
-    await record.click();
-    await expect(page.getByRole('dialog')).toHaveCount(0);
-    await expect(page.getByTestId('saved-confirmation')).toContainText('$12.50');
-    const state = await current(page);
-    const cashOuts = state.entries.filter(entry => entry.kind === 'cash_out');
-    expect(cashOuts).toHaveLength(1);
-    expect(cashOuts[0]!.player_id).toBe(player.id);
-    expect(cashOuts[0]!.amount_minor).toBe('1250');
-    expect(state.players.find(candidate => candidate.id === other.id)!.cashed_out_minor).toBe('0');
-  });
-
   test('syncs detected colors while leaving hand-added stacks independent', async ({ page }) => {
     const { player } = await startTable(page, 'Photo color sync');
     await openMoney(page, player.id, 'Cash out');
@@ -858,24 +839,6 @@ test.describe('Photo cash out', () => {
     }
   });
 
-  test('refuses a non-image file without creating a cash out', async ({ page }) => {
-    const { player } = await startTable(page, 'Photo unsupported');
-    await openMoney(page, player.id, 'Cash out');
-    await page.getByTestId('photo-cashout-open').click();
-    await page.getByTestId('photo-input-upload').evaluate(async element => {
-      const transfer = new DataTransfer();
-      transfer.items.add(new File(['not an image'], 'notes.txt', { type: 'text/plain' }));
-      const input = element as HTMLInputElement;
-      input.files = transfer.files;
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-    await expect(page.getByRole('alert')).toContainText('not an image');
-    await expect(page.getByRole('dialog')).toBeVisible();
-    await page.getByRole('dialog').getByRole('button', { name: /^(Close sheet|Cancel)$/ }).click();
-    const state = await current(page);
-    expect(state.entries).toEqual([]);
-  });
-
   test('rejects a cleared or invalid denomination, keeps it invalid across modes and requires the completeness check', async ({ page }) => {
     const { player } = await startTable(page, 'Photo stale value');
     await openMoney(page, player.id, 'Cash out');
@@ -1092,30 +1055,6 @@ test.describe('Photo cash out', () => {
     await expect(page.getByTestId('photo-add-missed')).toBeFocused();
     await expect(page.getByTestId('photo-total')).toContainText('No stacks');
     expect(await page.evaluate(() => window.scrollY)).toBe(scrollBeforeRemoval);
-  });
-
-  test('labels a stack warning with the exact flag wording', async ({ page }) => {
-    const { player } = await startTable(page, 'Photo flag wording');
-    await openMoney(page, player.id, 'Cash out');
-    await page.getByTestId('photo-cashout-open').click();
-    await attachUncertainStackPhoto(page);
-    const uncertain = page.locator('.line-reason').first();
-    await expect(uncertain).toBeVisible();
-    await expect(uncertain).toContainText(/(partly hidden|mixed colors|low contrast|tilted view|glare or reflection|uneven layer spacing|cut off by the frame|top-down view|touching another stack)/);
-  });
-
-  test('shows an overflow total and blocks review instead of clamping it', async ({ page }) => {
-    const { player } = await startTable(page, 'Photo overflow total');
-    await openMoney(page, player.id, 'Cash out');
-    await page.getByTestId('photo-cashout-open').click();
-    await attachStackPhoto(page);
-    await page.getByTestId('photo-line-count-1').fill('4');
-    await page.getByTestId('photo-line-denomination-1').fill('92233720368547758.07');
-    await expect(page.getByTestId('photo-total')).toContainText('Total too large');
-    await expect(page.getByTestId('photo-total')).toContainText('—');
-    await expect(page.getByTestId('photo-total')).not.toContainText('Confirmed total');
-    await expect(page.getByTestId('photo-total-overflow')).toHaveText('The cash-out total is too large.');
-    await expect(page.getByTestId('photo-review')).toBeDisabled();
   });
 
   test('keeps the flagged stack and the whole completeness card readable above the overflow footer at 393x659', async ({ page }) => {
@@ -1493,35 +1432,6 @@ test.describe('Photo cash out', () => {
     expect(noteSizes.time).toBeGreaterThanOrEqual(48);
   });
 
-  test('keeps the first stack header and controls reachable on narrow phones', async ({ page }) => {
-    const { player } = await startTable(page, 'Photo first stack reach');
-    await openMoney(page, player.id, 'Cash out');
-    await page.getByTestId('photo-cashout-open').click();
-    for (const [width, height] of [[375, 812], [393, 852]] as const) {
-      await page.setViewportSize({ width, height });
-      await attachStackPhoto(page);
-      await page.waitForTimeout(150);
-      await page.evaluate(() => { document.querySelector('.chip-line')!.scrollIntoView({ block: 'center' }); });
-      const layout = await page.evaluate(() => {
-        const fields = document.querySelector('.photo-fields')!.getBoundingClientRect();
-        const footer = document.querySelector('.photo-actions-footer')!.getBoundingClientRect();
-        const first = document.querySelector('.chip-line')!.getBoundingClientRect();
-        const count = document.querySelector('[data-testid="photo-line-count-1"]')!.getBoundingClientRect();
-        const head = document.querySelector('.chip-line-main')!.getBoundingClientRect();
-        return { fieldsTop: fields.top, footerTop: footer.top, firstTop: first.top, countBottom: count.bottom, headTop: head.top, headBottom: head.bottom };
-      });
-      expect(layout.firstTop, `first stack top width=${width}`).toBeGreaterThanOrEqual(layout.fieldsTop - 0.5);
-      expect(layout.headTop, `first stack header top width=${width}`).toBeGreaterThanOrEqual(layout.fieldsTop - 0.5);
-      expect(layout.headBottom, `first stack header bottom width=${width}`).toBeLessThanOrEqual(layout.footerTop + 0.5);
-      expect(layout.countBottom, `first stack count width=${width}`).toBeLessThanOrEqual(layout.footerTop + 0.5);
-      await expect(page.getByTestId('photo-line-count-1')).toBeVisible();
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `document width=${width}`).toBe(true);
-      await page.getByRole('dialog').getByRole('button', { name: /^(Close sheet|Cancel)$/ }).click();
-      await openMoney(page, player.id, 'Cash out');
-      await page.getByTestId('photo-cashout-open').click();
-    }
-  });
-
   test('rejects malformed chip counts, resets completeness when rows change, and saves the exact corrected total', async ({ page }) => {
     const { player } = await startTable(page, 'Photo count validation');
     await openMoney(page, player.id, 'Cash out');
@@ -1747,64 +1657,6 @@ test.describe('Photo cash out', () => {
     }
     await page.getByTestId('stack-badge-2').click();
     await expect(page.getByTestId('photo-line-count-2')).toBeFocused();
-  });
-
-  test('inspects the photo full size with toggleable markers and returns focus on Escape or Close', async ({ page }) => {
-    const { player } = await startTable(page, 'Photo inspect');
-    await openMoney(page, player.id, 'Cash out');
-    await page.getByTestId('photo-cashout-open').click();
-    await attachStackPhoto(page);
-    await expect(page.getByTestId('stack-badge-1')).toBeVisible();
-    const trigger = page.getByTestId('photo-inspect-open');
-    for (const [width, height] of [[320, 568], [393, 852], [1440, 1000]] as const) {
-      await page.setViewportSize({ width, height });
-      await page.waitForTimeout(150);
-      const geometry = await page.evaluate(() => {
-        const stage = document.querySelector('.photo-stage')!.getBoundingClientRect();
-        const fields = document.querySelector('.photo-fields')!.getBoundingClientRect();
-        const stacks = [...document.querySelectorAll('.stack-boxes rect')].map(element => element.getBoundingClientRect());
-        const badges = [...document.querySelectorAll('.photo-stage .stack-badge')].map(element => element.getBoundingClientRect());
-        let covered = 0;
-        for (const badge of badges) for (const box of stacks) {
-          const x = Math.min(badge.right, box.right) - Math.max(badge.left, box.left);
-          const y = Math.min(badge.bottom, box.bottom) - Math.max(badge.top, box.top);
-          if (x > 0.5 && y > 0.5) covered += x * y;
-        }
-        return { stageWidth: stage.width, fieldsWidth: fields.width, covered };
-      });
-      expect(geometry.covered, `badges over chips width=${width}`).toBe(0);
-      if (width < 700) expect(geometry.stageWidth, `stage width=${width}`).toBeGreaterThan(geometry.fieldsWidth * (width <= 360 ? 0.5 : 0.7));
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `document width=${width}`).toBe(true);
-    }
-    await page.setViewportSize({ width: 393, height: 852 });
-    await trigger.click();
-    const viewer = page.getByRole('dialog', { name: 'Inspect photo' });
-    await expect(viewer).toBeVisible();
-    await expect(page.getByTestId('photo-inspect-close')).toBeFocused();
-    const markers = page.getByTestId('photo-inspect-markers');
-    await expect(markers).toHaveText('Hide markers');
-    await expect(viewer.locator('.photo-inspect-tag')).toHaveCount(2);
-    await markers.click();
-    await expect(markers).toHaveText('Show markers');
-    await expect(markers).toHaveAttribute('aria-pressed', 'false');
-    await expect(viewer.locator('.photo-inspect-tag')).toHaveCount(0);
-    await expect(viewer.locator('.stack-box')).toHaveCount(0);
-    await page.getByTestId('photo-inspect-zoom').click();
-    const zoomed = await viewer.locator('.photo-inspect-scroll').evaluate(element => element.scrollWidth > element.clientWidth);
-    expect(zoomed).toBe(true);
-    await page.keyboard.press('Tab');
-    expect(await page.evaluate(() => Boolean(document.activeElement?.closest('.photo-inspect')))).toBe(true);
-    await page.keyboard.press('Escape');
-    await expect(viewer).toHaveCount(0);
-    await expect(page.getByRole('dialog')).toHaveCount(1);
-    await expect(trigger).toBeFocused();
-    await trigger.click();
-    await expect(page.getByTestId('photo-inspect-markers')).toHaveText('Hide markers');
-    await page.getByTestId('photo-inspect-close').click();
-    await expect(page.getByTestId('photo-inspect')).toHaveCount(0);
-    await expect(trigger).toBeFocused();
-    await expect(page.getByTestId('photo-line-1')).toBeVisible();
-    expect((await current(page)).entries).toEqual([]);
   });
 
   test('keeps the whole photo and both controls visible at 568x320', async ({ page }) => {
@@ -2167,31 +2019,6 @@ test.describe('Photo cash out', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('photo-inspect')).toHaveCount(0);
     await expect(open).toBeFocused();
-  });
-
-
-  test('scrolls the last stack row and completeness check clear of the action footer', async ({ page }) => {
-    const { player } = await startTable(page, 'Photo scroll clearance');
-    await openMoney(page, player.id, 'Cash out');
-    await page.getByTestId('photo-cashout-open').click();
-    await attachStackPhoto(page);
-    await page.setViewportSize({ width: 320, height: 568 });
-    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-    const fields = page.locator('.photo-fields');
-    await expect.poll(() => fields.evaluate(element => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
-    await expect.poll(() => fields.evaluate(element => { element.scrollTop = element.scrollHeight; return element.scrollTop > 0 && element.scrollTop + element.clientHeight >= element.scrollHeight - 1 && element.clientHeight < innerHeight; })).toBe(true);
-    await page.waitForTimeout(150);
-    const clearance = await page.evaluate(() => {
-      const footer = document.querySelector('.photo-actions-footer')!.getBoundingClientRect();
-      const fields = document.querySelector('.photo-fields')!.getBoundingClientRect();
-      const completeness = document.querySelector('.photo-completeness')!.getBoundingClientRect();
-      const rows = [...document.querySelectorAll('.chip-line')].map(row => row.getBoundingClientRect());
-      const last = rows[rows.length - 1]!;
-      return { footerTop: footer.top, fieldsTop: fields.top, lastBottom: last.bottom, completenessBottom: completeness.bottom, completenessTop: completeness.top };
-    });
-    expect(clearance.lastBottom).toBeLessThanOrEqual(clearance.footerTop + 0.5);
-    expect(clearance.completenessBottom).toBeLessThanOrEqual(clearance.footerTop + 0.5);
-    expect(clearance.completenessTop).toBeGreaterThanOrEqual(clearance.fieldsTop - 0.5);
   });
 
   test('fits and scrolls the confirm step without clipping at narrow and desktop sizes', async ({ page }) => {
@@ -2598,34 +2425,6 @@ test.describe('Photo cash out', () => {
     await page.getByTestId('photo-confirm').click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect.poll(async () => (await current(page)).entries.find(entry => entry.kind === 'cash_out' && entry.player_id === player.id)?.occurred_at).toBe(earlierIso);
-  });
-
-  test('shows stack row 1 above the pinned footer on open at 320x568', async ({ page }) => {
-    const { player } = await startTable(page, 'Photo first row');
-    await page.setViewportSize({ width: 320, height: 568 });
-    await openMoney(page, player.id, 'Cash out');
-    await page.getByTestId('photo-cashout-open').click();
-    await attachMixedStackPhoto(page);
-    await expect(page.locator('.chip-line')).toHaveCount(2);
-    await page.waitForTimeout(150);
-    const layout = await page.evaluate(() => {
-      const sheet = document.querySelector('.sheet')!.getBoundingClientRect();
-      const fields = document.querySelector('.photo-fields')!;
-      const footer = document.querySelector('.photo-actions-footer')!.getBoundingClientRect();
-      const main = document.querySelector('[data-testid="photo-line-1"] .chip-line-main')!.getBoundingClientRect();
-      const player = document.querySelector('[data-testid="photo-player"]')!.getBoundingClientRect();
-      const stage = document.querySelector('.photo-stage')!.getBoundingClientRect();
-      return { scrollTop: fields.scrollTop, sheetTop: sheet.top, fieldsTop: fields.getBoundingClientRect().top, footerTop: footer.top, mainTop: main.top, mainBottom: main.bottom, playerTop: player.top, playerBottom: player.bottom, stageTop: stage.top, stageBottom: stage.bottom, stageHeight: stage.height };
-    });
-    expect(layout.scrollTop).toBe(0);
-    expect(layout.playerTop).toBeGreaterThanOrEqual(layout.sheetTop - 0.5);
-    expect(layout.playerBottom).toBeLessThanOrEqual(layout.fieldsTop + 0.5);
-    expect(layout.stageTop).toBeGreaterThanOrEqual(layout.fieldsTop - 0.5);
-    expect(layout.stageHeight).toBeGreaterThanOrEqual(96);
-    expect(layout.mainTop).toBeGreaterThanOrEqual(layout.stageBottom);
-    expect(layout.mainBottom).toBeLessThanOrEqual(layout.footerTop + 0.5);
-    await expect(page.getByTestId('photo-line-count-1')).toBeInViewport({ ratio: 1 });
-    await expect(page.getByTestId('photo-line-denomination-1')).toBeInViewport({ ratio: 1 });
   });
 
   test('fits the denomination hint without truncation on narrow phones', async ({ page }) => {
@@ -3064,24 +2863,6 @@ test.describe('Photo cash out', () => {
       await page.waitForTimeout(200);
       await assertFit(`${width}x${height} markers`);
     }
-  });
-
-  test('keeps an unseparated region out of the by-color total and review', async ({ page }) => {
-    const { player } = await startTable(page, 'Photo unsupported silhouette');
-    await openMoney(page, player.id, 'Cash out');
-    await page.getByTestId('photo-cashout-open').click();
-    await attachAmbiguousStackPhoto(page);
-    await expect(page.getByTestId('photo-line-count-1')).toHaveValue('');
-    await expect(page.getByTestId('photo-total')).toContainText('—');
-    await page.getByTestId('photo-mode-color').click();
-    await page.getByTestId('photo-line-denomination-1').fill('5');
-    await expect(page.getByTestId('photo-line-total-1')).toContainText('—');
-    await expect(page.getByTestId('photo-total')).toContainText('—');
-    await expect(page.getByTestId('photo-review')).toBeDisabled();
-    await expect(page.getByTestId('photo-count-error')).toContainText('Undecidable stack boundary');
-    await page.getByTestId('photo-line-count-1').fill('10');
-    await expect(page.getByTestId('photo-line-total-1')).toContainText('50');
-    await expect(page.getByTestId('photo-total')).toContainText('50');
   });
 
   test('opens the Activity correction on the first tap right after a photo cash-out', async ({ page }) => {

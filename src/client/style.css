@@ -345,8 +345,6 @@ button.player-row:active { background: var(--pressed); }
 .position-label { flex: none; color: var(--muted); font-size: var(--text-footnote); line-height: var(--leading-headline); font-weight: var(--weight-regular); white-space: nowrap; }
 .player-position { min-width: 0; font-size: var(--text-headline); line-height: var(--leading-headline); font-weight: var(--weight-strong); color: var(--result); }
 .player-position-wrap.bought .player-position { color: var(--muted); font-weight: var(--weight-medium); }
-.tone-up { color: var(--positive); }
-.tone-down, .tone-even { color: var(--text); }
 .player-balance { min-width: 0; font-weight: var(--weight-strong); }
 .player-position, .player-balance { padding-block-end: 0; }
 .player-balance.owe { color: var(--collect); }
@@ -1578,7 +1576,6 @@ button.photo-inspect-close { min-height: var(--target-min); padding: 0 var(--spa
 .photo-inspect:has(> .inspect-stack-slot) { grid-template-rows: auto auto auto minmax(0, 1fr) auto auto; }
 .inspect-stack-bar { padding-inline: 0; }
 .line-reason { display: block; margin-top: var(--photo-tight); color: var(--warning); font-weight: var(--weight-semibold); }
-.line-reason.is-inline { display: inline; margin-top: 0; }
 .chip-line.is-danger .line-reason { color: var(--danger); }
 button.flag-jump.is-danger { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, var(--surface)); color: var(--danger); }
 button.flag-jump.is-danger .flag-jump-mark { background: var(--danger-fill); color: var(--danger-text); }

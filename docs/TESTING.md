@@ -4,16 +4,16 @@
 
 Run scoped files while iterating. Run the complete gate once before release:
 
-The mini runner prepares and transfers SHA-verified archives of the pinned previous and legacy clients from this local Git history. Its Git-less mirror receives the release inputs automatically; no extra environment variables are required.
-
 ```sh
-scripts/mini.sh pnpm typecheck
-scripts/mini.sh pnpm build
-scripts/mini.sh pnpm test
-scripts/mini.sh pnpm e2e
+pnpm typecheck
+pnpm check:coverage
+pnpm docs:generate --check
+pnpm build
+pnpm test
+pnpm e2e
 ```
 
-The runner checks shared-host capacity, installs the frozen lockfile under Node 22 and copies ignored `test-results/` and `evidence/` back. Vitest reports to `test-results/vitest.json`; Playwright retains its JSON/HTML report, failed traces and screenshots. No test uses a remote database. Keep builds, browser suites, update proofs and benchmarks serial because they share `dist/`.
+When delegating to a remote host via `scripts/mini.sh`, prefix each command with `scripts/mini.sh`. The mini runner prepares and transfers SHA-verified archives of the pinned previous and legacy clients from local Git history into its Git-less mirror automatically (no extra environment variables required), checks shared-host capacity, installs the frozen lockfile under Node 22, and copies ignored `test-results/` and `evidence/` back. Vitest reports to `test-results/vitest.json`; Playwright retains its JSON/HTML report, failed traces, and screenshots. No test uses a remote database. Keep builds, browser suites, update proofs, and benchmarks serial because they share `dist/`.
 
 Database/API tests use real disposable embedded Postgres. Every browser application test owns a fresh database, HTTPS loopback server, cookies and storage. The input-only probe needs no database. All processes start through the owned-process registry; shutdown waits for registered groups, escalates with bounded waits, ends pools before Postgres, and removes only that run's PG/TLS/scratch directories. Browser launches keep Playwright's first-run Linux dependency probes owned while allowing only Playwright's expected non-dynamic `ldd` exit 1 and non-zero `/sbin/ldconfig -p` exits inside the launched browser directory. Pool error listeners consume idle-connection errors without leaking connection strings. Cleanup failures remain nonzero; evidence survives.
 
@@ -83,4 +83,4 @@ Basic accessibility checks require named buttons, visible text of at least 11px,
 
 Browser emulation proves engine, viewport and controlled application behavior. It does not prove real Home Screen installation, iOS suspension/termination or worker lifetime, OS storage eviction, actual software-keyboard panning, physical home-indicator clearance or public HTTPS trust. Automated contrast samples rendered solid colours; gradients, images and pseudo-elements are not sampled, and safe-area/keyboard checks use overridden tokens and a visual viewport rather than a device. Those remain real-device acceptance items. Local benchmarks also do not establish deployed latency; see [PERFORMANCE](PERFORMANCE.md).
 
-The earlier clean-copy `vercel build --prod` proof used only supplied project-link metadata, no downloaded/read environment files, and resides in `evidence/vercel/r5-final/`. Re-run it explicitly when deployment configuration changes; it is not part of local browser acceptance.
+Re-run a clean-copy `vercel build --prod` check (using project-link metadata only, without reading or downloading environment files) explicitly when deployment configuration changes; it is not part of local browser acceptance.

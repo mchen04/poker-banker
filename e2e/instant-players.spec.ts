@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import type { Browser, Cookie, Page } from '@playwright/test';
-import type { SessionState } from '../src/domain/session';
 import { test, expect } from './fixtures';
 import { call, createAccount, fixtureSession, newSession, password, signIn, signOut, switchSession, workerReady, workspaceReady } from './helpers';
 import { typeInput } from './input';

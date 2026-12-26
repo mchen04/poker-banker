@@ -58,7 +58,7 @@ test('a money sheet opened from a scrolled table keeps the table position on can
   await openMoneySheet(page, players[8]!.id, 'Buy-in');
   await closeSheet(page);
   await expectScroll(page, cancelled);
-  const saved = await scrollToPlayer(page, players[9]!.id);
+  await scrollToPlayer(page, players[9]!.id);
   await openMoneySheet(page, players[9]!.id, 'Buy-in');
   await typeInput(page.getByTestId('money-amount'), '20');
   await page.getByTestId('money-submit').click();

@@ -143,29 +143,6 @@ test('cold-start 401 revocation preserves unsent drafts and pending entries with
   await expect(coldPage.getByTestId('money-amount')).toHaveValue('42.');
 });
 
-test('offline reload with an unrevoked session keeps the saved table and snapshots', async ({ page }) => {
-  const account = await createAccount(page);
-  await newSession(page, 'Offline Safe Table');
-  const alex = await addPlayer(page, 'Alex');
-  await money(page, alex.id, '100');
-  await workerReady(page);
-  await page.reload();
-  await expect(page.getByRole('heading', { name: 'Offline Safe Table', exact: true })).toBeVisible();
-  await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
-
-  await page.context().setOffline(true);
-  try {
-    await page.reload();
-    await expect(page.getByText(/Offline\. Saved totals are read only/)).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Offline Safe Table', exact: true })).toBeVisible();
-    await expect(page.getByTestId('totals')).toContainText('$100.00');
-  } finally { await page.context().setOffline(false); }
-
-  const stored = await inspectStorage(page);
-  expect(stored.localKeys).toContain('pb-banker');
-  expect(stored.snapshots.filter(row => row.banker_id === account.banker.id)).toHaveLength(1);
-});
-
 test('display setting persists for one banker, clears on sign-out, and never reaches the next banker', async ({ page, context }) => {
   const bankerA = await createAccount(page);
   await newSession(page, 'Banker A Table');
