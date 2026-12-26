@@ -17,8 +17,8 @@ function table() {
   return deriveSession(sessionSettings, '1', [{ id: 'p1', display_name: 'Ada' }], [], [], '2026-12-05T20:00:00.000Z');
 }
 
-const PHOTO_DIR = process.env.POKER_PHOTO_DIR ?? '/Users/michaelchen/.cache/supervise/turns/poker-photo-t_413f7708/photos/dev';
-const PHOTO_ROOT = process.env.POKER_PHOTO_ROOT ?? '/Users/michaelchen/.cache/supervise/turns/poker-photo-t_413f7708/photos';
+const PHOTO_DIR = process.env.POKER_PHOTO_DIR ?? '';
+const PHOTO_ROOT = process.env.POKER_PHOTO_ROOT ?? '';
 const REQUIRED_PHOTOS = process.env.POKER_REQUIRE_REAL_PHOTOS === '1' || Boolean(process.env.POKER_PHOTO_DIR || process.env.POKER_PHOTO_ROOT);
 if (REQUIRED_PHOTOS && !existsSync(PHOTO_DIR)) throw new Error(`Missing photo directory: ${PHOTO_DIR}`);
 if (REQUIRED_PHOTOS && !existsSync(PHOTO_ROOT)) throw new Error(`Missing photo root: ${PHOTO_ROOT}`);

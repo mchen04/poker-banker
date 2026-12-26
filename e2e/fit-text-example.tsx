@@ -59,7 +59,7 @@ function BoundsScene() {
     <section className="report-summary">
       <div className="summary-card">
         <span className="summary-label">Finalized net</span>
-        <FitText as="strong" className="summary-value money-value tone-up" text="+$12,500.00" testId="report-net" />
+        <FitText as="strong" className="summary-value money-value" text="+$12,500.00" testId="report-net" />
       </div>
       <div className="summary-card summary-outstanding">
         <span className="summary-label">Outstanding</span>
@@ -76,7 +76,7 @@ function BoundsScene() {
         <dl className="player-summary">
           <div><dt>Bought in</dt><dd><FitText className="money-value" text={money('100000', 'USD')} testId="summary-in" /></dd></div>
           <div><dt>Cashed out</dt><dd><FitText className="money-value" text={money('110000', 'USD')} testId="summary-out" /></dd></div>
-          <div><dt>Net</dt><dd><FitText className="money-value tone-up" text={resultMoney('10000', 'USD')} testId="summary-net" /></dd></div>
+          <div><dt>Net</dt><dd><FitText className="money-value" text={resultMoney('10000', 'USD')} testId="summary-net" /></dd></div>
         </dl>
       </div>
     </div>
@@ -85,7 +85,7 @@ function BoundsScene() {
       <div className="player-card actions-below">
         <div className="player-row">
           <span className="player-name"><strong>Sam</strong><span className="player-state"><span className="player-status">Cashed out</span><FitText className="player-balance owe" text="Owes bank $123,456,789.99" testId="card-balance" /></span></span>
-          <span className="player-detail"><span className="player-position-wrap"><span className="position-label">Result </span><FitText className="money-value player-position tone-up" text="+$1,000.00" testId="card-pos" /></span></span>
+          <span className="player-detail"><span className="player-position-wrap"><span className="position-label">Result </span><FitText className="money-value player-position" text="+$1,000.00" testId="card-pos" /></span></span>
         </div>
         <div className="player-actions"><button type="button">Settle</button></div>
       </div>
@@ -99,7 +99,7 @@ function BoundsScene() {
     </section>
 
     <ul className="roster-list">
-      <li><div className="roster-row"><span className="roster-name"><strong>Alex</strong></span><span className="roster-results"><FitText className="money-value tone-down" text="−$123,456,789.99" testId="roster-big" /></span></div></li>
+      <li><div className="roster-row"><span className="roster-name"><strong>Alex</strong></span><span className="roster-results"><FitText className="money-value" text="−$123,456,789.99" testId="roster-big" /></span></div></li>
     </ul>
 
     <section className="report-bucket">

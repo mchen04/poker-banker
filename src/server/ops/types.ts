@@ -10,7 +10,6 @@ export type OpCliMeta = { path: readonly string[]; positional: readonly string[]
 export type ReadExecContext = { db: Queryable; bankerId: string; source: OpSource; now?: string };
 export type MutationExecContext = { db: Transaction; bankerId: string; source: OpSource; now?: string };
 export type ManagedMutationExecContext = { pool: Database; bankerId: string; source: OpSource; now?: string };
-export type PageMeta = { total: number; has_more: boolean; next_page_token: string | null };
 
 export type ReadOpSpec<TName extends string, TSchema extends z.ZodTypeAny, TOutput> = {
   name: TName; group: OpGroup; kind: 'read'; assistant: 'read' | 'deny';

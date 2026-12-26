@@ -6,7 +6,7 @@ import { test as base, expect } from '@playwright/test';
 import { ownedMain } from '../scripts/owned-command';
 import { closeOwnedServer } from '../scripts/close-server';
 import { playwrightBrowserLaunchOptions, spawnOwned } from '../scripts/owned-process';
-import { addPlayer, call, createAccount, current, money, newSession, newContextLike, password, share, signOut, workerReady, workspaceReady } from './helpers';
+import { addPlayer, call, current, money, newSession, newContextLike, password, share, signOut, workerReady, workspaceReady } from './helpers';
 import { buildRelease } from './global-setup';
 import { typeInput } from './input';
 import type { SessionState } from '../src/domain/session';

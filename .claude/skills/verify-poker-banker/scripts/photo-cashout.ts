@@ -4,14 +4,14 @@ import { expect } from '@playwright/test';
 import { addPlayer, money, newSession, openMoney, workspaceReady } from '../../../../e2e/helpers';
 import type { RecipeContext } from './control';
 
-const DEFAULT_DEV_DIR = '/Users/michaelchen/.cache/supervise/turns/poker-photo-t_413f7708/photos/dev';
+const DEFAULT_DEV_DIR = process.env.POKER_PHOTO_DIR ?? '';
 
 export default async function (context: RecipeContext) {
   const { page, step, checkState } = context;
-  const clearPhoto = process.env.PB_PHOTO_CLEAR ?? `${DEFAULT_DEV_DIR}/side_view.jpg`;
-  const hardPhoto = process.env.PB_PHOTO_HARD ?? `${DEFAULT_DEV_DIR}/v1ll14n_2235120304.jpg`;
-  const noChipPhoto = process.env.PB_PHOTO_NOCHIPS ?? `${DEFAULT_DEV_DIR}/no_chips_table.png`;
-  if (!existsSync(clearPhoto)) throw new Error(`Missing clear photo fixture: ${clearPhoto}`);
+  const clearPhoto = process.env.PB_PHOTO_CLEAR ?? (DEFAULT_DEV_DIR ? `${DEFAULT_DEV_DIR}/side_view.jpg` : '');
+  const hardPhoto = process.env.PB_PHOTO_HARD ?? (DEFAULT_DEV_DIR ? `${DEFAULT_DEV_DIR}/v1ll14n_2235120304.jpg` : '');
+  const noChipPhoto = process.env.PB_PHOTO_NOCHIPS ?? (DEFAULT_DEV_DIR ? `${DEFAULT_DEV_DIR}/no_chips_table.png` : '');
+  if (!clearPhoto || !existsSync(clearPhoto)) throw new Error(clearPhoto ? `Missing clear photo fixture: ${clearPhoto}` : 'Set PB_PHOTO_CLEAR or POKER_PHOTO_DIR before running the photo-cashout verification recipe.');
 
   await page.goto('/');
   await workspaceReady(page);

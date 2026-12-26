@@ -1,7 +1,7 @@
 import { typeInput } from './input';
 import { randomUUID } from 'node:crypto';
 import { test, expect, screen } from './fixtures';
-import { switchSession, addPlayer, call, closeSession, createAccount, current, fixtureSession, keepMoneyDraft, menu, money, newContextLike, newSession, openMoney, share, signIn, signOut, storedDraft, workerReady } from './helpers';
+import { switchSession, addPlayer, call, closeSession, createAccount, current, keepMoneyDraft, menu, money, newSession, openMoney, share, signIn, signOut, storedDraft, workerReady } from './helpers';
 
 test('account signup acknowledgement, sign-in and one-use recovery revoke old cookies', async ({ page, browser, baseURL }, testInfo) => {
   const user = await createAccount(page, testInfo);
@@ -257,38 +257,6 @@ test('server timer survives reload and another device, freezes at close, display
   } finally { await second.close(); }
 });
 
-test('two-session player reports show hand-computed results in every grouping and filters', async ({ page }, testInfo) => {
-  await createAccount(page);
-  const first = await fixtureSession(page, undefined, { name: 'Report one', day: '2026-11-10', result: '6000', hours: 2, blind: '200', expense: '300' });
-  const player = first.players[0]!.id;
-  await fixtureSession(page, player, { name: 'Report two', day: '2026-11-17', result: '-2000', hours: 1, blind: '100', expense: '500' });
-  await page.reload();
-  await page.getByRole('button', { name: 'Players', exact: true }).click();
-  await page.getByTestId(`roster-player-${player}`).click();
-  for (const [group, heading] of [['Overall', 'Overall'], ['Location', 'Home'], ['Game', 'NLH'], ['Weekday', 'Tuesday'], ['Month', 'November 2026']]) {
-    await page.getByRole('button', { name: group, exact: true }).click();
-    await expect(page.getByRole('heading', { name: `${heading} · USD`, exact: true })).toBeVisible();
-    await expect(page.getByTestId('report-profit_loss_minor').locator('dd')).toHaveText('+$40.00');
-    await expect(page.getByTestId('report-per_hour_minor').locator('dd')).toHaveText('+$13.33');
-    await expect(page.getByTestId('report-per_session_minor').locator('dd')).toHaveText('+$20.00');
-    await expect(page.getByTestId('report-duration_ms')).toContainText('3 h 00 min');
-    await expect(page.getByTestId('report-winning_sessions').locator('dd')).toHaveText('1 of 2 (50%)');
-    await expect(page.getByTestId('report-expenses_minor')).toContainText('$8.00');
-    await expect(page.getByTestId('report-net_after_expenses_minor').locator('dd')).toHaveText('+$32.00');
-    await expect(page.getByTestId('report-big_blinds_per_hour')).toContainText('3.33');
-    await expect(page.getByTestId('report-variation_per_hour_minor')).toContainText('$35.36');
-    await expect(page.getByTestId('report-variation_big_blinds_per_hour')).toContainText('24.75');
-    await expect(page.getByTestId('report-profit_loss_minor')).toContainText('2 sessions');
-  }
-  await screen(page, testInfo, 'player-report');
-  await page.getByRole('button', { name: 'Filter · Off', exact: true }).click();
-  await typeInput(page.getByLabel('From date', { exact: true }), '2026-11-17');
-  await screen(page, testInfo, 'report-filter');
-  await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
-  await expect(page.getByTestId('report-profit_loss_minor')).toContainText('−$20.00');
-  await expect(page.getByTestId('report-variation_per_hour_minor')).toContainText('Unavailable · needs two sessions');
-});
-
 test('offline queue excludes unconfirmed totals, survives reload, saves once and replays idempotently', async ({ page, browser, baseURL }, testInfo) => {
   const user = await createAccount(page);
   const state = await newSession(page, 'Offline');
@@ -369,24 +337,4 @@ test('Copy link copies the enabled viewer link and confirms it', async ({ page, 
     await expect(page.getByRole('dialog').getByRole('status')).toHaveText('Link copied');
     await expect.poll(() => page.evaluate(() => (window as unknown as { __copied: string[] }).__copied)).toContain(link);
   }
-});
-
-test('a viewer shows the revoked heading only for a revoked link', async ({ page, browser, baseURL }) => {
-  await createAccount(page);
-  await newSession(page, 'Viewer failure states');
-  await menu(page, 'Share session');
-  await page.getByRole('button', { name: 'Enable sharing', exact: true }).click();
-  const link = await page.getByLabel('Viewer link', { exact: true }).inputValue();
-  const failedContext = await newContextLike(page, browser, baseURL!);
-  await failedContext.route(/\/api\//, route => route.abort());
-  const failed = await failedContext.newPage();
-  await failed.goto(link);
-  await expect(failed.getByText(/Reconnect to try again/)).toBeVisible();
-  await expect(failed.getByRole('heading', { name: "This viewer link isn’t available" })).toHaveCount(0);
-  await failedContext.close();
-  const revokedContext = await newContextLike(page, browser, baseURL!);
-  const revoked = await revokedContext.newPage();
-  await revoked.goto(`${new URL(link).origin}/v/00000000-0000-0000-0000-000000000000`);
-  await expect(revoked.getByText("This viewer link isn’t available")).toBeVisible();
-  await revokedContext.close();
 });

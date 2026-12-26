@@ -29,7 +29,6 @@ export async function checkLayout(page: Page, redactCodes = false): Promise<Layo
       }
       return false;
     };
-    const snippet = (node: Node) => secret(node) ? '[redacted]' : (node.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 44);
     const skipped = (element: Element) => !!element.closest('[aria-hidden="true"], .sr-only, .visually-hidden, script, style, input, textarea, select, option');
     const layer = (element: Element) => {
       for (let node: Element | null = element; node && node !== document.body; node = node.parentElement) {

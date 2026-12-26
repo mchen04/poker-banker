@@ -132,11 +132,6 @@ function tagMark(tone: string) {
   return tone === ' is-uncertain' || tone === ' is-danger' ? ' !' : '';
 }
 
-function flagReason(line: PhotoCashoutLine) {
-  const text = [...new Set(line.flags)].map(flag => FLAG_LABELS[flag] ?? flag).join(', ');
-  return text ? text.charAt(0).toUpperCase() + text.slice(1) : '';
-}
-
 function badgeLabel(stack: DetectedStack, line: PhotoCashoutLine | undefined): string {
   const color = COLOR_LABELS[stack.colorFamily].toLowerCase();
   if (stackCountUnsupported(stack)) {

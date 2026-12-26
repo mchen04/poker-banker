@@ -16,7 +16,6 @@ export type OpName = keyof OpMap;
 export type OpInput<K extends OpName> = z.input<OpMap[K]['input']>;
 export type OpOutput<K extends OpName> = Awaited<ReturnType<OpMap[K]['run']>>;
 export type MutationOpName = { [K in OpName]: OpMap[K]['kind'] extends 'mutation' ? K : never }[OpName];
-export type ReadOpName = { [K in OpName]: OpMap[K]['kind'] extends 'read' ? K : never }[OpName];
 
 export const OP_LIST: readonly AnyOpSpec[] = Object.values(OPS);
 export const isOpName = (name: string): name is OpName => Object.prototype.hasOwnProperty.call(OPS, name);

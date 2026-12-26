@@ -25,9 +25,9 @@ From the Mac repository root, use a fresh output label for every invocation. The
 ```sh
 PB_PERF_LABEL="recheck-$(date -u +%Y%m%d%H%M%S)"
 ./scripts/mini.sh mkdir -p .cache
-./scripts/mini.sh pnpm bench --journeys --workload small --runs 5 --samples 1 --memory-cycles 0 --output "evidence/bench/turn3/${PB_PERF_LABEL}-small"
-./scripts/mini.sh pnpm bench --journeys --workload large --runs 5 --samples 1 --memory-cycles 0 --output "evidence/bench/turn3/${PB_PERF_LABEL}-large"
-./scripts/mini.sh pnpm bench --journeys --workload long --runs 5 --samples 1 --memory-cycles 0 --output "evidence/bench/turn3/${PB_PERF_LABEL}-long"
+./scripts/mini.sh pnpm bench --journeys --workload small --runs 5 --samples 1 --memory-cycles 0 --output "evidence/bench/${PB_PERF_LABEL}-small"
+./scripts/mini.sh pnpm bench --journeys --workload large --runs 5 --samples 1 --memory-cycles 0 --output "evidence/bench/${PB_PERF_LABEL}-large"
+./scripts/mini.sh pnpm bench --journeys --workload long --runs 5 --samples 1 --memory-cycles 0 --output "evidence/bench/${PB_PERF_LABEL}-long"
 ```
 
 The runner builds production assets and gives every repetition a fresh database. Unfiltered journey runs include these user actions:
@@ -50,7 +50,7 @@ Run memory separately so its unshaped Chromium measurements cannot be pooled wit
 ```sh
 PB_MEMORY_LABEL="memory-recheck-$(date -u +%Y%m%d%H%M%S)"
 for PB_BENCH_WORKLOAD in small large long; do
-  ./scripts/mini.sh pnpm bench --journeys --workload "$PB_BENCH_WORKLOAD" --metrics memory.cycles --runs 1 --samples 1 --memory-cycles 50 --output "evidence/bench/turn3/${PB_MEMORY_LABEL}-${PB_BENCH_WORKLOAD}"
+  ./scripts/mini.sh pnpm bench --journeys --workload "$PB_BENCH_WORKLOAD" --metrics memory.cycles --runs 1 --samples 1 --memory-cycles 50 --output "evidence/bench/${PB_MEMORY_LABEL}-${PB_BENCH_WORKLOAD}"
 done
 ```
 
@@ -96,14 +96,14 @@ for PB_BENCH_TREE in .cache/performance/formatter-replay-A .cache/performance/fo
   cd "$PB_BENCH_ROOT/$PB_BENCH_TREE"
   pnpm install --frozen-lockfile
   mkdir -p .cache
-  RELEASE_VERSION=bench-turn3-formatter pnpm build
+  RELEASE_VERSION=bench-formatter-replay pnpm build
 done
 cd "$PB_BENCH_ROOT"
-pnpm exec tsx scripts/bench-compare.ts "$PB_COMPARE_ID" .cache/performance/formatter-replay-A .cache/performance/formatter-replay-B cash_out.confirm,entry.confirm,ui.open.cold,report.open --journeys --workload long --samples 2 --output "evidence/bench/turn3/${PB_COMPARE_ID}"
+pnpm exec tsx scripts/bench-compare.ts "$PB_COMPARE_ID" .cache/performance/formatter-replay-A .cache/performance/formatter-replay-B cash_out.confirm,entry.confirm,ui.open.cold,report.open --journeys --workload long --samples 2 --output "evidence/bench/${PB_COMPARE_ID}"
 '
 ```
 
-The command form is `pnpm exec tsx scripts/bench-compare.ts ID .cache/performance/formatter-replay-A .cache/performance/formatter-replay-B TARGET,GUARD --journeys --workload long --samples 2 --output evidence/bench/turn3/compare-ID`. It uses prebuilt assets (`--skip-build` internally), one fresh fixture per leg and five alternating A/B then B/A pairs. Keep `update.adoption` out of this identical-release comparison; its own recipe deliberately builds a second release. Each side has 10 observations per ordinary selected metric, so no p95 is justified. Compare the five paired leg medians, ranges, paired wins and noise floor in `comparison.json`. `clearsNoise` is a harness heuristic, not statistical significance or a correctness verdict.
+The command form is `pnpm exec tsx scripts/bench-compare.ts ID .cache/performance/formatter-replay-A .cache/performance/formatter-replay-B TARGET,GUARD --journeys --workload long --samples 2 --output evidence/bench/compare-ID`. It uses prebuilt assets (`--skip-build` internally), one fresh fixture per leg and five alternating A/B then B/A pairs. Keep `update.adoption` out of this identical-release comparison; its own recipe deliberately builds a second release. Each side has 10 observations per ordinary selected metric, so no p95 is justified. Compare the five paired leg medians, ranges, paired wins and noise floor in `comparison.json`. `clearsNoise` is a harness heuristic, not statistical significance or a correctness verdict.
 
 Retain a change only when its benefit survives matched repetitions and guard paths remain correct without a meaningful regression. Investigate noisy or saturated runs using their recorded host observations; retain the failed/noisy evidence and use a fresh label for a justified rerun. Reject or revert ineffective/harmful experiments and record that result. After a retained change, rerun the affected complete functional flows and the representative workloads before release; do not claim a universal speed target or stop because an arbitrary round count has been reached.
 
