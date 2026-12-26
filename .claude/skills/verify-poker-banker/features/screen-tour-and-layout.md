@@ -15,7 +15,7 @@ Repeat on a fresh run with `--context desktop-webkit`. The tour lives in the ski
 
 ## What it captures
 
-`tour/` holds one PNG per screen and width: empty and seated tables, saved toast, long-name player sheet, buy-in, payment, correction, session menu, sessions picker, Players, player report, cold reload, viewer, dark theme, the close sheet, and the deletion screens: delete-entry confirm and toast, Deleted activity row, Restore entry sheet, Remove from game confirm and toast, Removed disclosure, Session menu with Delete session, delete-session confirm and toast, the empty table's Recently deleted, a second player report and the delete-player confirm, toast and Recently deleted list. Fixtures use a 43-character name, "Alexandria Montgomery-Whitfield", a $123,456,789.99 buy-in and a $123,456,789.00 buy-in and payment so wrapping and clipping show up.
+`tour/` holds one PNG per screen and width (117 captures including desktop 1440×1000 and 59/34 px safe-area checks): confirmed-empty inline `Start a game` and seated tables, saved toast, long-name player sheet, buy-in, mixed states, one-tap Correct times from the elapsed timer, header Share session, payment, correction, session menu, Sessions destination via the bar tab, Players (targeted by `roster-player-${id}` so hidden table text is never clicked), player report, cold reload, viewer, dark theme, the close sheet, and the deletion screens: delete-entry confirm and toast, Deleted activity row, Restore entry sheet, Remove from game confirm and toast, Removed disclosure, Session menu with Delete session, delete-session confirm and toast, the empty table's Recently deleted, a second player report and the delete-player confirm, toast and Recently deleted list. Fixtures use a 43-character name, "Alexandria Montgomery-Whitfield", a $123,456,789.99 buy-in and a $123,456,789.00 buy-in and payment so wrapping and clipping show up.
 
 `layout.json` comes from `scripts/layout.ts` and lists, per screen and width:
 
@@ -24,9 +24,15 @@ Repeat on a fresh run with `--context desktop-webkit`. The tour lives in the ski
 | `page-overflow` | The page scrolls sideways. |
 | `offscreen` | A leaf element extends past the viewport outside a scrolling container. |
 | `wrapped-money` | An amount breaks across lines. Money must stay on one line. |
+| `clipped-money` | An amount is cut off or ellipsized by a clipping container. |
 | `clipped-text` | Text is cut off without an ellipsis. |
 | `small-target` | A control is under 44×44 CSS px. |
-| `row-misaligned` | Player rows disagree on the name's left edge, the rightmost control's right edge or row height. |
+| `row-misaligned` | Player rows disagree on the name's left edge, amount right edge, action gap, rightmost control edge or row height. |
+| `text-overlap` | Two painted text runs in the same layer overlap visibly. |
+| `mid-word-break` | A word breaks mid-word across lines instead of at a space or hyphen. |
+| `wrapped-label` | A short button, link or summary label wraps across lines (except at most two balanced whole-word, unclipped lines on `.bottom-navigation[data-expanded='true'] .transaction-slot button` with a >=44 px target). |
+| `title-text` | An `h1[title]` heading's visible text disagrees with its full `title`. |
+| `text-gap` | Adjacent inline spans lose whitespace or a toast name has collapsed gap/padding. |
 
 `14-cold-reload-frames.json` and `16-viewer-load-frames.json` record the text of each frame captured while the page loads. A pass has no frame showing a different or empty state before the real one (for example, "No active sessions" on a banker who already has sessions), and no loading chatter.
 

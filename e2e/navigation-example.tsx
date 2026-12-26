@@ -4,8 +4,14 @@ import { TableNavigation } from '../src/client/views/Navigation';
 
 type Props = ComponentProps<typeof TableNavigation>;
 const labels = ['New session', 'Add player', 'Buy-in', 'Create session'] as const;
+const destinations: Record<Props['current'], string> = {
+  workspace: 'Table destination',
+  sessions: 'Sessions destination',
+  ask: 'Ask local inert test destination',
+  players: 'Players destination',
+};
 
-// Only the component contract is under test: no extra destinations are registered in the application.
+// Local inert navigation harness only: no production dummy route or assistant activation.
 function Example() {
   const [current, select] = useState<Props['current']>('workspace');
   const [sessions, setSessions] = useState(false);
@@ -19,9 +25,12 @@ function Example() {
         sessions={sessions ? () => select('sessions') : undefined} ask={ask ? () => select('ask') : undefined}
         action={label ? { label, run: () => advance(step + 1) } : null} />
     </header>
-    <label><input type="checkbox" checked={sessions} onChange={event => setSessions(event.target.checked)} />Register Sessions</label>
-    <label><input type="checkbox" checked={ask} onChange={event => setAsk(event.target.checked)} />Register Ask</label>
-    <button onClick={() => { select('workspace'); advance(0); }}>Restart</button>
+    <main className="workspace">
+      <h1 data-testid="nav-destination">{destinations[current]}</h1>
+      <label><input type="checkbox" checked={sessions} onChange={event => setSessions(event.target.checked)} />Register Sessions</label>
+      <label><input type="checkbox" checked={ask} onChange={event => setAsk(event.target.checked)} />Register Ask</label>
+      <button type="button" onClick={() => { select('workspace'); advance(0); }}>Restart</button>
+    </main>
   </div></div>;
 }
 

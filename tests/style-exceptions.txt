@@ -1,29 +1,11 @@
-style.css .auth > p.brand-wordmark, .brand-wordmark { font-size: 1.625rem; line-height: 2rem; font-weight: 500; letter-spacing: .22em; text-indent: .22em }
 style.css .avatar-sm .player-avatar-badge svg { width: 10px; height: 10px }
 style.css .avatar-sm .player-avatar-badge { width: 14px; height: 14px; right: -3px }
-style.css .callout label.check { font-weight: 600 }
-style.css .callout strong { font-weight: 600 }
-style.css .callout { border: 1px solid var(--line) }
-style.css .eyebrow { font-weight: 600 }
 style.css .fit-text { padding-block-end: .1em }
-style.css .form-body .setting-pair .setting-row input:not([type='checkbox']), .form-body .setting-pair .setting-row select, .setting-pair .setting-row input:not([type='checkbox']), .setting-pair .setting-row select, .form-body .setting-stack .setting-row input:not([type='checkbox']), .form-body .setting-stack .setting-row select { padding: 0 var(--space-3) 2px }
-style.css .form-body .setting-row input:not([type='checkbox']), .form-body .setting-row select, .setting-row input:not([type='checkbox']), .setting-row select { flex: 1 1 9rem; min-height: 50px; font-weight: 500 }
-style.css .money-fields, .form-body, .close-blockers { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent) }
-style.css .player-avatar { width: 44px; height: 44px; box-shadow: inset 0 0 0 1px var(--control-border); line-height: 1; font-weight: 600 }
+style.css .money-fields, .form-body { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent) }
+style.css .player-avatar { line-height: 1 }
 style.css .player-avatar-badge svg { width: 12px; height: 12px; stroke-width: 3 }
 style.css .player-avatar-badge { top: -2px; right: -4px; width: 18px; height: 18px; box-shadow: 0 0 0 2px var(--surface) }
 style.css .player-avatar.avatar-lg { width: 56px; height: 56px }
-style.css .player-avatar.avatar-sm { width: 32px; height: 32px }
-style.css .section-heading .count, .activity h2 .count { font-weight: 500 }
-style.css .setting-pair .setting-label, .setting-stack .setting-label { font-weight: 600 }
-style.css .setting-pair .setting-row select, .form-body .setting-stack .setting-row select { padding-right: 36px; background-position: right 10px center }
-style.css .setting-pair { grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)) }
-style.css .setting-row input::-webkit-datetime-edit-year-field:focus, .setting-row input::-webkit-datetime-edit-month-field:focus, .setting-row input::-webkit-datetime-edit-day-field:focus, .setting-row input::-webkit-datetime-edit-hour-field:focus, .setting-row input::-webkit-datetime-edit-minute-field:focus, .setting-row input::-webkit-datetime-edit-second-field:focus, .setting-row input::-webkit-datetime-edit-ampm-field:focus { border-radius: 4px }
-style.css .setting-row select { padding-right: 40px }
-style.css .setting-row { border: 1px solid var(--line-strong); font-weight: 500 }
-style.css .setting-row:focus-within { box-shadow: 0 0 0 1px var(--focus) }
-style.css .setting-row:has(input[aria-invalid='true']), .setting-row:has(input[aria-invalid='true']):focus-within { box-shadow: 0 0 0 1px var(--danger) }
-style.css .sheet section > h3 { font-weight: 600 }
 style.css .sheet-fields:has(.sticky-action)[data-scrolled='true'][data-at-bottom] { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 100%) }
 style.css .skeleton-amount { height: 20px; margin: 6px 0 4px }
 style.css .skeleton-amount-small { width: 64px; height: 14px }
@@ -34,11 +16,7 @@ style.css .skeleton-name { height: 14px; margin: 4px 0 }
 style.css .skeleton-small { height: 12px; margin: 4px 0 }
 style.css .skeleton-title { height: 24px; margin: 10px 0 }
 style.css .sr-only { width: 1px; height: 1px; margin: -1px }
-style.css .welcome button { min-height: 48px }
-style.css .welcome h1 { font-weight: 600 }
-style.css .welcome { border: 1px solid var(--line) }
-style.css .wordmark { font-weight: 500; letter-spacing: .2em }
-style.css ::placeholder { opacity: 1 }
+style.css .wordmark { letter-spacing: .2em }
 style.css :is(.money-fields, .form-body, .photo-fields, .sheet-fields)[data-scrolled='false'][data-at-bottom='false'] { -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent) }
 style.css :is(.money-fields, .form-body, .photo-fields, .sheet-fields)[data-scrolled='true'][data-at-bottom='false'] { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 calc(100% - 18px), transparent) }
 style.css :is(.money-fields, .form-body, .photo-fields, .sheet-fields)[data-scrolled='true'][data-at-bottom='true'] { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 100%) }
@@ -47,20 +25,12 @@ style.css @media (min-width: 700px) .session-board { grid-template-columns: minm
 style.css @media (min-width: 700px) .session-overview { grid-template-columns: minmax(0, 1fr) minmax(24rem, 1fr) }
 style.css @media (prefers-reduced-motion: reduce) *, *::before, *::after, button, button.text-button { animation-duration: 0s; animation-delay: 0s; transition-duration: 0s; transition-delay: 0s }
 style.css body { line-height: 1.5 }
-style.css body::before { z-index: 30; top: var(--viewport-top, 0px) }
-style.css button { box-shadow: inset 0 0 0 1px var(--control-border); font-weight: 600 }
 style.css button.primary { letter-spacing: .005em }
-style.css button.primary:disabled { opacity: 1; box-shadow: inset 0 0 0 1px var(--control-border) }
-style.css button.wide { min-height: 52px }
 style.css details[open] > summary::after { margin-top: 3px }
-style.css h1 { font-weight: 700; letter-spacing: -.02em }
-style.css h2 { font-weight: 650; letter-spacing: -.01em }
-style.css h3 { font-weight: 650 }
-style.css input:not([type='checkbox']), select, textarea { margin-top: 6px; border: 1px solid var(--line-strong); line-height: 1.5rem; font-weight: 400 }
+style.css h1 { letter-spacing: -.02em }
+style.css h2 { letter-spacing: -.01em }
+style.css input:not([type='checkbox']), select, textarea { margin-top: 6px; line-height: 1.5rem }
 style.css input[type='checkbox'] { width: 22px; height: 22px }
-style.css label { font-weight: 600 }
-style.css label.check { font-weight: 400 }
-style.css select { padding-right: 40px; icon.svg width: 16; icon.svg height: 16; icon.svg stroke: #9aa79f; icon.svg stroke-width: 2 }
-style.css select:disabled { opacity: 1 }
+style.css select { icon.svg width: 16; icon.svg height: 16; icon.svg stroke: #9aa79f; icon.svg stroke-width: 2 }
 style.css summary::after { width: 6px; height: 6px; margin: -3px 0 0 var(--space-2); border-right: 2px solid currentColor; border-bottom: 2px solid currentColor }
 views/common.tsx minHeight: calc(100vh + 2px)

@@ -253,12 +253,97 @@ async function codeClip(page: Page) {
   });
 }
 
+export type Rgba = [number, number, number, number];
+
+export function parseRgba(value: string): Rgba | null {
+  const match = /rgba?\(([^)]+)\)/.exec(value);
+  if (!match) return null;
+  const parts = match[1]!.split(',').map(Number);
+  if (parts.length < 3 || parts.some(part => !Number.isFinite(part))) return null;
+  return [parts[0]!, parts[1]!, parts[2]!, parts[3] ?? 1];
+}
+
+export function compositeRgba(foreground: Rgba, background: Rgba): Rgba {
+  const alpha = Math.max(0, Math.min(1, foreground[3]));
+  return [
+    foreground[0] * alpha + background[0] * (1 - alpha),
+    foreground[1] * alpha + background[1] * (1 - alpha),
+    foreground[2] * alpha + background[2] * (1 - alpha),
+    1,
+  ];
+}
+
+export function contrastRatioRgba(left: Rgba, right: Rgba): number {
+  const lum = (color: Rgba) => {
+    const channel = (value: number) => {
+      const scaled = value / 255;
+      return scaled <= .04045 ? scaled / 12.92 : ((scaled + .055) / 1.055) ** 2.4;
+    };
+    return channel(color[0]) * .2126 + channel(color[1]) * .7152 + channel(color[2]) * .0722;
+  };
+  const [hi, lo] = [lum(left), lum(right)].sort((x, y) => y - x);
+  return (hi! + .05) / (lo! + .05);
+}
+
+// Composite button text and transparent/translucent surfaces against their actual opaque ancestor chain.
+export function effectiveContrastFromChain(foreground: Rgba, backgroundChain: Rgba[], fallback: Rgba = [255, 255, 255, 1]): number {
+  let surface = fallback;
+  for (let index = backgroundChain.length - 1; index >= 0; index--) {
+    const layer = backgroundChain[index]!;
+    if (layer[3] > 0) surface = compositeRgba(layer, surface);
+  }
+  const text = foreground[3] < 1 ? compositeRgba(foreground, surface) : foreground;
+  return contrastRatioRgba(text, surface);
+}
+
 async function schemeSwitch(page: Page) {
   const probe = async () => page.evaluate(() => {
-    const rgb = (value: string) => value.match(/[\d.]+/g)?.slice(0, 3).map(Number) ?? [0, 0, 0];
-    const lum = (value: string) => { const parts = rgb(value).map(part => part / 255).map(part => part <= .04045 ? part / 12.92 : ((part + .055) / 1.055) ** 2.4); return parts[0]! * .2126 + parts[1]! * .7152 + parts[2]! * .0722; };
-    const contrast = (a: string, b: string) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi! + .05) / (lo! + .05); };
-    return [...document.querySelectorAll('.player-actions button, .session-bottom-bar button, .app-bar button.primary')].map(button => { const style = getComputedStyle(button); return { text: button.textContent?.trim().slice(0, 20), contrast: contrast(style.color, style.backgroundColor) }; });
+    const parse = (value: string): [number, number, number, number] | null => {
+      const match = /rgba?\(([^)]+)\)/.exec(value);
+      if (!match) return null;
+      const parts = match[1]!.split(',').map(Number);
+      if (parts.length < 3 || parts.some(part => !Number.isFinite(part))) return null;
+      return [parts[0]!, parts[1]!, parts[2]!, parts[3] ?? 1];
+    };
+    const composite = (fg: [number, number, number, number], bg: [number, number, number, number]): [number, number, number, number] => {
+      const alpha = Math.max(0, Math.min(1, fg[3]));
+      return [fg[0] * alpha + bg[0] * (1 - alpha), fg[1] * alpha + bg[1] * (1 - alpha), fg[2] * alpha + bg[2] * (1 - alpha), 1];
+    };
+    const lum = (color: [number, number, number, number]) => {
+      const parts = color.slice(0, 3).map(part => part / 255).map(part => part <= .04045 ? part / 12.92 : ((part + .055) / 1.055) ** 2.4);
+      return parts[0]! * .2126 + parts[1]! * .7152 + parts[2]! * .0722;
+    };
+    const contrast = (a: [number, number, number, number], b: [number, number, number, number]) => {
+      const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+      return (hi! + .05) / (lo! + .05);
+    };
+    const visible = (element: Element) => {
+      const style = getComputedStyle(element);
+      const box = element.getBoundingClientRect();
+      return style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) > 0 && box.width > 0 && box.height > 0;
+    };
+    const surfaceFor = (element: Element): [number, number, number, number] => {
+      const chain: [number, number, number, number][] = [];
+      for (let node: Element | null = element; node; node = node.parentElement) {
+        const layer = parse(getComputedStyle(node).backgroundColor);
+        if (layer && layer[3] > 0) {
+          chain.push(layer);
+          if (layer[3] >= .999) break;
+        }
+      }
+      let surface: [number, number, number, number] = [255, 255, 255, 1];
+      for (let index = chain.length - 1; index >= 0; index--) surface = composite(chain[index]!, surface);
+      return surface;
+    };
+    return [...document.querySelectorAll('.player-actions button, .bottom-navigation button, .app-bar button.primary')]
+      .filter(button => visible(button) && !button.matches(':disabled'))
+      .map(button => {
+        const style = getComputedStyle(button);
+        const fg = parse(style.color) ?? [0, 0, 0, 1];
+        const surface = surfaceFor(button);
+        const effectiveFg = fg[3] < 1 ? composite(fg, surface) : fg;
+        return { text: button.textContent?.trim().slice(0, 20), contrast: contrast(effectiveFg, surface) };
+      });
   });
   await page.emulateMedia({ colorScheme: 'light' });
   await page.waitForTimeout(250);
@@ -471,12 +556,26 @@ export default async function mobileUx({ browser, baseURL, evidence }: RecipeCon
       await page.waitForTimeout(250);
       const clear = await page.evaluate(() => {
         const notice = document.querySelector('.notice');
+        const bar = document.querySelector('.bottom-navigation');
         const rows = [...document.querySelectorAll('.player-card')];
         const last = rows[rows.length - 1];
-        if (!notice || !last) return null;
-        const top = notice.getBoundingClientRect().top;
+        if (!notice || !last || !bar) return null;
+        const noticeRect = notice.getBoundingClientRect();
+        const barRect = bar.getBoundingClientRect();
+        const rootStyle = getComputedStyle(document.documentElement);
+        const noticeVar = Number.parseFloat(rootStyle.getPropertyValue('--notice-height')) || 0;
+        const scrollPad = Number.parseFloat(rootStyle.scrollPaddingBottom) || 0;
         const boxes = [...last.querySelectorAll('.money-value, button')].map(node => node.getBoundingClientRect());
-        return { top: Math.round(top), lowest: Math.round(Math.max(...boxes.map(rect => rect.bottom))), clear: boxes.every(rect => rect.bottom <= top + 1) };
+        return {
+          top: Math.round(noticeRect.top),
+          lowest: Math.round(Math.max(...boxes.map(rect => rect.bottom))),
+          clear: boxes.every(rect => rect.bottom <= noticeRect.top + 1),
+          noticeHeight: Number(noticeRect.height.toFixed(2)),
+          noticeVar,
+          barHeight: Number(barRect.height.toFixed(2)),
+          scrollPad: Number(scrollPad.toFixed(2)),
+          expectedPad: Number((barRect.height + noticeVar + 12).toFixed(2)),
+        };
       });
       const violations: string[] = [];
       if (!dock || !dock.flush) violations.push(`toast not docked above the bar: ${dock ? dock.gap : 'missing'}px gap`);
@@ -484,6 +583,8 @@ export default async function mobileUx({ browser, baseURL, evidence }: RecipeCon
       if (!changed || !changed.visible) violations.push(`just-changed row not fully visible: ${changed ? `${changed.bottom} > ${changed.limit}` : 'missing'}`);
       if (after !== steady) violations.push(`scroll moved while the notice was visible: ${steady} -> ${after}`);
       if (!clear || !clear.clear) violations.push(`last row not clear of the chrome at max scroll: ${clear ? `${clear.lowest} > ${clear.top}` : 'missing'}`);
+      if (clear && Math.abs(clear.noticeHeight - clear.noticeVar) > 1) violations.push(`--notice-height (${clear.noticeVar}px) disagrees with rendered Undo strip (${clear.noticeHeight}px)`);
+      if (clear && Math.abs(clear.scrollPad - clear.expectedPad) > 1.5) violations.push(`Undo scroll-padding-bottom (${clear.scrollPad}px) disagrees with bar + notice + 12px (${clear.expectedPad}px)`);
       const nameFit = await page.evaluate(() => { const name = document.querySelector('.notice-name'); return name ? { padded: name.clientWidth - name.scrollWidth } : null; });
       if (nameFit && nameFit.padded > 2) violations.push(`toast name padded by ${nameFit.padded}px`);
       if (viewport.width === 320) {
@@ -523,6 +624,7 @@ export default async function mobileUx({ browser, baseURL, evidence }: RecipeCon
   await workspaceReady(page);
   await run(page, 'table-empty', true);
   await newSession(page, 'Mobile UX home game');
+  await run(page, 'table-no-players', true);
   const justin = await addPlayer(page, 'Mobile Justin');
   const alexandra = await addPlayer(page, 'Mobile Alexandra Montgomery-Vanderbilt the Third');
   const sam = await addPlayer(page, 'Mobile Sam');
@@ -537,6 +639,12 @@ export default async function mobileUx({ browser, baseURL, evidence }: RecipeCon
   await money(page, justin.id, '350', { kind: 'Cash out', paid: true });
   await money(page, priya.id, '350', { kind: 'Cash out' });
   await run(page, 'table-mixed', true);
+  await page.locator(`[data-player="${justin.id}"]`).getByRole('button', { name: 'Re-enter Mobile Justin', exact: true }).click();
+  await run(page, 'sheet-re-enter', false);
+  await close();
+  await page.getByTestId('session-timer').click();
+  await run(page, 'sheet-timing', false);
+  await close();
   await page.getByTestId(`player-${justin.id}`).click();
   await run(page, 'sheet-player-cashed-out', false);
   await close();
@@ -575,15 +683,18 @@ export default async function mobileUx({ browser, baseURL, evidence }: RecipeCon
   await page.getByRole('button', { name: 'Session menu', exact: true }).click();
   await run(page, 'sheet-session-menu-blocked', false);
   await close();
-  await menu('Share session');
+  await page.getByRole('button', { name: 'Share session', exact: true }).click();
   await run(page, 'sheet-share', false);
   await close();
-  await page.getByRole('button', { name: 'Switch session', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Table navigation', exact: true }).getByRole('button', { name: 'Sessions', exact: true }).click();
   await run(page, 'sessions', false);
   await page.getByRole('button', { name: 'Back to table', exact: true }).click();
   await page.getByRole('navigation', { name: 'Table navigation', exact: true }).getByRole('button', { name: 'Players', exact: true }).click();
   await page.waitForTimeout(500);
   await run(page, 'players', true);
+  await page.getByRole('navigation', { name: 'Table navigation', exact: true }).getByRole('button', { name: 'Sessions', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Back to players', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Back to players', exact: true }).click();
   await page.getByTestId(`roster-player-${justin.id}`).click();
   await expect(page.getByTestId('player-report')).toHaveAttribute('aria-busy', 'false');
   await run(page, 'player-report', false);

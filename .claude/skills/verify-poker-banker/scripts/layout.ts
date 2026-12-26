@@ -158,7 +158,9 @@ export async function checkLayout(page: Page, redactCodes = false): Promise<Layo
       const text = box.node.textContent ?? '';
       if (box.rects.length < 2 || text.length > 400) continue;
       const parent = box.node.parentElement;
-      if (!/\s/.test(text.trim()) && parent && parent.scrollWidth <= parent.clientWidth + 1) continue;
+      const inControl = box.element.closest('button, [role="button"], summary, a[href]');
+      const isControlLabel = !!inControl && (inControl.textContent ?? '').trim() === text.trim() && text.trim().length <= 30;
+      if (!isControlLabel && !/\s/.test(text.trim()) && parent && parent.scrollWidth <= parent.clientWidth + 1) continue;
       const tops: number[] = [];
       for (let index = 0; index < text.length; index++) {
         const range = document.createRange();
@@ -167,17 +169,34 @@ export async function checkLayout(page: Page, redactCodes = false): Promise<Layo
         const rect = range.getClientRects()[0];
         tops.push(rect ? Math.round(rect.top) : -1);
       }
+      let hasMidWordBreak = false;
       for (let index = 1; index < text.length; index++) {
         if (tops[index] === -1 || tops[index - 1] === -1 || tops[index] === tops[index - 1]) continue;
         const before = text[index - 1]!, after = text[index]!;
         if (/\s/.test(before) || /\s/.test(after) || before === '-') continue;
+        hasMidWordBreak = true;
         issues.push({ kind: 'mid-word-break', detail: `"${word(text, index)}" in ${label(box.element)}` });
         break;
       }
-      const inControl = box.element.closest('button, [role="button"], summary, a[href]');
-      if (inControl && (inControl.textContent ?? '').trim() === text.trim() && text.trim().length <= 30) {
+      if (isControlLabel && inControl) {
         const lines = new Set(box.rects.map(rect => Math.round(rect.top)));
-        if (lines.size > 1) issues.push({ kind: 'wrapped-label', detail: `"${text.trim()}" spans ${lines.size} lines in ${label(inControl)}` });
+        if (lines.size > 1) {
+          // The approved five-slot bottom bar narrows the center pill with text-wrap: balance, so allow at most
+          // two whole-word unclipped lines there (>=44px target) while keeping every other button single-line.
+          const boxRect = inControl.getBoundingClientRect();
+          const fitsControl = inControl.scrollWidth <= inControl.clientWidth + 1 &&
+            inControl.scrollHeight <= inControl.clientHeight + 1 &&
+            box.rects.every(rect => rect.left >= boxRect.left - 1 && rect.right <= boxRect.right + 1 && rect.top >= boxRect.top - 1 && rect.bottom <= boxRect.bottom + 1);
+          const allowedBalancedCenter = inControl.matches(".bottom-navigation[data-expanded='true'] .transaction-slot button") &&
+            lines.size <= 2 &&
+            !hasMidWordBreak &&
+            fitsControl &&
+            boxRect.width >= 43.5 &&
+            boxRect.height >= 43.5;
+          if (!allowedBalancedCenter) {
+            issues.push({ kind: 'wrapped-label', detail: `"${text.trim()}" spans ${lines.size} lines in ${label(inControl)}` });
+          }
+        }
       }
     }
     const money = /[−\-+]?(?:[$€£¥]|[A-Z]{1,3}\$)\s?\d[\d,]*(?:\.\d+)?/g;
