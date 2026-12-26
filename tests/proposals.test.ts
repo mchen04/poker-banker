@@ -171,6 +171,63 @@ describe('rehearsal, step references, warnings, and atomic approval', () => {
     expect(sessionLockIdx).toBeLessThan(savepointIdx);
     expect(queries[sessionLockIdx]!.params).toEqual([banker.id, [g1, g2].sort()]);
   });
+
+  // Intent (POB-37): proposals.create and proposals.approve support sessions.create initial seating
+  // with step refs, player pre-locking, deterministic fingerprints, duplicate-name warnings, and stale refresh.
+  it('stages, pre-locks, warns, detects staleness, and atomically approves sessions.create with player_ids and new_player_names', async () => {
+    const banker = await signup();
+    const existing = (await opOk<{ player: { id: string } }>(banker, 'players.create', { display_name: 'Maya' })).player.id;
+    await opOk(banker, 'players.create', { display_name: 'DupName' });
+    const beforeCounts = await domainCounts(database.pool, banker.id);
+
+    const queries: { sql: string; params: unknown }[] = [];
+    const origQuery = pg.Client.prototype.query;
+    const spy = vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...args: Parameters<typeof origQuery>) {
+      if (typeof args[0] === 'string') queries.push({ sql: args[0], params: args[1] });
+      return origQuery.apply(this, args);
+    } as typeof origQuery);
+    let staged!: ProposalRecord;
+    try {
+      staged = (await runOp({ pool: database.pool, bankerId: banker.id, source: 'http', now: '2026-11-10T18:00:00.000Z' }, 'proposals.create', {
+        title: 'Start game with roster and new players',
+        steps: [
+          { name: 'alice', op: 'players.create', input: { display_name: 'Alice' } },
+          { name: 'game', op: 'sessions.create', input: { name: 'Atomic Night', played_on: '2026-11-10', currency: 'USD', player_ids: [{ step: 'alice' }, existing], new_player_names: ['DupName', 'Bob'] } },
+        ],
+      })).proposal;
+    } finally { spy.mockRestore(); }
+
+    const savepointIdx = queries.findIndex(q => q.sql === 'SAVEPOINT proposal_rehearsal');
+    const lockIdx = queries.findIndex(q => q.sql.includes('pg_advisory_xact_lock') && Array.isArray(q.params) && q.params[0] === `player:${banker.id}/${existing}`);
+    expect(lockIdx).toBeGreaterThanOrEqual(0);
+    expect(lockIdx).toBeLessThan(savepointIdx);
+    expect(await domainCounts(database.pool, banker.id)).toEqual(beforeCounts);
+    expect(staged.preview.steps[1]!.amounts).toMatchObject({ seated_player_count: 4 });
+    expect(staged.warnings.map(w => w.code)).toEqual(['duplicate_roster_name']);
+    expect(staged.warnings[0]!.player_id).toBe('new:player:1:0');
+
+    const approved = await runOp({ pool: database.pool, bankerId: banker.id, source: 'http', now: '2026-11-10T20:00:00.000Z' }, 'proposals.approve', {
+      id: staged.id, fingerprint: staged.fingerprint, op_id: randomUUID(),
+    });
+    const session = await opOk<SessionState>(banker, 'sessions.get', { id: approved.step_results[1]!.session_id! });
+    expect(session.players.map(p => p.display_name)).toEqual(['Alice', 'Maya', 'DupName', 'Bob']);
+
+    await opFail(await callOp(banker, 'proposals.create', {
+      title: 'Ref rejected in new_player_names',
+      steps: [
+        { name: 'p', op: 'players.create', input: { display_name: 'P' } },
+        { op: 'sessions.create', input: { name: 'Bad', played_on: '2026-11-10', currency: 'USD', new_player_names: [{ step: 'p' }] } },
+      ],
+    }), 400, 'invalid_step_ref');
+
+    const staleTarget = (await opOk<{ proposal: ProposalRecord }>(banker, 'proposals.create', {
+      title: 'Check stale player_ids',
+      steps: [{ op: 'sessions.create', input: { name: 'Stale Check', played_on: '2026-11-10', currency: 'USD', player_ids: [existing] } }],
+    })).proposal;
+    await opOk(banker, 'players.rename', { id: existing, display_name: 'Maya Renamed' });
+    const staleRes = await opFail(await callOp(banker, 'proposals.approve', { id: staleTarget.id, fingerprint: staleTarget.fingerprint, op_id: randomUUID() }), 409, 'proposal_stale');
+    expect((staleRes.error.details?.refreshed_proposal as ProposalRecord).id).not.toBe(staleTarget.id);
+  });
 });
 
 // Intent (approved proposals): 4th-step failure at rehearsal OR approve rolls back all prior steps and saves 0 rows.

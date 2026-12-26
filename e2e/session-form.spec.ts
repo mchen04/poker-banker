@@ -123,87 +123,125 @@ test('distinguishes same-name saved players and requires different-person confir
   expect(saved.entries).toEqual([]);
 });
 
-test.describe('Partial seating recovery and frozen retries with roster', () => {
+test.describe('Atomic multi-player creation, failed-seat rollback, and retry idempotency', () => {
   test.use({ serviceWorkers: 'block' });
 
-  // Session setup spec: retry remaining seats without a second game, open partially seated, and reconcile frozen create with queued roster.
-  test('retries remaining seats with the same per-seat op_id, supports opening partially seated, and seats queued players after frozen reconciliation', async ({ page }) => {
+  // Intent (POB-37 / POB-26 Repair 6): a nine-player game takes one request; a failed seat saves nothing;
+  // a retry never creates a second game.
+  test('creates a nine-player game in one request, saves nothing on a failed seat, and retries without creating a second game', async ({ page }) => {
     const account = await createAccount(page);
-    const maya = (await call<{ player: { id: string } }>(page, '/players', 'POST', { op_id: crypto.randomUUID(), display_name: 'Maya' })).player.id;
-    const leo = (await call<{ player: { id: string } }>(page, '/players', 'POST', { op_id: crypto.randomUUID(), display_name: 'Leo' })).player.id;
-    const june = (await call<{ player: { id: string } }>(page, '/players', 'POST', { op_id: crypto.randomUUID(), display_name: 'June' })).player.id;
-
-    let sessionCreates = 0;
-    const seatPosts: { player_id?: string; new_player_name?: string; op_id: string }[] = [];
-    let failLeoOnce = true;
-    await page.route('**/api/sessions', async route => {
-      if (route.request().method() === 'POST') sessionCreates += 1;
-      await route.continue();
-    });
-    await page.route('**/api/sessions/*/players', async route => {
-      if (route.request().method() !== 'POST') { await route.continue(); return; }
-      const body = route.request().postDataJSON() as { player_id?: string; new_player_name?: string; op_id: string };
-      seatPosts.push(body);
-      if (failLeoOnce && body.player_id === leo) {
-        failLeoOnce = false;
-        await route.fulfill({
-          status: 500,
-          contentType: 'application/json',
-          headers: { 'X-PB-Banker-ID': account.banker.id },
-          body: JSON.stringify({ error: { code: 'seat_unavailable', message: 'Temporary seat error' } }),
-        });
-        return;
-      }
-      await route.continue();
-    });
+    const rosterIds: string[] = [];
+    for (let index = 1; index <= 7; index++) {
+      const displayName = `Seat ${String(index).padStart(2, '0')}`;
+      const { player } = await call<{ player: { id: string } }>(page, '/players', 'POST', { op_id: crypto.randomUUID(), display_name: displayName });
+      rosterIds.push(player.id);
+    }
 
     await page.reload();
     await workspaceReady(page);
     const firstForm = await openNewSession(page);
-    await typeInput(firstForm.getByLabel('Session name', { exact: true }), 'Partial seat retry');
-    await firstForm.getByTestId(`setup-roster-${maya}`).click();
-    await firstForm.getByTestId(`setup-roster-${leo}`).click();
-    await firstForm.getByTestId(`setup-roster-${june}`).click();
+    await typeInput(firstForm.getByLabel('Session name', { exact: true }), 'Inline nine-player');
+    await typeInput(firstForm.getByLabel('Session date', { exact: true }), '2026-11-14');
+    for (const id of rosterIds) await firstForm.getByTestId(`setup-roster-${id}`).click();
+    for (const extra of ['Nora', 'Sam']) {
+      await firstForm.getByTestId('setup-add-player').click();
+      await typeInput(firstForm.getByLabel('New player name', { exact: true }), extra);
+      await firstForm.getByRole('button', { name: 'Add to roster', exact: true }).click();
+    }
+    await expect(firstForm.getByRole('heading', { name: 'Players · 9', exact: true })).toBeVisible();
+
+    const inlineRequests: { method: string; path: string; body?: Record<string, unknown> }[] = [];
+    const recordInline = (request: { method: () => string; url: () => string; postDataJSON: () => unknown }) => {
+      const url = new URL(request.url());
+      if (!url.pathname.startsWith('/api/')) return;
+      inlineRequests.push({
+        method: request.method(),
+        path: url.pathname,
+        body: request.method() === 'POST' ? request.postDataJSON() as Record<string, unknown> : undefined,
+      });
+    };
+    page.on('request', recordInline);
     await page.getByRole('button', { name: 'Create session', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Inline nine-player', exact: true })).toBeVisible();
+    await expect(page.locator('[data-player]')).toHaveCount(9);
+    page.off('request', recordInline);
 
-    await expect(firstForm.getByRole('alert').first()).toContainText('Partial seat retry is created. 1 of 3 players seated; 2 still not seated. No money was recorded.');
-    await expect(firstForm.getByRole('button', { name: 'Open session (1 seated)', exact: true })).toBeVisible();
-    expect(sessionCreates).toBe(1);
+    expect(inlineRequests.filter(item => item.method === 'POST' && item.path === '/api/sessions')).toHaveLength(1);
+    expect(inlineRequests.filter(item => item.method === 'POST' && /^\/api\/sessions\/[^/]+\/players$/.test(item.path))).toHaveLength(0);
+    expect(inlineRequests.filter(item => item.method === 'GET' && /^\/api\/sessions\/[^/]+$/.test(item.path))).toHaveLength(0);
+    expect(inlineRequests.find(item => item.method === 'POST' && item.path === '/api/sessions')?.body).toMatchObject({
+      player_ids: rosterIds,
+      new_player_names: ['Nora', 'Sam'],
+    });
+    const inlineSaved = await current(page);
+    expect(inlineSaved.players.map(player => player.display_name)).toEqual(['Seat 01', 'Seat 02', 'Seat 03', 'Seat 04', 'Seat 05', 'Seat 06', 'Seat 07', 'Nora', 'Sam']);
+    expect(inlineSaved.entries).toEqual([]);
+    expect(inlineSaved.session.started_at).toBeNull();
 
-    await firstForm.getByRole('button', { name: 'Seat remaining 2 players', exact: true }).click();
-    await expect(page.getByRole('dialog')).toHaveCount(0);
-    await expect(page.getByRole('heading', { name: 'Partial seat retry', exact: true })).toBeVisible();
-
-    expect(sessionCreates).toBe(1);
-    const leoAttempts = seatPosts.filter(item => item.player_id === leo);
-    expect(leoAttempts).toHaveLength(2);
-    expect(leoAttempts[0]!.op_id).toBe(leoAttempts[1]!.op_id);
-    expect(seatPosts.filter(item => item.player_id === maya)).toHaveLength(1);
-    expect(seatPosts.filter(item => item.player_id === june)).toHaveLength(1);
-    const retried = await current(page);
-    expect(retried.players.map(player => player.id).sort()).toEqual([june, leo, maya].sort());
-    expect(retried.entries).toEqual([]);
-
-    failLeoOnce = true;
+    // Follow-on 9-player game from New session sheet also takes one request.
     const dialog = await openNewSession(page);
-    await typeInput(dialog.getByLabel('Session name', { exact: true }), 'Open partial');
-    await dialog.getByTestId(`setup-roster-${maya}`).click();
-    await dialog.getByTestId(`setup-roster-${leo}`).click();
+    await expect(dialog.getByRole('button', { name: 'Select all (9)', exact: true })).toBeVisible();
+    await typeInput(dialog.getByLabel('Session name', { exact: true }), 'Sheet nine-player');
+    await dialog.getByRole('button', { name: 'Select all (9)', exact: true }).click();
+    const sheetRequests: { method: string; path: string }[] = [];
+    const recordSheet = (request: { method: () => string; url: () => string }) => {
+      const url = new URL(request.url());
+      if (!url.pathname.startsWith('/api/')) return;
+      sheetRequests.push({ method: request.method(), path: url.pathname });
+    };
+    page.on('request', recordSheet);
     await dialog.getByRole('button', { name: 'Create session', exact: true }).click();
-    await expect(dialog.getByRole('alert').first()).toContainText('Open partial is created. 1 of 2 players seated; 1 still not seated.');
-    await dialog.getByRole('button', { name: 'Open session (1 seated)', exact: true }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    await expect(page.getByRole('heading', { name: 'Open partial', exact: true })).toBeVisible();
-    const partial = await current(page);
-    expect(partial.players.map(player => player.id)).toEqual([maya]);
-    expect(partial.entries).toEqual([]);
+    await expect(page.getByRole('heading', { name: 'Sheet nine-player', exact: true })).toBeVisible();
+    await expect(page.locator('[data-player]')).toHaveCount(9);
+    page.off('request', recordSheet);
 
-    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    expect(sheetRequests.filter(item => item.method === 'POST' && item.path === '/api/sessions')).toHaveLength(1);
+    expect(sheetRequests.filter(item => item.method === 'POST' && /^\/api\/sessions\/[^/]+\/players$/.test(item.path))).toHaveLength(0);
+    expect(sheetRequests.filter(item => item.method === 'GET' && /^\/api\/sessions\/[^/]+$/.test(item.path))).toHaveLength(0);
+
+    // Failed seat saves nothing: deleting a chosen player before submit rolls back the whole create
+    // (0 games created, 0 new players created), keeps the form editable, and offers Remove unavailable.
+    const removable = (await call<{ player: { id: string } }>(page, '/players', 'POST', { op_id: crypto.randomUUID(), display_name: 'Temporary Guest' })).player.id;
+    await openNewSession(page);
+    await expect(dialog.getByTestId(`setup-roster-${removable}`)).toBeVisible();
+    await typeInput(dialog.getByLabel('Session name', { exact: true }), 'Atomic seat rollback');
+    await dialog.getByTestId(`setup-roster-${rosterIds[0]}`).click();
+    await dialog.getByTestId(`setup-roster-${removable}`).click();
+    await dialog.getByTestId('setup-add-player').click();
+    await typeInput(dialog.getByLabel('New player name', { exact: true }), 'Ghost New Player');
+    await dialog.getByRole('button', { name: 'Add to roster', exact: true }).click();
+
+    await call(page, `/players/${removable}/delete`, 'POST', { op_id: crypto.randomUUID() });
+    await dialog.getByRole('button', { name: 'Create session', exact: true }).click();
+    await expect(dialog.getByRole('alert').first()).toBeVisible();
+    await expect(dialog.getByLabel('Session name', { exact: true })).toHaveValue('Atomic seat rollback');
+    await expect(dialog.getByText('1 selected player is no longer on the roster.', { exact: true })).toBeVisible();
+
+    const afterFailSessions = await call<{ sessions: { name: string }[] }>(page, '/sessions');
+    expect(afterFailSessions.sessions.some(session => session.name === 'Atomic seat rollback')).toBe(false);
+    const afterFailPlayers = await call<{ players: { display_name: string }[] }>(page, '/players?minimal=1');
+    expect(afterFailPlayers.players.some(player => player.display_name === 'Ghost New Player')).toBe(false);
+
+    await dialog.getByRole('button', { name: 'Remove unavailable', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Create session', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Atomic seat rollback', exact: true })).toBeVisible();
+    const recoveredAfterFail = await current(page);
+    expect(recoveredAfterFail.players.map(player => player.display_name)).toEqual(['Seat 01', 'Ghost New Player']);
+
+    // Retry after a dropped 200 response or transient 500 replays the exact POST /api/sessions with players
+    // and never creates a second game or duplicate new players.
     let dropCreateOnce = true;
-    let frozenCreateCount = 0;
+    const frozenBodies: { op_id: string; player_ids?: string[]; new_player_names?: string[] }[] = [];
+    let seatPostsDuringRetry = 0;
+    await page.route('**/api/sessions/*/players', async route => {
+      if (route.request().method() === 'POST') seatPostsDuringRetry += 1;
+      await route.continue();
+    });
     await page.route('**/api/sessions', async route => {
       if (route.request().method() !== 'POST') { await route.continue(); return; }
-      frozenCreateCount += 1;
+      frozenBodies.push(route.request().postDataJSON());
       if (!dropCreateOnce) { await route.continue(); return; }
       dropCreateOnce = false;
       expect((await route.fetch()).status()).toBe(200);
@@ -212,8 +250,11 @@ test.describe('Partial seating recovery and frozen retries with roster', () => {
 
     await openNewSession(page);
     await typeInput(dialog.getByLabel('Session name', { exact: true }), 'Frozen with roster');
-    await dialog.getByTestId(`setup-roster-${maya}`).click();
-    await dialog.getByTestId(`setup-roster-${june}`).click();
+    await dialog.getByTestId(`setup-roster-${rosterIds[0]}`).click();
+    await dialog.getByTestId(`setup-roster-${rosterIds[1]}`).click();
+    await dialog.getByTestId('setup-add-player').click();
+    await typeInput(dialog.getByLabel('New player name', { exact: true }), 'Retry New');
+    await dialog.getByRole('button', { name: 'Add to roster', exact: true }).click();
     await dialog.getByRole('button', { name: 'Create session', exact: true }).click();
     await expect(dialog.getByRole('button', { name: 'Check saved result', exact: true })).toBeEnabled();
 
@@ -224,12 +265,53 @@ test.describe('Partial seating recovery and frozen retries with roster', () => {
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'Frozen with roster', exact: true })).toBeVisible();
 
-    expect(frozenCreateCount).toBe(2);
+    expect(seatPostsDuringRetry).toBe(0);
+    expect(frozenBodies).toHaveLength(2);
+    expect(frozenBodies[0]).toEqual(frozenBodies[1]);
     const reconciled = await current(page);
-    expect(reconciled.players.map(player => player.id).sort()).toEqual([june, maya].sort());
+    expect(reconciled.players.map(player => player.display_name)).toEqual(['Seat 01', 'Seat 02', 'Retry New']);
     expect(reconciled.entries).toEqual([]);
+
+    // Transient 500 before server commit also retries with the same op_id and creates exactly one game.
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    let failServerOnce = true;
+    const transientBodies: { op_id: string }[] = [];
+    await page.route('**/api/sessions', async route => {
+      if (route.request().method() !== 'POST') { await route.continue(); return; }
+      transientBodies.push(route.request().postDataJSON());
+      if (failServerOnce) {
+        failServerOnce = false;
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          headers: { 'X-PB-Banker-ID': account.banker.id },
+          body: JSON.stringify({ error: { code: 'internal_error', message: 'Temporary server error' } }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    await openNewSession(page);
+    await typeInput(dialog.getByLabel('Session name', { exact: true }), 'Transient 500 retry');
+    await dialog.getByTestId(`setup-roster-${rosterIds[0]}`).click();
+    await dialog.getByRole('button', { name: 'Create session', exact: true }).click();
+    await expect(dialog.getByRole('button', { name: 'Check saved result', exact: true })).toBeEnabled();
+    await dialog.getByRole('button', { name: 'Check saved result', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Transient 500 retry', exact: true })).toBeVisible();
+    expect(transientBodies).toHaveLength(2);
+    expect(transientBodies[0]!.op_id).toBe(transientBodies[1]!.op_id);
+
     const history = await call<{ sessions: { name: string }[] }>(page, '/sessions');
-    expect(history.sessions.map(session => session.name).sort()).toEqual(['Frozen with roster', 'Open partial', 'Partial seat retry']);
+    expect(history.sessions.map(session => session.name).sort()).toEqual([
+      'Atomic seat rollback',
+      'Frozen with roster',
+      'Inline nine-player',
+      'Sheet nine-player',
+      'Transient 500 retry',
+    ]);
+    const finalPlayers = await call<{ players: { display_name: string }[] }>(page, '/players?minimal=1');
+    expect(finalPlayers.players.filter(player => player.display_name === 'Retry New')).toHaveLength(1);
   });
 });
 

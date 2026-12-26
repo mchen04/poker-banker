@@ -22,7 +22,13 @@ export const revision = z.union([z.string().regex(/^(?:0|[1-9]\d{0,18})$/), z.nu
 export const timestamp = z.iso.datetime({ offset: true }).transform(value => new Date(value).toISOString())
   .refine(value => /^\d{4}-/.test(value) && !value.startsWith('0000-'), 'Use a UTC year from 0001 through 9999');
 const details = { location: name.nullable().optional(), game: name.nullable().optional(), big_blind_minor: positiveMinor.nullable().optional() };
-export const sessionCreate = z.strictObject({ op_id: opId, name, played_on: date, currency, ...details });
+export const sessionPlayerIds = z.array(id).max(200);
+export const sessionNewPlayerNames = z.array(name).max(200);
+export const sessionCreate = z.strictObject({
+  op_id: opId, name, played_on: date, currency, ...details,
+  player_ids: sessionPlayerIds.optional(),
+  new_player_names: sessionNewPlayerNames.optional(),
+});
 export const sessionPatch = z.strictObject({ op_id: opId, name: name.optional(), played_on: date.optional(), ...details })
   .refine(value => Object.keys(value).some(key => key !== 'op_id'));
 export const startTimer = z.strictObject({ op_id: opId });

@@ -280,3 +280,100 @@ describe('poker CLI remote --api-url HTTP mode and real bin/poker.mjs', () => {
     expect(JSON.parse(binProp.out).proposal.title).toBe('Bin Stdin');
   });
 });
+
+// Intent (POB-37): poker sessions create seats nine players in one request across --db and --api-url modes, rolls back on a failed seat, and keeps --dry-run side-effect free.
+describe('poker CLI atomic session creation with seated players', () => {
+  it('seats nine players in one call in --db and --api-url modes, rolls back failed seats, and preserves commas in names', async () => {
+    const help = await cli(['sessions', 'create', '--help']);
+    expect(help.code).toBe(0);
+    expect(help.out).toContain('--player-ids <string>...');
+    expect(help.out).toContain('--new-player-names <string>...');
+
+    const sessFile = join(tempDir, 'seat-cli-session.json');
+    const signup = await cli(['--api-url', apiUrl, '--session-file', sessFile, '--json', 'auth', 'signup', '--username', 'seat-cli-banker', '--password-stdin'], { stdin: `${randomUUID()}\n` });
+    expect(signup.code, signup.err).toBe(0);
+    const bankerId = signup.json().banker.id as string;
+
+    const existingIds: string[] = [];
+    for (let i = 1; i <= 7; i++) {
+      const created = await cli(['--db', dbUrl, '--banker', bankerId, '--json', 'players', 'create', '--display-name', `Seat ${i}`]);
+      expect(created.code, created.err).toBe(0);
+      existingIds.push(created.json().player.id as string);
+    }
+
+    const counts = async () => (await database.pool.query<{ s: string; p: string; sp: string }>(
+      'SELECT (SELECT count(*) FROM game_sessions WHERE banker_id=$1) s, (SELECT count(*) FROM players WHERE banker_id=$1) p, (SELECT count(*) FROM session_players WHERE banker_id=$1) sp',
+      [bankerId],
+    )).rows[0]!;
+
+    const localRun = await cli([
+      '--db', dbUrl, '--banker', bankerId, '--json',
+      'sessions', 'create', '--name', 'Nine Local', '--played-on', '2026-11-16', '--currency', 'USD',
+      ...existingIds.flatMap(id => ['--player-ids', id]),
+      '--new-player-names', 'New 8', '--new-player-names', 'Chen, 9',
+    ]);
+    expect(localRun.code, localRun.err).toBe(0);
+    expect(localRun.json().revision).toBe('1');
+    expect(localRun.json().players.map((p: { display_name: string }) => p.display_name)).toEqual([
+      'Seat 1', 'Seat 2', 'Seat 3', 'Seat 4', 'Seat 5', 'Seat 6', 'Seat 7', 'New 8', 'Chen, 9',
+    ]);
+
+    const afterLocal = await counts();
+    expect(afterLocal).toEqual({ s: '1', p: '9', sp: '9' });
+
+    const dry = await cli([
+      '--db', dbUrl, '--banker', bankerId, '--json', '--dry-run',
+      'sessions', 'create', '--name', 'Dry Nine', '--played-on', '2026-11-17', '--currency', 'USD',
+      '--player-ids', JSON.stringify(existingIds.slice(0, 2)),
+      '--new-player-names', 'Dry Ghost',
+    ]);
+    expect(dry.code, dry.err).toBe(0);
+    expect(dry.json().dry_run).toBe(true);
+    expect(dry.json().result.players.map((p: { display_name: string }) => p.display_name)).toEqual(['Seat 1', 'Seat 2', 'Dry Ghost']);
+    expect(await counts()).toEqual(afterLocal);
+
+    const localFail = await cli([
+      '--db', dbUrl, '--banker', bankerId, '--json',
+      'sessions', 'create', '--name', 'Failed Local', '--played-on', '2026-11-18', '--currency', 'USD',
+      '--player-ids', existingIds[0]!, '--player-ids', randomUUID(),
+      '--new-player-names', 'Ghost Seat',
+    ]);
+    expect(localFail.code).toBe(1);
+    expect(JSON.parse(localFail.err).error.code).toBe('not_found');
+    expect(await counts()).toEqual(afterLocal);
+
+    const httpCalls: { method: string; path: string }[] = [];
+    const countingFetch: typeof fetch = (input, init) => {
+      httpCalls.push({ method: init?.method ?? 'GET', path: new URL(String(input)).pathname });
+      return globalThis.fetch(input, init);
+    };
+
+    const httpRun = await cli([
+      '--api-url', apiUrl, '--session-file', sessFile, '--json',
+      'sessions', 'create', '--name', 'Nine HTTP', '--played-on', '2026-11-19', '--currency', 'USD',
+      ...existingIds.flatMap(id => ['--player-ids', id]),
+      '--new-player-names', 'HTTP 8', '--new-player-names', 'HTTP 9',
+    ], { fetch: countingFetch });
+    expect(httpRun.code, httpRun.err).toBe(0);
+    expect(httpCalls).toEqual([{ method: 'POST', path: '/api/ops/sessions.create' }]);
+    expect(httpRun.json().revision).toBe('1');
+    expect(httpRun.json().players.map((p: { display_name: string }) => p.display_name)).toEqual([
+      'Seat 1', 'Seat 2', 'Seat 3', 'Seat 4', 'Seat 5', 'Seat 6', 'Seat 7', 'HTTP 8', 'HTTP 9',
+    ]);
+
+    const afterHttp = await counts();
+    expect(afterHttp).toEqual({ s: '2', p: '11', sp: '18' });
+
+    httpCalls.length = 0;
+    const httpFail = await cli([
+      '--api-url', apiUrl, '--session-file', sessFile, '--json',
+      'sessions', 'create', '--name', 'Failed HTTP', '--played-on', '2026-11-20', '--currency', 'USD',
+      '--player-ids', existingIds[0]!, '--player-ids', existingIds[0]!,
+      '--new-player-names', 'Dup Ghost',
+    ], { fetch: countingFetch });
+    expect(httpFail.code).toBe(1);
+    expect(httpCalls).toEqual([{ method: 'POST', path: '/api/ops/sessions.create' }]);
+    expect(JSON.parse(httpFail.err).error.code).toBe('already_seated');
+    expect(await counts()).toEqual(afterHttp);
+  });
+});

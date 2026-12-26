@@ -15,7 +15,7 @@ type SessionDetailsFields = { name: string; played_on: string; location: string 
 type SessionTimingFields = { started_at: string | null; ended_at: string | null };
 
 export type UndoStepRecord =
-  | { op: 'sessions.create'; step_index: number; session_id: string }
+  | { op: 'sessions.create'; step_index: number; session_id: string; created_player_ids?: string[] }
   | { op: 'sessions.update'; step_index: number; session_id: string; details_changed: boolean; before: SessionDetailsFields; after: SessionDetailsFields }
   | { op: 'sessions.start' | 'sessions.timing'; step_index: number; session_id: string; before: SessionTimingFields; after: SessionTimingFields }
   | { op: 'sessions.close'; step_index: number; session_id: string; before_ended_at: string | null; after_ended_at: string | null }
@@ -185,7 +185,10 @@ export async function runCompensatingSteps(db: Transaction, bankerId: string, pr
       case 'sessions.create':
         await db.query('UPDATE game_sessions SET deleted_at = clock_timestamp(), share_token = NULL WHERE id = $1 AND banker_id = $2', [step.session_id, bankerId]);
         await bumpTracked(step.session_id);
-        record(step, 'soft_delete_created_session', step.session_id, null);
+        if (step.created_player_ids?.length) {
+          await db.query('UPDATE players SET deleted_at = clock_timestamp() WHERE banker_id = $1 AND id = ANY($2::uuid[]) AND deleted_at IS NULL', [bankerId, step.created_player_ids]);
+        }
+        record(step, 'soft_delete_created_session', step.session_id, null, [], [], step.created_player_ids?.length ? { soft_deleted_new_player_ids: step.created_player_ids } : undefined);
         break;
       case 'sessions.update': {
         await db.query('UPDATE game_sessions SET name = $3, played_on = $4, location = $5, game = $6, big_blind_minor = $7 WHERE id = $1 AND banker_id = $2', [step.session_id, bankerId, step.before.name, step.before.played_on, step.before.location, step.before.game, step.before.big_blind_minor]);

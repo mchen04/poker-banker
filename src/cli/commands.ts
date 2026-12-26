@@ -3,7 +3,7 @@ import { OP_LIST, type AnyOpSpec, type AssistantPolicy, type OpName } from '../s
 
 export type CliGroup = 'sessions' | 'seats' | 'entries' | 'players' | 'suggestions' | 'proposals' | 'ask' | 'auth' | 'viewer' | 'db';
 export type RouteRef = { method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'; path: string };
-export type OptionType = 'string' | 'integer' | 'boolean';
+export type OptionType = 'string' | 'string[]' | 'integer' | 'boolean';
 export type CliOptionSpec = { flag: string; field: string; type: OptionType; required?: boolean; nullable?: boolean; enumValues?: readonly string[]; description: string };
 export type MoneyFlagSpec = { flag: string; targetField: string; signed?: boolean; currencyFrom: 'arg' | 'session'; sessionField?: string; nullable?: boolean; description: string };
 export type CliCommandSpec = {
@@ -35,7 +35,7 @@ const OP_ROUTES: Record<OpName, readonly RouteRef[]> = {
 
 const OP_UNDO: Record<OpName, string> = {
   'sessions.list': '—', 'sessions.deleted': '—', 'sessions.get': '—', 'suggestions.list': '—',
-  'sessions.create': 'Soft-delete game', 'sessions.update': 'Restore prior fields + event', 'sessions.start': 'Restore unset start + event',
+  'sessions.create': 'Soft-delete game (+ new players)', 'sessions.update': 'Restore prior fields + event', 'sessions.start': 'Restore unset start + event',
   'sessions.timing': 'Restore prior times + event', 'sessions.close': 'Reopen + restore end + event', 'sessions.reopen': 'Restore closed state + event',
   'sessions.share': 'Restore prior link state', 'sessions.delete': 'Restore game (link stays off)', 'sessions.restore': 'Re-delete game',
   'seats.add': 'Un-seat/mark removed + soft-delete new player', 'seats.remove': 'Re-seat + append restore rows', 'seats.restore': 'Re-remove + append void rows',
@@ -73,7 +73,7 @@ function optionMeta(schema: JsonSchema): { type: OptionType; nullable: boolean; 
   const types = Array.isArray(core.type) ? core.type.filter(t => t !== 'null') : [core.type];
   const rawEnum = core.enum ?? parts.find(p => p.enum)?.enum;
   return {
-    type: types.includes('boolean') ? 'boolean' : types.includes('integer') ? 'integer' : 'string',
+    type: types.includes('boolean') ? 'boolean' : types.includes('integer') ? 'integer' : types.includes('array') ? 'string[]' : 'string',
     nullable,
     enumValues: rawEnum?.every(v => typeof v === 'string') ? (rawEnum as string[]) : undefined,
   };
@@ -159,7 +159,7 @@ export function formatCommandHelp(cmd: CliCommandSpec): string {
   const lines = [`Usage: poker ${cmd.id}${pos ? ` ${pos}` : ''} [options]`, '', cmd.summary];
   if (cmd.options.length) {
     lines.push('', 'Options:', ...cmd.options.map(opt => {
-      const val = opt.type === 'boolean' ? '' : opt.enumValues ? ` <${opt.enumValues.join('|')}>` : ` <${opt.type}>`;
+      const val = opt.type === 'boolean' ? '' : opt.enumValues ? ` <${opt.enumValues.join('|')}>` : opt.type === 'string[]' ? ' <string>...' : ` <${opt.type}>`;
       return `  --${(opt.flag + val).padEnd(28)} ${opt.description}${opt.required ? ' (required)' : ''}`;
     }));
   }

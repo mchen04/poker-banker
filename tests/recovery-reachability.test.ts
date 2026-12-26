@@ -493,3 +493,28 @@ it.each(['submit', 'edit'] as const)('keeps an observation of a queued own edit 
     expect(await data.readDraft(key)).toEqual(successor);
   }
 });
+
+// Intent (POB-37): recovered new-session drafts preserve selected roster_ids and new_players in POST /api/sessions.
+it('maps recovered new-session roster_ids and selected new_players into player_ids and new_player_names', async () => {
+  const data = await import('../src/client/data');
+  const key = data.draftKey(owner, 'new', 'new-session');
+  const p1 = crypto.randomUUID();
+  const originalRequest: DraftRequest = {
+    path: '/api/sessions', method: 'POST',
+    body: { op_id: 'old', name: 'Old', played_on: '2026-11-10', currency: 'USD', player_ids: [p1], new_player_names: ['Nora'] },
+  };
+  await data.writeDraft(key, {
+    op_id: 'fresh', name: 'Recovered 9P', played_on: '2026-11-14', currency: 'USD', location: '', game: '', blind: '',
+    roster_ids: [p1], new_players: [{ temp_id: 't1', name: 'Nora', selected: true }, { temp_id: 't2', name: 'Skipped', selected: false }],
+    __operation_conflict: 'Review', __recovery_request: originalRequest,
+  });
+  const recovery = (await data.listRecoveredDrafts(owner))[0]!;
+  expect(recovery.request?.body).toMatchObject({ name: 'Recovered 9P', player_ids: [p1], new_player_names: ['Nora'] });
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => Response.json(path === '/api/auth/me' ? { banker: { id: owner, username: owner } } : { ok: true }, { headers: { 'X-PB-Banker-ID': owner } })));
+  await data.editRecoveredDraft(recovery, { ...(recovery.value as object), roster_ids: [], new_players: [{ temp_id: 't1', name: 'Sam', selected: true }] }, 'submit');
+  const sent = vi.mocked(fetch).mock.calls.filter(([path]) => path !== '/api/auth/me');
+  expect(sent).toHaveLength(1);
+  const body = JSON.parse(String(sent[0]![1]?.body)) as Record<string, unknown>;
+  expect(body.player_ids).toBeUndefined();
+  expect(body.new_player_names).toEqual(['Sam']);
+});

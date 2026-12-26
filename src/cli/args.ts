@@ -14,7 +14,7 @@ export type GlobalFlags = {
 
 export type ParsedInvocation = {
   global: GlobalFlags; command?: CliCommandSpec; group?: CliGroup;
-  positionals: string[]; flags: Record<string, string | boolean>;
+  positionals: string[]; flags: Record<string, string | string[] | boolean>;
 };
 
 const GLOBAL_VALUES = new Map<string, keyof GlobalFlags>([['db', 'db'], ['api-url', 'apiUrl'], ['banker', 'banker'], ['session-file', 'sessionFile'], ['cookie', 'cookie'], ['banker-id', 'bankerId']]);
@@ -68,7 +68,7 @@ export function parseArgv(argv: readonly string[]): ParsedInvocation {
   const command = matched.command;
   const optByFlag = new Map(command.options.map(o => [o.flag, o]));
   const positionals = lead.slice(matched.consumed);
-  const flags: Record<string, string | boolean> = {};
+  const flags: Record<string, string | string[] | boolean> = {};
   let rawMode = false;
   for (; i < argv.length; i++) {
     const token = argv[i]!;
@@ -91,6 +91,19 @@ export function parseArgv(argv: readonly string[]): ParsedInvocation {
           if (inline !== 'true' && inline !== 'false') throw new CliUsageError(`--${name} must be true or false`);
           flags[opt.flag] = inline === 'true';
         } else flags[opt.flag] = argv[i + 1] === 'true' || argv[i + 1] === 'false' ? argv[++i] === 'true' : true;
+      } else if (opt.type === 'string[]') {
+        const val = inline ?? argv[++i];
+        if (val === undefined) throw new CliUsageError(`Missing value for --${name}`);
+        const prev = Array.isArray(flags[opt.flag]) ? (flags[opt.flag] as string[]) : [];
+        if (val.startsWith('[')) {
+          let parsed: unknown;
+          try { parsed = JSON.parse(val); } catch { parsed = undefined; }
+          if (Array.isArray(parsed) && parsed.every(item => typeof item === 'string')) {
+            flags[opt.flag] = [...prev, ...parsed];
+            continue;
+          }
+        }
+        flags[opt.flag] = [...prev, val];
       } else {
         const val = inline ?? argv[++i];
         if (val === undefined) throw new CliUsageError(`Missing value for --${name}`);
@@ -123,7 +136,7 @@ export function parseHumanMoney(raw: string, currency: string, signed = false): 
 }
 
 export async function buildCommandInput(
-  cmd: CliCommandSpec, positionals: readonly string[], flags: Record<string, string | boolean>, global: GlobalFlags,
+  cmd: CliCommandSpec, positionals: readonly string[], flags: Record<string, string | string[] | boolean>, global: GlobalFlags,
   deps: { readStdin: () => Promise<string>; isStdinTty: boolean; resolveSessionCurrency: (sessionId: string) => Promise<string> },
 ): Promise<Record<string, unknown>> {
   if (positionals.length > cmd.positional.length) throw new CliUsageError(`Unexpected argument "${positionals[cmd.positional.length]}" for "${cmd.id}".`);
@@ -135,6 +148,7 @@ export async function buildCommandInput(
     if (input[opt.field] !== undefined) throw new CliUsageError(`Specify <${opt.field}> positionally or with --${opt.flag}, not both.`);
     if (opt.type === 'boolean') input[opt.field] = Boolean(raw);
     else if (opt.type === 'integer') { const n = Number(raw); if (!Number.isInteger(n)) throw new CliUsageError(`--${opt.flag} must be an integer`); input[opt.field] = n; }
+    else if (opt.type === 'string[]') input[opt.field] = Array.isArray(raw) ? raw : [String(raw)];
     else input[opt.field] = opt.nullable && String(raw) === 'null' ? null : String(raw);
   }
   if (flags.unpaid === true) {

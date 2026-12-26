@@ -25,7 +25,7 @@ Flags marked `*` are required.
 | `sessions` | `poker sessions list` | `--q`, `--status`, `--limit`, `--page-token` | List and search active games with keyset paging |
 | `sessions` | `poker sessions deleted` | `--limit`, `--page-token` | List soft-deleted games with keyset paging |
 | `sessions` | `poker sessions get` | `<id>` | Get one game with players, totals, timer, entries, and events |
-| `sessions` | `poker sessions create` | `--name*`, `--played-on*`, `--currency*`, `--location`, `--game`, `--big-blind-minor`, `--big-blind` | Create a new open poker game |
+| `sessions` | `poker sessions create` | `--name*`, `--played-on*`, `--currency*`, `--location`, `--game`, `--big-blind-minor`, `--player-ids`, `--new-player-names`, `--big-blind` | Create a new open poker game and optionally seat existing or new players |
 | `sessions` | `poker sessions update` | `<id>`, `--name`, `--played-on`, `--location`, `--game`, `--big-blind-minor`, `--big-blind`, `--currency` | Update an open game name, date, location, game type, or big blind |
 | `sessions` | `poker sessions start` | `<id>` | Start an unset session timer manually |
 | `sessions` | `poker sessions timing` | `<id>`, `--started-at*`, `--ended-at*` | Correct start and end times of an open game |

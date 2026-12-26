@@ -307,3 +307,141 @@ describe('assistant enforcement in runOp', () => {
     expect(playerSessionsList.find(item => item.session.id === unshared.session.id)!.session.sharing_enabled).toBe(false);
   });
 });
+
+// Intent (POB-37 / POB-26 Repair 6): a nine-player game takes one request and one transaction;
+// a failed seat saves nothing; a retry never creates a second game.
+describe('atomic multi-player session creation via sessions.create and POST /api/sessions', () => {
+  const postSession = (account: Account, body: unknown, targetApp = app) =>
+    targetApp.request(`${origin}/api/sessions`, {
+      method: 'POST',
+      headers: { origin, 'content-type': 'application/json', cookie: account.cookie, 'X-PB-Expected-Banker-ID': account.id },
+      body: JSON.stringify(body),
+    });
+
+  async function counts(bankerId: string) {
+    return (await database.pool.query<{ sessions: number; players: number; seats: number; events: number; idempotency: number }>(
+      `SELECT (SELECT count(*)::int FROM game_sessions WHERE banker_id = $1) AS sessions,
+        (SELECT count(*)::int FROM players WHERE banker_id = $1) AS players,
+        (SELECT count(*)::int FROM session_players WHERE banker_id = $1) AS seats,
+        (SELECT count(*)::int FROM session_events WHERE banker_id = $1) AS events,
+        (SELECT count(*)::int FROM idempotency_keys WHERE banker_id = $1) AS idempotency`, [bankerId],
+    )).rows[0]!;
+  }
+
+  it('seats nine existing and new players in one request with preserved order, zero entries, and shared-op parity', async () => {
+    const owner = await signup();
+    const savedIds: string[] = [];
+    for (let i = 1; i <= 7; i++) {
+      const created = await opOk<{ player: { id: string } }>(owner, 'players.create', { display_name: `Player ${String(i).padStart(2, '0')}` });
+      savedIds.push(created.player.id);
+    }
+
+    const httpRes = await postSession(owner, {
+      op_id: randomUUID(), name: 'Friday 9-Handed', played_on: '2026-11-14', currency: 'USD',
+      location: 'Home', game: 'NLH', big_blind_minor: '200',
+      player_ids: savedIds, new_player_names: ['Nora', 'Nora'],
+    });
+    const httpState = await httpRes.json() as SessionState;
+    expect(httpRes.status, JSON.stringify(httpState)).toBe(200);
+    expect(httpState.revision).toBe('1');
+    expect(httpState.session).toMatchObject({ name: 'Friday 9-Handed', played_on: '2026-11-14', currency: 'USD', location: 'Home', game: 'NLH', big_blind_minor: '200', started_at: null });
+    expect(httpState.players).toHaveLength(9);
+    expect(httpState.players.map(p => p.display_name)).toEqual(['Player 01', 'Player 02', 'Player 03', 'Player 04', 'Player 05', 'Player 06', 'Player 07', 'Nora', 'Nora']);
+    expect(httpState.players.slice(0, 7).map(p => p.id)).toEqual(savedIds);
+    expect(new Set(httpState.players.map(p => p.id)).size).toBe(9);
+    expect(httpState.entries).toEqual([]);
+    expect(httpState.totals.total_in_minor).toBe('0');
+    expect(httpState.events.map(ev => ev.kind)).toEqual(['created']);
+
+    const opsState = await opOk<SessionState>(owner, 'sessions.create', {
+      op_id: randomUUID(), name: 'Ops 9-Handed', played_on: '2026-11-15', currency: 'JPY',
+      player_ids: savedIds, new_player_names: ['Sam', 'Kai'],
+    });
+    expect(opsState.revision).toBe('1');
+    expect(opsState.players).toHaveLength(9);
+    expect(opsState.players.map(p => p.display_name)).toEqual(['Player 01', 'Player 02', 'Player 03', 'Player 04', 'Player 05', 'Player 06', 'Player 07', 'Sam', 'Kai']);
+    expect(opsState.entries).toEqual([]);
+    expect((await opOk<{ total: number }>(owner, 'players.list', {})).total).toBe(11);
+  });
+
+  it('rolls back the entire transaction and saves nothing when any seat fails', async () => {
+    const owner = await signup();
+    const foreign = await signup();
+    const active = (await opOk<{ player: { id: string } }>(owner, 'players.create', { display_name: 'Maya' })).player.id;
+    const deleted = (await opOk<{ player: { id: string } }>(owner, 'players.create', { display_name: 'Gone' })).player.id;
+    await opOk(owner, 'players.delete', { id: deleted });
+    const foreignPlayer = (await opOk<{ player: { id: string } }>(foreign, 'players.create', { display_name: 'Other' })).player.id;
+    const before = await counts(owner.id);
+
+    const cases: [string, Record<string, unknown>, number, string][] = [
+      ['missing player', { player_ids: [active, randomUUID()], new_player_names: ['NoSave1'] }, 404, 'not_found'],
+      ['deleted player', { player_ids: [active, deleted], new_player_names: ['NoSave2'] }, 404, 'not_found'],
+      ['foreign player', { player_ids: [active, foreignPlayer], new_player_names: ['NoSave3'] }, 404, 'not_found'],
+      ['duplicate player_ids', { player_ids: [active, active], new_player_names: ['NoSave4'] }, 409, 'already_seated'],
+      ['blank new player name', { player_ids: [active], new_player_names: ['ValidNew', '   '] }, 400, 'invalid_request'],
+    ];
+    for (const [label, extra, status, code] of cases) {
+      await opFail(await postSession(owner, { op_id: randomUUID(), name: `Fail ${label}`, played_on: '2026-11-14', currency: 'USD', ...extra }), status, code);
+      expect(await counts(owner.id), label).toEqual(before);
+    }
+
+    // Even a database failure after INSERT INTO game_sessions and INSERT INTO players rolls back every row.
+    const quietApp = createApp(database.pool, { origin, onError: () => {} });
+    const origQuery = pg.Client.prototype.query;
+    let failOnce = true;
+    const spy = vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...args: Parameters<typeof origQuery>) {
+      if (failOnce && typeof args[0] === 'string' && args[0].includes('INSERT INTO session_players')) {
+        failOnce = false;
+        return Promise.reject(new Error('simulated seat write failure'));
+      }
+      return origQuery.apply(this, args);
+    } as typeof origQuery);
+    try {
+      const res = await postSession(owner, {
+        op_id: randomUUID(), name: 'DB Seat Failure', played_on: '2026-11-14', currency: 'USD',
+        player_ids: [active], new_player_names: ['ShouldRollback'],
+      }, quietApp);
+      await opFail(res, 500, 'internal_error');
+    } finally { spy.mockRestore(); }
+    expect(failOnce).toBe(false);
+    expect(await counts(owner.id)).toEqual(before);
+  });
+
+  it('replays retries idempotently across sequential, concurrent, and /api/ops calls without creating a second game or duplicate players', async () => {
+    const owner = await signup();
+    const savedIds: string[] = [];
+    for (let i = 1; i <= 7; i++) {
+      savedIds.push((await opOk<{ player: { id: string } }>(owner, 'players.create', { display_name: `Seat ${i}` })).player.id);
+    }
+
+    const opId = randomUUID();
+    const payload = {
+      op_id: opId, name: 'Retry 9-Handed', played_on: '2026-11-14', currency: 'USD',
+      player_ids: savedIds, new_player_names: ['Nora', 'Sam'],
+    };
+    const [firstRes, secondRes] = await Promise.all([postSession(owner, payload), postSession(owner, payload)]);
+    const firstText = await firstRes.text();
+    const secondText = await secondRes.text();
+    expect(firstRes.status, firstText).toBe(200);
+    expect(secondRes.status, secondText).toBe(200);
+    expect(secondText).toBe(firstText);
+
+    const replayRes = await postSession(owner, payload);
+    expect(replayRes.status).toBe(200);
+    expect(await replayRes.text()).toBe(firstText);
+    const created = JSON.parse(firstText) as SessionState;
+    expect(created.players).toHaveLength(9);
+
+    await opFail(await postSession(owner, { ...payload, new_player_names: ['Nora', 'Different'] }), 409, 'idempotency_mismatch');
+    expect(await counts(owner.id)).toEqual({ sessions: 1, players: 9, seats: 9, events: 1, idempotency: 1 });
+
+    const opsOpId = randomUUID();
+    const opsPayload = { op_id: opsOpId, name: 'Ops Retry', played_on: '2026-11-15', currency: 'USD', player_ids: savedIds, new_player_names: ['Alex', 'June'] };
+    const opsFirst = await opOk<SessionState>(owner, 'sessions.create', opsPayload);
+    const opsSecond = await opOk<SessionState>(owner, 'sessions.create', opsPayload);
+    expect(opsSecond).toEqual(opsFirst);
+    expect(opsFirst.players).toHaveLength(9);
+    await opFail(await callOp(owner, 'sessions.create', { ...opsPayload, player_ids: savedIds.slice(0, 6) }), 409, 'idempotency_mismatch');
+    expect(await counts(owner.id)).toEqual({ sessions: 2, players: 11, seats: 18, events: 2, idempotency: 2 });
+  });
+});

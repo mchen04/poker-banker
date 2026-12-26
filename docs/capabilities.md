@@ -13,7 +13,7 @@ Poker Banker records poker amounts only; cash, Venmo, and Zelle remain payment l
 | `poker sessions list` | read | `GET /api/sessions` | Read (`read`) | — |
 | `poker sessions deleted` | read | `GET /api/sessions/deleted` | Read (`read`) | — |
 | `poker sessions get` | read | `GET /api/sessions/:id` | Read (`read`) | — |
-| `poker sessions create` | mutation | `POST /api/sessions` | Approval (`propose`) | Soft-delete game |
+| `poker sessions create` | mutation | `POST /api/sessions` | Approval (`propose`) | Soft-delete game (+ new players) |
 | `poker sessions update` | mutation | `PATCH /api/sessions/:id` | Approval (`propose`) | Restore prior fields + event |
 | `poker sessions start` | mutation | `POST /api/sessions/:id/start` | Approval (`propose`) | Restore unset start + event |
 | `poker sessions timing` | mutation | `PATCH /api/sessions/:id/timing` | Approval (`propose`) | Restore prior times + event |
