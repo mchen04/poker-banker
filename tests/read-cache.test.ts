@@ -383,4 +383,74 @@ describe('shared banker-scoped read cache and snapshot mirror', () => {
       { id: 'p2', display_name: 'Leo', cumulative: [{ currency: 'USD', result_minor: '500' }], outstanding: [] },
     ]);
   });
+
+  // Intent: zero-balance outstanding currency rows from GET /api/players?q= normalize to [] so post-reload prefetch
+  // matches players seeded by syncSessionStateToCache and skips spurious poker-banker-cache readwrite transactions.
+  it('omits zero-balance outstanding rows when normalizing players-roster so unchanged prefetch skips IndexedDB writes', async () => {
+    vi.resetModules();
+    const idb = dualIndexedDb({
+      entries: [
+        { key: 'banker-a/sessions', banker_id: 'banker-a', resource: 'sessions', value: { sessions: [], next: null, nextKnown: true }, updated_at: 100 },
+        { key: 'banker-a/open-sessions', banker_id: 'banker-a', resource: 'open-sessions', value: [], updated_at: 100 },
+        { key: 'banker-a/roster-minimal', banker_id: 'banker-a', resource: 'roster-minimal', value: [{ id: 'p1', display_name: 'Maya' }], updated_at: 100 },
+        {
+          key: 'banker-a/players-roster',
+          banker_id: 'banker-a',
+          resource: 'players-roster',
+          value: [{ id: 'p1', display_name: 'Maya', cumulative: [], outstanding: [] }],
+          updated_at: 100,
+        },
+        { key: 'banker-a/suggestions', banker_id: 'banker-a', resource: 'suggestions', value: { locations: [], games: [] }, updated_at: 100 },
+      ],
+    });
+    vi.stubGlobal('indexedDB', idb.factory);
+    vi.stubGlobal('window', eventWindow());
+    const data = await import('../src/client/data');
+    await data.hydrateBankerMirror('banker-a');
+
+    expect(data.normalizeRosterPlayers([
+      {
+        id: 'p1',
+        display_name: 'Maya',
+        cumulative: [{ currency: 'USD', result_minor: '0' }],
+        outstanding: [
+          { currency: 'EUR', owed_to_banker_minor: '0', owed_by_banker_minor: '0' },
+          { currency: 'USD', owed_to_banker_minor: '5000', owed_by_banker_minor: '0' },
+        ],
+      },
+    ])).toEqual([
+      {
+        id: 'p1',
+        display_name: 'Maya',
+        cumulative: [{ currency: 'USD', result_minor: '0' }],
+        outstanding: [{ currency: 'USD', owed_to_banker_minor: '5000', owed_by_banker_minor: '0' }],
+      },
+    ]);
+
+    const txBeforePrefetch = idb.transactions.length;
+    await data.prefetchBankerCaches('banker-a', {
+      bankerId: 'banker-a',
+      isCurrent: () => true,
+      async api<T>(path: string): Promise<T> {
+        if (path === '/api/sessions?q=') return { sessions: [], next: null } as T;
+        if (path === '/api/sessions?status=open') return { sessions: [], next: null } as T;
+        if (path === '/api/players?minimal=1') return { players: [{ id: 'p1', display_name: 'Maya' }] } as T;
+        if (path === '/api/players?q=') {
+          return {
+            players: [{
+              id: 'p1',
+              display_name: 'Maya',
+              cumulative: [],
+              outstanding: [{ currency: 'USD', owed_to_banker_minor: '0', owed_by_banker_minor: '0' }],
+            }],
+          } as T;
+        }
+        if (path === '/api/suggestions') return { locations: [], games: [] } as T;
+        throw new Error(`Unexpected path ${path}`);
+      },
+    }, { force: true });
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    expect(idb.transactions.slice(txBeforePrefetch)).toEqual([]);
+  });
 });
