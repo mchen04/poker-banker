@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from './fixtures';
-import { addPlayer, createAccount, menu, money, newSession, openMoney, share } from './helpers';
+import { addPlayer, createAccount, menu, money, newSession, openMoney, openSessions, share } from './helpers';
 
 async function rows(page: Page) {
   return page.locator('.players > .player-card').evaluateAll(cards => cards.map(card => {
@@ -170,4 +170,90 @@ test('a long single-word name moves the amount below instead of breaking mid-wor
     const single = await page.getByTestId(`player-${singleWord.id}`).locator('strong[title]').evaluate(element => { const range = document.createRange(); range.selectNodeContents(element); return { lines: range.getClientRects().length, below: element.closest('.player-card')!.classList.contains('amount-below') }; });
     expect(single.lines, `at ${width}`).toBe(1);
   }
+});
+
+test('returning from 200% text zoom resets FitText sizes on Table, hidden Activity tabs, and Viewer', async ({ page, browser, baseURL }) => {
+  await page.setViewportSize({ width: 393, height: 852 });
+  await createAccount(page);
+  await newSession(page, 'Zoom reset');
+  const justin = await addPlayer(page, 'Mobile Justin');
+  const alexandra = await addPlayer(page, 'Mobile Alexandra Montgomery-Vanderbilt the Third');
+  const sam = await addPlayer(page, 'Mobile Sam');
+  const priya = await addPlayer(page, 'Mobile Priya');
+
+  await money(page, justin.id, '100');
+  await money(page, alexandra.id, '123456789.99', { method: 'venmo' });
+  await money(page, sam.id, '50', { paid: false });
+  await money(page, priya.id, '200', { method: 'zelle' });
+  await money(page, alexandra.id, '123456789.99', { kind: 'Record payment', paid: true });
+  await money(page, justin.id, '350', { kind: 'Cash out', paid: true });
+  await money(page, priya.id, '350', { kind: 'Cash out' });
+
+  const zoomCycle = async (target: Page) => {
+    await target.evaluate(async () => {
+      const root = document.documentElement;
+      const previous = root.style.fontSize;
+      const style = document.createElement('style');
+      style.textContent = '*{line-height:1.5!important;letter-spacing:.12em!important;word-spacing:.16em!important} p{margin-bottom:2em!important}';
+      document.head.append(style);
+      root.style.fontSize = '32px';
+      document.body.style.width = 'calc(100% - 8px)';
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      document.body.style.width = '';
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      style.remove();
+      root.style.fontSize = previous;
+      document.body.style.width = 'calc(100% - 8px)';
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      document.body.style.width = '';
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+  };
+  const oversized = (target: Page) => target.evaluate(() => [...document.querySelectorAll<HTMLElement>('.fit-text')].map(element => {
+    const inline = element.style.fontSize;
+    if (!inline) return null;
+    element.style.fontSize = '';
+    const base = Number.parseFloat(getComputedStyle(element).fontSize);
+    element.style.fontSize = inline;
+    const fitted = Number.parseFloat(inline);
+    return fitted > base + 0.5 ? `${(element.textContent ?? '').slice(0, 24)} ${fitted}px > ${base}px` : null;
+  }).filter(Boolean));
+
+  for (const [width, height] of [[393, 852], [320, 568]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(150);
+    await zoomCycle(page);
+    await expect.poll(() => oversized(page), { message: `table at ${width}px` }).toEqual([]);
+    const sizes = await page.locator('.players .player-position, .players .player-balance').evaluateAll(nodes => nodes.map(node => ({
+      text: node.textContent,
+      inline: (node as HTMLElement).style.fontSize,
+      computed: Number.parseFloat(getComputedStyle(node).fontSize),
+      expectedMax: node.classList.contains('player-balance') ? 13.5 : 17.5,
+      wrapped: node.classList.contains('fit-wrap'),
+    })));
+    for (const item of sizes) {
+      expect(item.computed, `${item.text} at ${width}px`).toBeLessThanOrEqual(item.expectedMax);
+      expect(item.wrapped, `${item.text} fit-wrap at ${width}px`).toBe(false);
+    }
+  }
+
+  await page.setViewportSize({ width: 393, height: 852 });
+  await openSessions(page, 'table');
+  await zoomCycle(page);
+  await expect.poll(() => oversized(page), { message: 'hidden Table Activity tab while on Sessions' }).toEqual([]);
+  await page.getByRole('button', { name: 'Back to table', exact: true }).click();
+
+  const link = await share(page);
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, baseURL, viewport: { width: 393, height: 852 }, locale: 'en-US', timezoneId: 'UTC' });
+  try {
+    const viewer = await context.newPage();
+    await viewer.goto(link);
+    await expect(viewer.getByText(/View only ·/)).toBeVisible();
+    for (const [width, height] of [[393, 852], [320, 568]] as const) {
+      await viewer.setViewportSize({ width, height });
+      await viewer.waitForTimeout(150);
+      await zoomCycle(viewer);
+      await expect.poll(() => oversized(viewer), { message: `viewer at ${width}px` }).toEqual([]);
+    }
+  } finally { await context.close(); }
 });
