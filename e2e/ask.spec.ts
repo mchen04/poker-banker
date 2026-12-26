@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import { test as base, expect } from '@playwright/test';
 import { ownedMain } from '../scripts/owned-command';
-import { closeOwnedServer } from '../scripts/close-server';
+import { closeOwnedServer, trackOwnedServer } from '../scripts/close-server';
 import { playwrightBrowserLaunchOptions, spawnOwned } from '../scripts/owned-process';
 import { addPlayer, call, current, money, newSession, newContextLike, password, share, signOut, workerReady, workspaceReady } from './helpers';
 import { buildRelease } from './global-setup';
@@ -50,7 +50,7 @@ const test = base.extend<{ askEnv: AskFixture }>({
     let routerDown = false;
     let handler: FakeRouterHandler = (_req, _body, res) => finishSse(res, textTurn('Ready to help.'));
     const openResponses = new Set<ServerResponse>();
-    const router = createHttpServer(async (req, res) => {
+    const router = trackOwnedServer(createHttpServer(async (req, res) => {
       openResponses.add(res);
       res.once('close', () => openResponses.delete(res));
       if (req.url === '/v1/models') {
@@ -61,7 +61,7 @@ const test = base.extend<{ askEnv: AskFixture }>({
       if (routerDown) { res.writeHead(503, { 'content-type': 'application/json' }); res.end('{"error":"down"}'); return; }
       const raw = await new Promise<string>(resolve => { let s = ''; req.on('data', c => { s += String(c); }); req.on('end', () => resolve(s)); });
       await handler(req, raw ? JSON.parse(raw) as Record<string, unknown> : {}, res);
-    });
+    }));
     await new Promise<void>(r => router.listen(0, '127.0.0.1', r));
     owner.addCleanup('Close fake router', 'pool', () => {
       for (const r of openResponses) { try { r.end(); } catch {} }
@@ -83,6 +83,8 @@ const test = base.extend<{ askEnv: AskFixture }>({
     });
     await use({ baseURL: `https://127.0.0.1:${port}`, allowedUser, setRouter: next => { handler = next; }, setRouterDown: down => { routerDown = down; } });
   }),
+  // Bind baseURL to askEnv so Playwright closes page and context before stopping the owned server, matching e2e/fixtures.ts.
+  baseURL: async ({ askEnv }, use) => { await use(askEnv.baseURL); },
 });
 
 async function signUpNamed(page: Page, baseURL: string, username: string) {

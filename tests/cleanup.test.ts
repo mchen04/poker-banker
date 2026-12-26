@@ -3,6 +3,7 @@ import { cleanupTestProcesses, ownedGroupIds, spawn } from './processes';
 import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
+import { connect as connectTls } from 'node:tls';
 import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { afterAll, expect, it } from 'vitest';
@@ -86,6 +87,38 @@ for (const method of ['ipc', 'signal', 'startup'] as const) it(`cleans database 
     expect(output).not.toContain('terminating connection due to administrator command');
     expect(await scratch()).toEqual(before);
   } finally { if (child.exitCode === null && child.signalCode === null) await stopOwnedProcess(child); }
+});
+it('stops the owned HTTPS e2e server cleanly without SIGKILL when a client holds an unused preconnected TLS socket', async ({ signal }) => {
+  const before = await scratch();
+  const port = await availablePort();
+  const child = spawn(process.execPath, ['--import', 'tsx', 'scripts/e2e-server.ts'], { env: { ...process.env, PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+  let output = '';
+  child.stdout!.on('data', chunk => { output += String(chunk); });
+  child.stderr!.on('data', chunk => { output += String(chunk); });
+  let spareTls: ReturnType<typeof connectTls> | undefined;
+  let keepAliveTls: ReturnType<typeof connectTls> | undefined;
+  try {
+    await ready(child, () => output, signal);
+    spareTls = connectTls({ host: '127.0.0.1', port, rejectUnauthorized: false });
+    keepAliveTls = connectTls({ host: '127.0.0.1', port, rejectUnauthorized: false });
+    spareTls.on('error', () => {});
+    keepAliveTls.on('error', () => {});
+    await Promise.all([
+      new Promise<void>(resolve => spareTls!.once('secureConnect', resolve)),
+      new Promise<void>(resolve => keepAliveTls!.once('secureConnect', resolve)),
+    ]);
+    keepAliveTls.write('GET /api/auth/me HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n');
+    await once(keepAliveTls, 'data', { signal: AbortSignal.timeout(5000) });
+    await stopOwnedProcess(child);
+    expect(child.exitCode).toBe(0);
+    expect(output).not.toContain('Local server shutdown failed');
+    expect(output).not.toContain('E2E shutdown failed');
+    expect(await scratch()).toEqual(before);
+  } finally {
+    spareTls?.destroy();
+    keepAliveTls?.destroy();
+    if (child.exitCode === null && child.signalCode === null) await stopOwnedProcess(child);
+  }
 });
 it('cleans database and TLS scratch when the HTTP listener cannot start', async () => {
   const before = await scratch(); const server = createServer();
