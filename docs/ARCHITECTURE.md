@@ -181,7 +181,7 @@ GET  /api/suggestions            -> {locations[], games[]}
 
 POST /api/ops/:op                {op_id?, ...input} -> op result (shared banker domain registry: sessions, seats, entries, players, suggestions, proposals; keyset paging via limit/page_token with total, has_more, next_page_token; source='assistant' refuses mutations except proposals.create, runs reads in REPEATABLE READ READ ONLY, and replaces share_token with sharing_enabled; see docs/proposals.md for multi-step approval semantics)
 
-POST /api/chat/stream            {message, turn_id?} -> SSE stream (dedicated 300 s handler; gated behind ASK_ENABLED, ASK_ALLOWED_BANKERS allowlist, and daily cap)
+POST /api/chat/stream            {message, turn_id?} -> SSE stream (dedicated 300 s handler; on by default when MROUTER_URL + MROUTER_PASSWORD are set, hidden and 503 not_configured when unset; gated by ASK_ALLOWED_BANKERS allowlist and ASK_DAILY_CAP; see docs/chat.md and docs/security.md)
 POST /api/chat/stop              {turn_id} -> {turn_id, status, stop_requested} (durable per-banker chat-stop:<turn_id> marker)
 GET  /api/chat/history           ?limit=&page_token= -> {messages[], total, has_more, next_page_token, note}
 POST /api/chat/clear             {} -> {deleted_messages} (refuses 409 while a turn is running)
@@ -257,6 +257,7 @@ Money input is normalized as a string, never a float. Currency-appropriate symbo
 1. Create the Neon project and set `DATABASE_URL` and `DATABASE_URL_UNPOOLED` in Vercel's encrypted project env. Sessions are random tokens checked against the database, so no signing secret exists.
 2. Run `pnpm db:migrate` against the unpooled URL. Migrations are forward-only, numbered SQL files, each in a transaction, recorded in `schema_migrations`, and safe to rerun.
 3. Deploy the build that needs the new schema. Each migration must also work with the previous release, so a migration lands before its code.
+4. To enable Ask for allowlisted bankers on Vercel, set `MROUTER_URL`, encrypted `MROUTER_PASSWORD`, `ASK_ALLOWED_BANKERS`, and optional `ASK_DAILY_CAP` (default `50`). While `MROUTER_URL` or `MROUTER_PASSWORD` is unset, Ask stays hidden and returns `503 not_configured`. See [chat](chat.md) and [security](security.md).
 
 ## Payments, timing and reports
 

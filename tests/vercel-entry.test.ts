@@ -104,7 +104,7 @@ it('routes /api/chat/stream with maxDuration 300 in vercel.json and serves SSE t
       } finally { try { await Promise.all(pools.map(p => withShutdownDeadline('Vercel stream pool shutdown', () => p.end()))); } finally { pg.Pool = Pool; } }
       console.log(JSON.stringify({ ...out, poolsEnded: pools.length > 0 && pools.every(p => p.ended) })); process.exit(0);
     `, signup.cookie!.split(';')[0]!, signup.body.banker!.id], {
-      env: { ...process.env, DATABASE_URL: database.pool.options.connectionString, APP_ORIGIN: origin, VERCEL: '1', ASK_ENABLED: 'true', ASK_ALLOWED_BANKERS: username, MROUTER_URL: `http://127.0.0.1:${(router.address() as { port: number }).port}`, MROUTER_PASSWORD: randomUUID() },
+      env: { ...process.env, DATABASE_URL: database.pool.options.connectionString, APP_ORIGIN: origin, VERCEL: '1', ASK_ALLOWED_BANKERS: username, MROUTER_URL: `http://127.0.0.1:${(router.address() as { port: number }).port}`, MROUTER_PASSWORD: randomUUID() },
       timeout: 8000,
     });
     const r = JSON.parse(stdout) as { unauth: number; status: number; ct: string; banker: string; body: string; poolsEnded: boolean };
@@ -112,5 +112,21 @@ it('routes /api/chat/stream with maxDuration 300 in vercel.json and serves SSE t
     expect(r.ct).toContain('text/event-stream');
     expect(r.body).toContain('event: start');
     expect(r.body).toContain('event: done');
+
+    const { stdout: unconfOut } = await execute(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+      import pg from 'pg'; import { withShutdownDeadline } from './scripts/owned-process.ts';
+      const pools = [], Pool = pg.Pool; pg.Pool = class extends Pool { constructor(...a) { super(...a); pools.push(this); } };
+      let out;
+      try {
+        const entry = await import('./api/chat/stream.ts');
+        const res = await entry.POST(new Request('${origin}/api/chat/stream', { method: 'POST', headers: { origin: '${origin}', 'content-type': 'application/json', cookie: process.argv[1], 'X-PB-Expected-Banker-ID': process.argv[2] }, body: '{"message":"hi"}' }));
+        out = { status: res.status, body: await res.json() };
+      } finally { try { await Promise.all(pools.map(p => withShutdownDeadline('Vercel stream pool shutdown', () => p.end()))); } finally { pg.Pool = Pool; } }
+      console.log(JSON.stringify({ ...out, poolsEnded: pools.length > 0 && pools.every(p => p.ended) })); process.exit(0);
+    `, signup.cookie!.split(';')[0]!, signup.body.banker!.id], {
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, DATABASE_URL: database.pool.options.connectionString, APP_ORIGIN: origin, VERCEL: '1', ASK_ALLOWED_BANKERS: username },
+      timeout: 8000,
+    });
+    expect(JSON.parse(unconfOut)).toMatchObject({ poolsEnded: true, status: 503, body: { error: { code: 'not_configured' } } });
   } finally { await new Promise<void>(resolve => router.close(() => resolve())); }
 }, 15000);

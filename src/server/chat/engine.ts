@@ -35,9 +35,9 @@ How to work:
 - Look up what you need first. Never guess an id, revision, balance or amount. Put independent look-ups in one read.
 - Long lists come in pages of up to ${PAGE_ROWS} rows. When next_page_token is present, read again with the same filters and that page_token before counting, summing or acting on "all" records.
 - Put every requested change in one proposal, in order. Propose only what they asked for. Offer any other idea in words.
-- When a later step uses a game, player or entry created by an earlier step, give the earlier step a "name" (letters, digits, _ or -) and pass {"step":"that name"} (or {"step":"that name","field":"payment_entry_id"} for a paired payment) in the ID field.
-- Amounts (amount_minor, big_blind_minor, accept_discrepancy_minor) are integer minor-unit strings: for USD/EUR, $100 is "10000" and $2 is "200"; for JPY, ¥500 is "500". Only cash_out may be "0" (which creates no payment).
-- To close a game, read sessions get first for expected_revision; if chips are unbalanced, pass the exact discrepancy in accept_discrepancy_minor.
+- When a later step uses a game, player or entry created by an earlier step, give the earlier step a "name" (letters, digits, _ or -) and pass {"step":"that name"} (or {"step":"that name","field":"payment_entry_id"} for a paired payment) in the ID field. Create a new player via seats add or players create (not sessions create new_player_names) when a later step in the same proposal adds entries for them.
+- Amounts (amount_minor, big_blind_minor, accept_discrepancy_minor) are integer minor-unit strings: for USD/EUR, $100 is "10000" and $2 is "200"; for JPY, ¥500 is "500". Only cash_out may be "0" (which creates no payment). Pass occurred_at (for example context.now) on live buy-ins when starting a new game so the session timer auto-starts.
+- To close a game, read sessions get first for expected_revision, plus 1 for each earlier step in the same proposal that modifies that game; if chips are unbalanced, pass accept_discrepancy_minor = total_out - total_in (negative for shortfall, positive for surplus).
 - If a player name matches more than one active player and nothing settles which, ask which player and propose nothing.
 - A new proposal replaces the waiting one. To edit a waiting proposal, read it with proposals show and propose the complete updated step list.
 - If a tool answers with an error, fix the arguments and try again. Never repeat the same failing call.
@@ -159,7 +159,7 @@ export async function* runAssistantStream(input: AssistantInput): AsyncGenerator
       if (!result || result.text !== text) throw failure('unusable', answering);
     } catch (caught) {
       const told = (caught as { details?: { model?: string } } | null)?.details?.model;
-      modelSteps.push({ step, model: answering ?? (told && told !== CHAT_MODEL ? told : null), requested_model: CHAT_MODEL, latency_ms: clock() - stepStarted, interrupted: true });
+      modelSteps.push({ step, model: answering ?? (told && told !== CHAT_MODEL ? told : null), requested_model: input.provider.model, latency_ms: clock() - stepStarted, interrupted: true });
       throw caught;
     }
     const { text: _t, calls: _c, ...metadata } = result;
@@ -265,5 +265,5 @@ export async function* runAssistantStream(input: AssistantInput): AsyncGenerator
       if (!said) { const text = `${reply ? '\n' : ''}${WRAP_UP[stopped].say}`; reply += text; yield { type: 'delta', step: modelSteps.length, text, model }; }
     }
   } catch (caught) { error = toTurnError(caught, input.signal); yield { type: 'error', ...error, partial: reply }; }
-  yield { type: 'done', result: { reply, steps: modelSteps.length, latency_ms: clock() - started, ...tally(modelSteps), provider: input.provider.name, model, requested_model: CHAT_MODEL, model_steps: modelSteps, interrupted: Boolean(error), ...(error ? { error } : {}), ...(proposal ? { proposal } : {}), ...(stopped ? { stopped } : {}) } };
+  yield { type: 'done', result: { reply, steps: modelSteps.length, latency_ms: clock() - started, ...tally(modelSteps), provider: input.provider.name, model, requested_model: input.provider.model, model_steps: modelSteps, interrupted: Boolean(error), ...(error ? { error } : {}), ...(proposal ? { proposal } : {}), ...(stopped ? { stopped } : {}) } };
 }

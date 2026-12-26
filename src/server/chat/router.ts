@@ -89,7 +89,7 @@ export type RouterConfig = { base: string; password: string; key: string; source
 export type RouterState = { status: Map<string, { at: number; value: ProviderStatus }>; refused: Map<string, { until: number }> };
 const SHARED: RouterState = { status: new Map(), refused: new Map() };
 export const createRouterState = (): RouterState => ({ status: new Map(), refused: new Map() });
-export type RouterProviderOptions = { env?: Readonly<Record<string, string | undefined>>; fetch?: typeof fetch; log?: (line: string) => void; now?: () => number; state?: RouterState };
+export type RouterProviderOptions = { env?: Readonly<Record<string, string | undefined>>; fetch?: typeof fetch; log?: (line: string) => void; now?: () => number; state?: RouterState; model?: string };
 
 function envPair(env: Readonly<Record<string, string | undefined>>, canonical: string, alias: string) {
   if (env[canonical] !== undefined && env[alias] !== undefined && env[canonical] !== env[alias]) throw configError(`Ask isn't set up: ${canonical} and ${alias} conflict.`);
@@ -125,13 +125,13 @@ const errorCodeOf = (body: string) => { try { const c = (JSON.parse(body) as { e
 
 export class RouterProvider implements ChatProvider {
   readonly name = 'router' as const;
-  readonly model = CHAT_MODEL;
+  readonly model: string;
   private readonly env: Readonly<Record<string, string | undefined>>; private readonly fetch: typeof fetch;
   private readonly log: (line: string) => void; private readonly now: () => number; private readonly state: RouterState;
-  constructor(opts: RouterProviderOptions = {}) { this.env = opts.env ?? process.env; this.fetch = opts.fetch ?? fetch; this.log = opts.log ?? (l => console.warn(l)); this.now = opts.now ?? Date.now; this.state = opts.state ?? SHARED; }
+  constructor(opts: RouterProviderOptions = {}) { this.model = opts.model ?? CHAT_MODEL; this.env = opts.env ?? process.env; this.fetch = opts.fetch ?? fetch; this.log = opts.log ?? (l => console.warn(l)); this.now = opts.now ?? Date.now; this.state = opts.state ?? SHARED; }
   private report(where: string, error: ApiError) { const d = error.details as RouterErrorDetails | undefined; this.log(JSON.stringify({ event: 'chat_router_error', where, reason: d?.reason, status: d?.router_status, code: d?.router_code, request_id: d?.request_id })); }
   private async send(cfg: RouterConfig, pathname: string, init: RequestInit, timeout: number, signal?: AbortSignal): Promise<Response> {
-    if ((this.state.refused.get(cfg.key)?.until ?? 0) > this.now()) throw failure('router_auth', CHAT_MODEL);
+    if ((this.state.refused.get(cfg.key)?.until ?? 0) > this.now()) throw failure('router_auth', this.model);
     try {
       return await this.fetch(`${cfg.base}${pathname}`, {
         ...init, headers: { ...(init.headers as Record<string, string>), authorization: `Bearer ${cfg.password}` },
@@ -139,7 +139,7 @@ export class RouterProvider implements ChatProvider {
       });
     } catch (error) {
       if (signal?.aborted) throw new ApiError(409, 'aborted', 'Stopped.');
-      throw failure((error as Error)?.name === 'TimeoutError' || (error as Error)?.name === 'AbortError' ? 'timeout' : 'unreachable', CHAT_MODEL);
+      throw failure((error as Error)?.name === 'TimeoutError' || (error as Error)?.name === 'AbortError' ? 'timeout' : 'unreachable', this.model);
     }
   }
   private async refusal(cfg: RouterConfig, response: Response): Promise<ApiError> {
@@ -147,18 +147,18 @@ export class RouterProvider implements ChatProvider {
     const kind = classify(response.status, code, response.headers.get('x-router-error-source')).kind, retryAfter = response.headers.get('retry-after');
     if (response.status === 401) this.state.refused.set(cfg.key, { until: Infinity });
     else if (code === 'auth_backoff' || code === 'source_blocked') this.state.refused.set(cfg.key, { until: this.now() + (retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) : 3600) * 1000 });
-    return failure(kind, CHAT_MODEL, { status: response.status, code, requestId: requestIdOf(response), retryAfter });
+    return failure(kind, this.model, { status: response.status, code, requestId: requestIdOf(response), retryAfter });
   }
   async *stream(req: CompletionRequest): AsyncGenerator<ProviderEvent> {
     const started = this.now(), left = (req.deadline ?? started + CALL_TIMEOUT_MS) - started;
-    if (left < MIN_CALL_MS) throw failure('out_of_time', CHAT_MODEL);
+    if (left < MIN_CALL_MS) throw failure('out_of_time', this.model);
     const cfg = loadRouterConfig(this.env);
     const response = await this.send(cfg, '/v1/chat/completions', {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ model: CHAT_MODEL, messages: req.messages, ...(req.tools.length ? { tools: req.tools, tool_choice: req.toolChoice ?? 'auto' } : {}), max_tokens: MAX_OUTPUT_TOKENS, stream: true, stream_options: { include_usage: true } }),
+      body: JSON.stringify({ model: this.model, messages: req.messages, ...(req.tools.length ? { tools: req.tools, tool_choice: req.toolChoice ?? 'auto' } : {}), max_tokens: MAX_OUTPUT_TOKENS, stream: true, stream_options: { include_usage: true } }),
     }, Math.min(left, CALL_TIMEOUT_MS), req.signal);
     if (!response.ok) { const error = await this.refusal(cfg, response); this.report('chat', error); throw error; }
-    if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) throw failure('unusable', CHAT_MODEL);
+    if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) throw failure('unusable', this.model);
     const routerModel = modelOf(response.headers.get('x-router-model'));
     let chunkModel: string | null = null, text = '', finish: string | null = null, done = false, usage: CompletionResponse['usage'] = null, cost: number | null = null;
     const calls = new Map<number, FunctionCall>();
@@ -199,7 +199,7 @@ export class RouterProvider implements ChatProvider {
       }
       const ordered = [...calls].sort(([a], [b]) => a - b).map(([, call]) => call);
       if (!done || !finish || (calls.size && finish !== 'tool_calls') || (!text.trim() && !calls.size) || ordered.some(c => !c.id || !c.function.name) || new Set(ordered.map(c => c.id)).size !== ordered.length) throw failure('unusable', answeredBy());
-      yield { type: 'complete', result: { text, calls: ordered, latency_ms: this.now() - started, model: answeredBy(), requested_model: CHAT_MODEL, router_model: routerModel, chunk_model: chunkModel, usage, cost_usd: cost, request_id: requestIdOf(response) } };
+      yield { type: 'complete', result: { text, calls: ordered, latency_ms: this.now() - started, model: answeredBy(), requested_model: this.model, router_model: routerModel, chunk_model: chunkModel, usage, cost_usd: cost, request_id: requestIdOf(response) } };
     } catch (error) {
       if (req.signal?.aborted) throw new ApiError(409, 'aborted', 'Stopped.');
       if (error instanceof ApiError) throw error;
@@ -209,8 +209,8 @@ export class RouterProvider implements ChatProvider {
   async status(): Promise<ProviderStatus> {
     const checked = new Date(this.now()).toISOString();
     const build = (error: ApiError | null, cfg?: RouterConfig, requestId?: string | null): ProviderStatus => ({
-      online: !error, provider: this.name, model: CHAT_MODEL, ...(cfg ? { config_sources: cfg.sources } : {}),
-      detail: error?.message ?? `Ask is set up with ${CHAT_MODEL}.`, reason: (error?.details as RouterErrorDetails | undefined)?.reason ?? (error ? 'config' : null), request_id: requestId ?? null, checked_at: checked,
+      online: !error, provider: this.name, model: this.model, ...(cfg ? { config_sources: cfg.sources } : {}),
+      detail: error?.message ?? `Ask is set up with ${this.model}.`, reason: (error?.details as RouterErrorDetails | undefined)?.reason ?? (error ? 'config' : null), request_id: requestId ?? null, checked_at: checked,
     });
     let cfg: RouterConfig; try { cfg = loadRouterConfig(this.env); } catch (error) { return build(error as ApiError); }
     if ((this.state.refused.get(cfg.key)?.until ?? 0) > this.now()) return build(failure('router_auth', CHAT_MODEL), cfg);

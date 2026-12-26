@@ -240,7 +240,7 @@ export const sessionOps = {
     input: z.strictObject({
       id: v.id.describe('Open game session UUID'),
       expected_revision: v.revision.describe('Current session revision integer string'),
-      accept_discrepancy_minor: v.signedMinor.optional().describe('Exact signed chip discrepancy in minor units required when unbalanced'),
+      accept_discrepancy_minor: v.signedMinor.optional().describe('Exact signed chip discrepancy (total_out - total_in; negative for shortfall, positive for surplus) in minor units required when unbalanced'),
     }).describe('Parameters for closing a game'),
     run: async ({ db, bankerId, now }, input) => {
       const row = await sessionRow(db, bankerId, input.id, true);

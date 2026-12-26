@@ -71,7 +71,7 @@ const test = base.extend<{ askEnv: AskFixture }>({
     const port = await freePort();
     const child = spawnOwned(owner, process.execPath, ['--import', 'tsx', 'scripts/e2e-server.ts'], {
       detached: true,
-      env: { ...process.env, PORT: String(port), ASK_ENABLED: 'true', ASK_ALLOWED_BANKERS: allowedUser, MROUTER_URL: `http://127.0.0.1:${routerPort}`, MROUTER_PASSWORD: randomUUID() },
+      env: { ...process.env, PORT: String(port), ASK_ALLOWED_BANKERS: allowedUser, MROUTER_URL: `http://127.0.0.1:${routerPort}`, MROUTER_PASSWORD: randomUUID() },
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     });
     let output = '';
@@ -409,6 +409,46 @@ test('handles stale conflict, failed step, expiry, Stop/Continue, lost signal, v
   expect(trace.dump.outbox).toEqual([]);
   expect(trace.dump.snapshots).toEqual([]);
 });
+});
+
+test('keeps Ask hidden and harmless in the browser when MROUTER_URL and MROUTER_PASSWORD are unset', async ({ browser }) => {
+  test.setTimeout(60000);
+  await ownedMain(async owner => {
+    const port = await freePort();
+    const user = `norouter-${randomUUID().slice(0, 8)}`;
+    const childEnv: Record<string, string | undefined> = { ...process.env, PORT: String(port), ASK_ALLOWED_BANKERS: user };
+    delete childEnv.MROUTER_URL; delete childEnv.MICHAEL_ROUTER_URL;
+    delete childEnv.MROUTER_PASSWORD; delete childEnv.MICHAEL_ROUTER_PASSWORD;
+    delete childEnv.MROUTER_PASSWORD_FILE; delete childEnv.MICHAEL_ROUTER_PASSWORD_FILE;
+    const child = spawnOwned(owner, process.execPath, ['--import', 'tsx', 'scripts/e2e-server.ts'], {
+      detached: true, env: childEnv, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    });
+    let output = '';
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error(`Server timeout\n${output}`)), 30000);
+      child.stdout!.on('data', d => { output += String(d); if (output.includes('Poker banker ready at')) { clearTimeout(t); resolve(); } });
+      child.stderr!.on('data', d => { output += String(d); });
+      child.once('exit', c => { clearTimeout(t); reject(new Error(`Server exited ${c}\n${output}`)); });
+    });
+    const baseURL = `https://127.0.0.1:${port}`;
+    const ctx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 393, height: 852 } });
+    try {
+      const p = await ctx.newPage();
+      const banker = await signUpNamed(p, baseURL, user);
+      const nav = p.getByRole('navigation', { name: 'Table navigation', exact: true });
+      await expect(nav.getByRole('button')).toHaveText(['Table', 'Sessions', 'Players']);
+      await p.goto(`${baseURL}/ask`);
+      await workspaceReady(p);
+      await expect(p.getByTestId('ask-screen')).toHaveCount(0);
+      const st = await call<{ enabled: boolean; allowed: boolean; online: boolean; reason: string }>(p, '/chat/status');
+      expect(st).toMatchObject({ enabled: false, allowed: false, online: false, reason: 'not_configured' });
+      const streamRes = await p.request.post(`${baseURL}/api/chat/stream`, {
+        headers: { origin: baseURL, 'content-type': 'application/json', 'X-PB-Expected-Banker-ID': banker.id },
+        data: { message: 'hello' },
+      });
+      expect(streamRes.status()).toBe(503);
+    } finally { await ctx.close(); }
+  });
 });
 
 test('keeps Ask in its slot offline without queueing outbox items and holds PWA reload while streaming', async ({ page, context, askEnv }) => {
