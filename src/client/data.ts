@@ -2,6 +2,7 @@ import { observeServerTime } from './clock';
 import { clearReloadScroll, currentTableScroll } from './scroll';
 import { MAX_MINOR, parseMoney } from '../domain/money';
 import type { SessionState } from '../domain/session';
+import type { ChatMessageRecord } from '../server/chat/service';
 import {
   applyReadCacheBroadcast, byNewestSession, clearBankerReadCache, clearReadCacheMemory, configureReadCache,
   hydrateReadCache, patchPlayersCacheOnRename, type MinimalPlayer, type ReadCacheBroadcast,
@@ -176,6 +177,7 @@ function bumpMirrorMutation(banker: string): void {
 }
 export function clearBankerMirror(banker?: string): void {
   clearReadCacheMemory(banker);
+  clearAskHistory(banker);
   if (!banker) {
     mirrors.clear();
     hydratingMirrors.clear();
@@ -745,7 +747,13 @@ function publicRequest(path: string, method: string): boolean {
   return (method === 'POST' && ['/api/auth/signup', '/api/auth/login', '/api/auth/recover'].includes(path))
     || (method === 'GET' && /^\/api\/view\/[^/?]+(?:\?.*)?$/.test(path));
 }
-export type AccountSessions = { sessions: { id: string; name: string; played_on: string; currency: string; status: string; revision: string }[]; initial_session: SessionState | null; has_deleted_sessions?: boolean };
+export type AccountSessions = {
+  sessions: { id: string; name: string; played_on: string; currency: string; status: string; revision: string }[];
+  initial_session: SessionState | null;
+  has_deleted_sessions?: boolean;
+  ask_allowed?: boolean;
+  ask_history?: ChatMessageRecord[];
+};
 export function discoverAccount(options: { bootstrap?: boolean; session?: string | null } = {}): Promise<{ banker: Banker } & Partial<AccountSessions>> {
   const params = new URLSearchParams();
   if (options.bootstrap) {
@@ -1855,6 +1863,71 @@ export function storedSessionId(bankerId?: string): string | null {
     return value ? value : null;
   } catch { return null; }
 }
+export function storedAskAllowed(bankerId?: string): boolean {
+  if (!bankerId) return false;
+  try { return localStorage.getItem(`pb-ask-${bankerId}`) === '1'; }
+  catch { return false; }
+}
+export function saveAskAllowed(bankerId: string, allowed: boolean): void {
+  if (!bankerId) return;
+  try {
+    if (allowed) localStorage.setItem(`pb-ask-${bankerId}`, '1');
+    else localStorage.removeItem(`pb-ask-${bankerId}`);
+  } catch {}
+}
+// Keep Ask chat history strictly in memory per banker epoch so messages and proposals never persist to IndexedDB or localStorage.
+type AskHistoryEntry = { epoch: number; messages: ChatMessageRecord[]; updatedAt: number };
+const askHistoryMemory = new Map<string, AskHistoryEntry>();
+const askHistoryInFlight = new Map<string, { epoch: number; promise: Promise<ChatMessageRecord[] | undefined> }>();
+export function clearAskHistory(banker?: string): void {
+  if (!banker) {
+    askHistoryMemory.clear();
+    askHistoryInFlight.clear();
+    return;
+  }
+  askHistoryMemory.delete(banker);
+  askHistoryInFlight.delete(banker);
+}
+export function seedAskHistory(banker: string, messages: ChatMessageRecord[], options?: { silent?: boolean }): void {
+  if (!banker || blockedOwners.has(banker)) return;
+  askHistoryMemory.set(banker, { epoch: generation(banker), messages: structuredClone(messages), updatedAt: Date.now() });
+  if (!options?.silent && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(typeof CustomEvent === 'function'
+      ? new CustomEvent('pb-ask-history', { detail: { bankerId: banker } })
+      : new Event('pb-ask-history'));
+  }
+}
+export function peekAskHistory(banker: string): { messages: ChatMessageRecord[]; updatedAt: number } | undefined {
+  if (!banker || blockedOwners.has(banker)) return undefined;
+  const entry = askHistoryMemory.get(banker);
+  if (!entry || entry.epoch !== generation(banker)) return undefined;
+  return { messages: structuredClone(entry.messages), updatedAt: entry.updatedAt };
+}
+export function peekAskHistoryInFlight(banker: string): Promise<ChatMessageRecord[] | undefined> | undefined {
+  if (!banker || blockedOwners.has(banker)) return undefined;
+  const entry = askHistoryInFlight.get(banker);
+  return entry && entry.epoch === generation(banker) ? entry.promise : undefined;
+}
+export function prefetchAskHistory(client: BankerClient): Promise<ChatMessageRecord[] | undefined> {
+  const banker = client.bankerId;
+  if (!banker || !client.isCurrent() || blockedOwners.has(banker)) return Promise.resolve(undefined);
+  const epoch = generation(banker);
+  const existing = askHistoryInFlight.get(banker);
+  if (existing && existing.epoch === epoch) return existing.promise;
+  const promise = client.api<{ messages: ChatMessageRecord[] }>('/api/chat/history?limit=50', 'GET')
+    .then(result => {
+      if (client.isCurrent() && generation(banker) === epoch && !blockedOwners.has(banker)) {
+        seedAskHistory(banker, result.messages);
+        return result.messages;
+      }
+      return undefined;
+    })
+    .finally(() => {
+      if (askHistoryInFlight.get(banker)?.promise === promise) askHistoryInFlight.delete(banker);
+    });
+  askHistoryInFlight.set(banker, { epoch, promise });
+  return promise;
+}
 export function clearStoredBanker(bankerId?: string): void {
   let storedId: string | undefined;
   let corrupt = false;
@@ -1872,6 +1945,7 @@ export function clearStoredBanker(bankerId?: string): void {
       if (localStorage.getItem('pb-pending-codes')?.startsWith(`${bankerId}/`)) localStorage.removeItem('pb-pending-codes');
       localStorage.removeItem(`pb-session-${bankerId}`);
       localStorage.removeItem(`pb-display-${bankerId}`);
+      localStorage.removeItem(`pb-ask-${bankerId}`);
     }
     if (corrupt || (bankerId && (!storedId || storedId === bankerId))) localStorage.removeItem('pb-display');
   } catch {}

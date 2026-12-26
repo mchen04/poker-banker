@@ -1,13 +1,13 @@
 import { Activity, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { captureVisibleTableAnchor, currentTableScroll, prepareReloadScrollRestoration, readReloadScroll, rememberTableScroll, saveReloadScroll, setAppSheetOpen, sheetSessionActive } from './scroll';
 import type { SessionState } from '../domain/session';
-import { bankerClient, beginReadCacheFetch, blockBankerWork, clearBankerData, clearBankerMirror, clearBankerSnapshots, clearColdBoot, clearStoredBanker, commitReadCacheFetch, deleteSnapshot, deleteViewerSnapshot, discoverAccount, discardItem, draftKey, draftSaveFailed, enqueuedAt, evictSessionFromCache, hydrateBankerMirror, isDraftSubmissionInFlight, isMirrorHydrated, isProvenNotApplied, newerSnapshot, normalizeSessionSummary, outboxUncertain, invalidateBankerWork, listDeletedSessions, listOutbox, listRecoveredDrafts, listSubmittedDrafts, listSnapshots, patchPlayersCacheOnRestore, patchRenamedPlayer, peekBankerWork, peekColdBoot, peekOutbox, peekRecoveredDrafts, peekSnapshot, peekSubmittedDrafts, pendingNoticeDelay, pollSession, prefetchBankerCaches, readBankerWork, readDraft, readSnapshot, readViewerSnapshot, renamePlayerInSessionState, replaySubmittedDraft, requestPersistence, resumeBankerWork, retryItem, seedSessionsFromBootstrap, SESSIONS_CACHE_KEY, storeSnapshot, storedBanker, storedBankerId, storedSessionId, storeViewerSnapshot, syncOutbox, syncSessionStateToCache, verifyBankerWork, warmStorage, type AccountSessions, type Banker, type BankerWork, type ColdBootState, type DraftCursor, type MinimalPlayer, type OutboxItem, type SubmittedDraft } from './data';
+import { bankerClient, beginReadCacheFetch, blockBankerWork, clearAskHistory, clearBankerData, clearBankerMirror, clearBankerSnapshots, clearColdBoot, clearStoredBanker, commitReadCacheFetch, deleteSnapshot, deleteViewerSnapshot, discoverAccount, discardItem, draftKey, draftSaveFailed, enqueuedAt, evictSessionFromCache, hydrateBankerMirror, isDraftSubmissionInFlight, isMirrorHydrated, isProvenNotApplied, newerSnapshot, normalizeSessionSummary, outboxUncertain, invalidateBankerWork, listDeletedSessions, listOutbox, listRecoveredDrafts, listSubmittedDrafts, listSnapshots, patchPlayersCacheOnRestore, patchRenamedPlayer, peekAskHistory, peekBankerWork, peekColdBoot, peekOutbox, peekRecoveredDrafts, peekSnapshot, peekSubmittedDrafts, pendingNoticeDelay, pollSession, prefetchAskHistory, prefetchBankerCaches, readBankerWork, readDraft, readSnapshot, readViewerSnapshot, renamePlayerInSessionState, replaySubmittedDraft, requestPersistence, resumeBankerWork, retryItem, saveAskAllowed, seedAskHistory, seedSessionsFromBootstrap, SESSIONS_CACHE_KEY, storeSnapshot, storedAskAllowed, storedBanker, storedBankerId, storedSessionId, storeViewerSnapshot, syncOutbox, syncSessionStateToCache, verifyBankerWork, warmStorage, type AccountSessions, type Banker, type BankerWork, type ColdBootState, type DraftCursor, type MinimalPlayer, type OutboxItem, type SubmittedDraft } from './data';
 import { TableNavigation, useShellClearance } from './views/Navigation';
 import { usePwaUpdate } from './pwa';
 import { createSessionRefresh } from './session-refresh';
 import { autoStartedTimer, retainedTimerAfterUndo } from './undo-timing';
 import { Auth, AuthBrand, type PendingRecoveryCodes } from './views/Auth';
-import type { ChatStatus } from './views/Ask';
+import { AskScreen, type ChatStatus } from './views/Ask';
 import type { ProposalMutationOutcome } from './views/AskReview';
 import { PlayersScreen } from './views/Players';
 import { AddPlayerSheet, ChoosePlayerSheet, playerLabels } from './views/Seats';
@@ -33,7 +33,6 @@ const loadPhotoCashout = () => {
   return photoCashoutPromise;
 };
 const LazyPhotoCashout = lazy(loadPhotoCashout);
-const LazyAsk = lazy(() => import('./views/Ask').then(module => ({ default: module.AskScreen })));
 
 type UndoSave = { bankerId: string; sessionId: string; entryId: string; revision: string; opId: string; timerStartedAt: string | null };
 type PendingRestore = RestoreUndo & { bankerId: string; opId: string };
@@ -65,6 +64,8 @@ export function App() {
   if (initialBoot.current === undefined) initialBoot.current = peekColdBoot();
   const bootBanker = !viewerToken && initialBoot.current?.kind === 'banker' ? initialBoot.current : null;
   const bootViewer = viewerToken && initialBoot.current?.kind === 'viewer' && initialBoot.current.token === viewerToken ? initialBoot.current : null;
+  const bootAskAllowed = Boolean(bootBanker && storedAskAllowed(bootBanker.banker.id));
+  const initialAskRoute = useRef(!viewerToken && /^\/ask\/?$/.test(location.pathname));
   const [banker, setBanker] = useState<Banker | null>(() => bootBanker?.banker ?? null);
   const [booting, setBooting] = useState(() => !viewerToken && !bootBanker);
   const [authPending, setAuthPending] = useState(() => !viewerToken);
@@ -86,10 +87,10 @@ export function App() {
   const [formsRevision, setFormsRevision] = useState(0);
   const [sheet, setSheet] = useState<SheetState>(null);
   const [childDialog, setChildDialog] = useState(false);
-  const [screen, setScreen] = useState<'workspace' | 'sessions' | 'ask' | 'players'>('workspace');
+  const [screen, setScreen] = useState<'workspace' | 'sessions' | 'ask' | 'players'>(() => (bootAskAllowed && initialAskRoute.current ? 'ask' : 'workspace'));
   const [sessionsReturn, setSessionsReturn] = useState<'workspace' | 'ask' | 'players'>('workspace');
   const [askStatus, setAskStatus] = useState<ChatStatus | null>(null);
-  const [askAllowed, setAskAllowed] = useState(false);
+  const [askAllowed, setAskAllowed] = useState(bootAskAllowed);
   const [askStatusRound, setAskStatusRound] = useState(0);
   const [askBusy, setAskBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -106,9 +107,8 @@ export function App() {
   const reloadScrollDone = useRef(false);
   const restoringReloadScroll = useRef(false);
   const [visitedSessions, setVisitedSessions] = useState(false);
-  const [visitedAsk, setVisitedAsk] = useState(false);
+  const [visitedAsk, setVisitedAsk] = useState(() => bootAskAllowed && initialAskRoute.current);
   const [visitedPlayers, setVisitedPlayers] = useState(false);
-  const initialAskRoute = useRef(!viewerToken && /^\/ask\/?$/.test(location.pathname));
   const tableVisibleRef = useRef(Boolean(viewerToken) || screen === 'workspace');
   tableVisibleRef.current = Boolean(viewerToken) || screen === 'workspace';
   const sessionRefresher = useRef<ReturnType<typeof createSessionRefresh> | null>(null);
@@ -520,6 +520,20 @@ export function App() {
       const selected = saved ?? initial?.session.id ?? rows?.[0]?.id ?? null;
       if (selected) { chosen.current = selected; setSessionId(selected); }
     }
+    const hasServerAsk = typeof bootstrap?.ask_allowed === 'boolean';
+    const nextAskAllowed = hasServerAsk ? bootstrap.ask_allowed! : storedAskAllowed(account.id);
+    if (hasServerAsk) saveAskAllowed(account.id, nextAskAllowed);
+    if (nextAskAllowed && Array.isArray(bootstrap?.ask_history)) seedAskHistory(account.id, bootstrap.ask_history);
+    setAskAllowed(nextAskAllowed);
+    if (nextAskAllowed && initialAskRoute.current) {
+      initialAskRoute.current = false;
+      setVisitedAsk(true);
+      setScreen('ask');
+    } else if (hasServerAsk && !nextAskAllowed && (initialAskRoute.current || /^\/ask\/?$/.test(location.pathname))) {
+      initialAskRoute.current = false;
+      setScreen('workspace');
+      history.replaceState(null, '', chosen.current ? `/?session=${encodeURIComponent(chosen.current)}` : '/');
+    }
     if (rows) {
       seedSessionsFromBootstrap(account.id, rows);
       if (rows.length > 0) {
@@ -635,6 +649,28 @@ export function App() {
             setState(fallbackSnap); current.current = fallbackSnap;
           } else {
             setState(null); current.current = null;
+          }
+        }
+        if (typeof result.ask_allowed === 'boolean') {
+          saveAskAllowed(result.banker.id, result.ask_allowed);
+          if (result.ask_allowed) {
+            if (Array.isArray(result.ask_history)) seedAskHistory(result.banker.id, result.ask_history);
+            setAskAllowed(true);
+            if (initialAskRoute.current) {
+              initialAskRoute.current = false;
+              setVisitedAsk(true);
+              setScreen('ask');
+            }
+          } else {
+            clearAskHistory(result.banker.id);
+            setAskStatus(null);
+            setAskAllowed(false);
+            setVisitedAsk(false);
+            setScreen(currentScreen => currentScreen === 'ask' ? 'workspace' : currentScreen);
+            if (initialAskRoute.current || /^\/ask\/?$/.test(location.pathname)) {
+              initialAskRoute.current = false;
+              history.replaceState(null, '', chosen.current ? `/?session=${encodeURIComponent(chosen.current)}` : '/');
+            }
           }
         }
         setServerSyncError(''); setServerStalled(false);
@@ -1368,19 +1404,29 @@ export function App() {
       if (!active || !client.isCurrent()) return;
       setAskStatus(result);
       const allowed = Boolean(result.enabled && result.allowed);
+      saveAskAllowed(banker.id, allowed);
       setAskAllowed(allowed);
       if (allowed && initialAskRoute.current) {
         initialAskRoute.current = false;
         setVisitedAsk(true);
         setScreen('ask');
-      } else if (!allowed && (initialAskRoute.current || /^\/ask\/?$/.test(location.pathname))) {
-        initialAskRoute.current = false;
+      } else if (!allowed) {
+        clearAskHistory(banker.id);
+        setVisitedAsk(false);
         setScreen(currentScreen => currentScreen === 'ask' ? 'workspace' : currentScreen);
-        history.replaceState(null, '', chosen.current ? `/?session=${encodeURIComponent(chosen.current)}` : '/');
+        if (initialAskRoute.current || /^\/ask\/?$/.test(location.pathname)) {
+          initialAskRoute.current = false;
+          history.replaceState(null, '', chosen.current ? `/?session=${encodeURIComponent(chosen.current)}` : '/');
+        }
       }
     }).catch(() => {});
     return () => { active = false; controller.abort(); };
   }, [banker, client, authPending, authVerified, accountChanged, loggingOut, online, askStatusRound]);
+  useEffect(() => {
+    if (viewerToken || !banker || !client || !askAllowed || authPending || !authVerified || accountChanged || loggingOut || !online) return;
+    if (peekAskHistory(banker.id) !== undefined) return;
+    void prefetchAskHistory(client).catch(() => {});
+  }, [banker, client, askAllowed, authPending, authVerified, accountChanged, loggingOut, online]);
   const handleAskDataChanged = useCallback((outcome: ProposalMutationOutcome) => {
     if (!banker || !client || !client.isCurrent()) return;
     const generation = epoch.current;
@@ -1564,7 +1610,7 @@ export function App() {
         <main className="workspace"><SessionsScreen choose={boundChoose} onBack={() => showTab(sessionsReturn)} backLabel={sessionsReturn === 'players' ? 'Back to players' : sessionsReturn === 'ask' ? 'Back to ask' : 'Back to table'} showNew={tableLoading || transaction.kind !== 'new'} /></main>
       </Activity>}
       {visitedAsk && askAllowed && <Activity mode={screen === 'ask' ? 'visible' : 'hidden'}>
-        <main className="workspace"><Suspense fallback={<RowsSkeleton rows={3} />}><LazyAsk status={askStatus} onRefreshStatus={refreshAskStatus} onBusyChange={setAskBusy} onDataChanged={handleAskDataChanged} dialogChange={dialogChange} /></Suspense></main>
+        <main className="workspace"><AskScreen status={askStatus} authPending={authPending} active={screen === 'ask'} onRefreshStatus={refreshAskStatus} onBusyChange={setAskBusy} onDataChanged={handleAskDataChanged} dialogChange={dialogChange} /></main>
       </Activity>}
       {visitedPlayers && <Activity mode={screen === 'players' ? 'visible' : 'hidden'}>
         <main className="workspace"><Suspense fallback={<RowsSkeleton />}><PlayersScreen key={formsRevision} chooseSession={boundChoose} dialogChange={dialogChange} /></Suspense><section className="account-section" aria-label="Account"><span className="account-name"><span className="account-label">Signed in as</span> <strong>{banker?.username}</strong></span><button type="button" className="text-button" onClick={() => setSheet({ kind: 'signout' })}>Sign out</button></section></main>

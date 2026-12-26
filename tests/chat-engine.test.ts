@@ -111,6 +111,28 @@ describe('migration 0006, unconfigured fail-closed gate, allowlist, daily cap, s
     await database.pool.query(`INSERT INTO chat_turns(banker_id, id, request_hash, status, created_at) VALUES ($1,$2,$3,'running', now() - interval '6 minutes')`, [bob.id, randomUUID(), hash]);
     expect((await bothApp.request(`${ORIGIN}/api/chat/clear`, { method: 'POST', headers: headersFor(bob), body: '{}' })).status).toBe(200);
     expect((await (await bothApp.request(`${ORIGIN}/api/chat/history`, { headers: { cookie: alice.cookie, 'X-PB-Expected-Banker-ID': alice.id } })).json()).total).toBe(4);
+
+    // Intent (instant Ask and stable navigation): auth bootstrap reports ask_allowed and bounded recent ask_history only for allowlisted bankers when configured.
+    const unconfiguredBoot = await (await unconfiguredApp.request(`${ORIGIN}/api/auth/me?bootstrap=1`, { headers: { cookie: alice.cookie } })).json() as Record<string, unknown>;
+    expect(unconfiguredBoot.ask_allowed).toBe(false);
+    expect('ask_history' in unconfiguredBoot).toBe(false);
+
+    const bobBoot = await (await app.request(`${ORIGIN}/api/auth/me?bootstrap=1`, { headers: { cookie: bob.cookie } })).json() as Record<string, unknown>;
+    expect(bobBoot.ask_allowed).toBe(false);
+    expect('ask_history' in bobBoot).toBe(false);
+
+    const aliceBoot = await (await app.request(`${ORIGIN}/api/auth/me?bootstrap=1`, { headers: { cookie: alice.cookie } })).json() as { ask_allowed: boolean; ask_history?: { content: string }[] };
+    expect(aliceBoot.ask_allowed).toBe(true);
+    expect(aliceBoot.ask_history?.map(m => m.content)).toEqual(['turn 1', 'Hello Alice.', 'turn 2', 'Hello Alice.']);
+
+    const bigTurnId = randomUUID();
+    await database.pool.query('INSERT INTO chat_turns(banker_id, id, request_hash, status, response, finished_at) VALUES ($1,$2,$3,$4,$5::jsonb,now())', [alice.id, bigTurnId, hash, 'completed', '{}']);
+    for (let i = 0; i < 3; i++) {
+      await database.pool.query('INSERT INTO chat_messages(id, banker_id, turn_id, role, content) VALUES ($1,$2,$3,$4,$5)', [randomUUID(), alice.id, bigTurnId, 'assistant', 'x'.repeat(28_000)]);
+    }
+    const oversizedBoot = await (await app.request(`${ORIGIN}/api/auth/me?bootstrap=1`, { headers: { cookie: alice.cookie } })).json() as Record<string, unknown>;
+    expect(oversizedBoot.ask_allowed).toBe(true);
+    expect('ask_history' in oversizedBoot).toBe(false);
   });
 });
 

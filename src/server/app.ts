@@ -72,7 +72,7 @@ export function createApp(pool: Database, config: Config = {}) {
     }
     try { return getConnInfo(c).remote.address ?? 'unknown'; } catch { return 'unknown'; }
   });
-  app.route('/api/auth', authRoutes(pool, clientIp));
+  app.route('/api/auth', authRoutes(pool, clientIp, config.chat));
   app.get('/api/view/:token', async c => {
     const token = c.req.param('token');
     if (!/^[A-Za-z0-9_-]{22}$/.test(token)) notFound();

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { readEvents } from '../../server/chat/sse';
 import type { ChatEvent, ChatMessageRecord } from '../../server/chat/service';
-import { AccountChangedError, ApiError } from '../data';
+import { AccountChangedError, ApiError, peekAskHistory, peekAskHistoryInFlight, seedAskHistory } from '../data';
 import { ErrorText, Sheet, StatusPanel, useClient } from './common';
 import { AskAnswer, ProposalCard, type ProposalMutationOutcome } from './AskReview';
 import { AskIcon, ChevronRightIcon, EmptyState, FlatList, FlatRow, ReadingSurface, RowsSkeleton, SendIcon, StatusText, StopIcon } from './ui';
@@ -14,19 +14,25 @@ type MessageProposalMeta = { id: string; title?: string; fingerprint?: string; a
 type StreamingState = { turnId: string; messageId: string | null; question: string; content: string; answer?: string; reviewing: boolean };
 type RetryState = { message: string; turnId: string; error: string };
 const SUGGESTIONS = ['Who owes the bank right now?', 'Summarize tonight’s table.'];
+const FRESH_HISTORY_MS = 5000;
+const HISTORY_SKELETON_DELAY_MS = 180;
 
 function EarlierProposal({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   return open ? <>{children}</> : <button type="button" className="text-button ask-earlier" onClick={() => setOpen(true)}>Show earlier proposal</button>;
 }
 
-export function AskScreen({ status, onRefreshStatus, onBusyChange, onDataChanged, dialogChange }: {
-  status: ChatStatus | null; onRefreshStatus: () => void; onBusyChange: (busy: boolean) => void;
+export function AskScreen({ status, authPending = false, active = true, onRefreshStatus, onBusyChange, onDataChanged, dialogChange }: {
+  status: ChatStatus | null; authPending?: boolean; active?: boolean; onRefreshStatus: () => void; onBusyChange: (busy: boolean) => void;
   onDataChanged: (outcome: ProposalMutationOutcome) => void; dialogChange: (open: boolean) => void;
 }) {
   const { client, online } = useClient();
-  const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  const initialHistory = client ? peekAskHistory(client.bankerId) : undefined;
+  const [messages, setMessages] = useState<ChatMessageRecord[]>(() => initialHistory?.messages ?? []);
+  const [loaded, setLoaded] = useState(() => initialHistory !== undefined);
+  const [showHistorySkeleton, setShowHistorySkeleton] = useState(false);
+  const loadedRef = useRef(loaded);
+  loadedRef.current = loaded;
   const [historyError, setHistoryError] = useState('');
   const [draft, setDraft] = useState('');
   const [streaming, setStreaming] = useState<StreamingState | null>(null);
@@ -48,6 +54,7 @@ export function AskScreen({ status, onRefreshStatus, onBusyChange, onDataChanged
     try {
       const result = await client.api<{ messages: ChatMessageRecord[] }>('/api/chat/history?limit=50', 'GET', undefined, signal);
       if (!client.isCurrent()) return;
+      seedAskHistory(client.bankerId, result.messages, { silent: true });
       setMessages(result.messages); setHistoryError(''); setLoaded(true);
     } catch (caught) {
       if (!client.isCurrent() || signal?.aborted || caught instanceof AccountChangedError) return;
@@ -56,11 +63,56 @@ export function AskScreen({ status, onRefreshStatus, onBusyChange, onDataChanged
   }, [client, online]);
 
   useEffect(() => {
-    if (!online) return;
+    if (!client) return;
+    const onHistory = (event: Event) => {
+      const bankerId = (event as CustomEvent<{ bankerId?: string }> | undefined)?.detail?.bankerId;
+      if (bankerId && bankerId !== client.bankerId) return;
+      const cached = peekAskHistory(client.bankerId);
+      if (!cached) return;
+      setMessages(cached.messages); setHistoryError(''); setLoaded(true);
+    };
+    window.addEventListener('pb-ask-history', onHistory);
+    return () => window.removeEventListener('pb-ask-history', onHistory);
+  }, [client]);
+
+  useEffect(() => {
+    if (!online || !client || authPending || !active) return;
+    const cached = peekAskHistory(client.bankerId);
+    if (cached && Date.now() - cached.updatedAt < FRESH_HISTORY_MS) {
+      if (!loadedRef.current) { setMessages(cached.messages); setHistoryError(''); setLoaded(true); }
+      return;
+    }
     const controller = new AbortController();
-    void loadHistory(controller.signal);
+    const inFlight = !loadedRef.current ? peekAskHistoryInFlight(client.bankerId) : undefined;
+    if (inFlight) {
+      void inFlight.then(prefetched => {
+        if (controller.signal.aborted || !client.isCurrent()) return;
+        if (prefetched) { setMessages(prefetched); setHistoryError(''); setLoaded(true); }
+        else void loadHistory(controller.signal);
+      }, () => {
+        if (!controller.signal.aborted && client.isCurrent()) void loadHistory(controller.signal);
+      });
+    } else {
+      void loadHistory(controller.signal);
+    }
     return () => controller.abort();
-  }, [loadHistory, online]);
+  }, [loadHistory, online, client, authPending, active]);
+
+  useEffect(() => {
+    if (!online || !client || authPending || !active) return;
+    const refresh = () => {
+      if (document.visibilityState === 'hidden' || streamRef.current) return;
+      const cached = peekAskHistory(client.bankerId);
+      if (cached && Date.now() - cached.updatedAt < FRESH_HISTORY_MS) return;
+      void loadHistory();
+    };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [loadHistory, online, client, authPending, active]);
 
   const latestMessage = messages.at(-1);
   const remoteRunningTurnId = !streaming && latestMessage?.role === 'assistant' && latestMessage.meta?.running === true && typeof latestMessage.meta?.turn_id === 'string' ? latestMessage.meta.turn_id : null;
@@ -132,7 +184,7 @@ export function AskScreen({ status, onRefreshStatus, onBusyChange, onDataChanged
     setClearBusy(true); setTurnError(''); setClearing(false);
     try {
       await client.api('/api/chat/clear', 'POST', {});
-      if (client.isCurrent()) { setMessages([]); setRetry(null); setResolvedAnswers({}); }
+      if (client.isCurrent()) { seedAskHistory(client.bankerId, [], { silent: true }); setMessages([]); setRetry(null); setResolvedAnswers({}); }
     } catch (caught) {
       if (client.isCurrent() && !(caught instanceof AccountChangedError)) setTurnError(caught instanceof Error ? caught.message : 'Could not clear chat.');
     } finally { if (client.isCurrent()) setClearBusy(false); }
@@ -160,6 +212,13 @@ export function AskScreen({ status, onRefreshStatus, onBusyChange, onDataChanged
 
   const statusText = proposalWork || liveStatus || (!online ? 'Offline' : dailyCapped ? 'Daily Ask limit reached' : routerDown ? 'New replies unavailable' : status?.daily_usage ? `${status.daily_usage.remaining} of ${status.daily_usage.limit} left today` : 'AI assistant');
   const statusTone = !online || dailyCapped || routerDown ? 'warning' : 'muted';
+  const awaitingInitialHistory = online && !loaded && !historyError && exchanges.length === 0;
+  useEffect(() => {
+    if (!awaitingInitialHistory) { setShowHistorySkeleton(false); return; }
+    // Delay loading rows briefly so fast bootstrap/history completions on frame-1 warm taps never flash gray bars.
+    const timer = window.setTimeout(() => setShowHistorySkeleton(true), HISTORY_SKELETON_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [awaitingInitialHistory]);
 
   return <div className="ask-screen" data-testid="ask-screen">
     <ReadingSurface>
@@ -172,7 +231,7 @@ export function AskScreen({ status, onRefreshStatus, onBusyChange, onDataChanged
       {historyError && <div className="ask-error-row"><ErrorText text={historyError} /><button type="button" className="text-button" onClick={() => { void loadHistory(); }}>Retry</button></div>}
       <ErrorText text={turnError} />
       <div className="ask-log" role="log" aria-label="Conversation">
-        {online && !loaded && !historyError && !exchanges.length && <RowsSkeleton rows={3} />}
+        {awaitingInitialHistory && showHistorySkeleton && <RowsSkeleton rows={3} />}
         {online && loaded && !historyError && !exchanges.length && <div className="ask-empty">
           <div className="ask-empty-icon" aria-hidden="true"><AskIcon /></div>
           <EmptyState title="Ask about your games">Look up balances and reports, or prepare multi-step changes to review before anything saves.</EmptyState>
