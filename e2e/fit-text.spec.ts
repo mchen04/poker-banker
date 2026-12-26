@@ -16,7 +16,7 @@ test.beforeAll(async () => {
   example = script.code;
 });
 
-async function mount(page: Page, mode: 'fast' | 'bounds' | 'dynamic', viewport: { width: number; height: number }, instrument = false) {
+async function mount(page: Page, mode: 'fast' | 'bounds' | 'dynamic' | 'zoom-reset', viewport: { width: number; height: number }, instrument = false) {
   await page.setViewportSize(viewport);
   await page.setContent(`<meta name="viewport" content="width=device-width, initial-scale=1"><div id="root" data-mode="${mode}"></div>`);
   const styles = (await readdir('dist/assets')).filter(file => file.endsWith('.css'));
@@ -62,6 +62,18 @@ async function clippedLabels(page: Page) {
     }
     return issues;
   });
+}
+
+async function oversizedLabels(page: Page) {
+  return page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.fit-text')].map(element => {
+    const inline = element.style.fontSize;
+    if (!inline) return null;
+    element.style.fontSize = '';
+    const base = Number.parseFloat(getComputedStyle(element).fontSize);
+    element.style.fontSize = inline;
+    const fitted = Number.parseFloat(inline);
+    return fitted > base + 0.5 ? `${element.dataset.testid ?? element.className} "${element.textContent}" ${fitted}px > ${base}px` : null;
+  }).filter(Boolean));
 }
 
 test('skips FitText layout reads and ResizeObserver for short long-table and month-report labels', async ({ page }) => {
@@ -124,4 +136,73 @@ test('refits dynamically when text grows, shrinks back, or zooms to 200% with WC
     document.documentElement.style.fontSize = '';
   });
   await expect.poll(() => page.getByTestId('dyn-zoom').evaluate(el => (el as HTMLElement).style.fontSize === '' && !el.classList.contains('fit-wrap'))).toBe(true);
+});
+
+test('resets inline font-size and fit-wrap cleanly across refit toggles, Activity hides, and sync unzoom renders', async ({ page }) => {
+  await mount(page, 'zoom-reset', { width: 320, height: 568 });
+  await expect(page.getByTestId('fit-zoom-reset-scene')).toBeVisible();
+
+  const applyZoom = async () => {
+    await page.evaluate(async () => {
+      const style = document.createElement('style');
+      style.id = 'wcag-spacing-test';
+      style.textContent = '*{line-height:1.5!important;letter-spacing:.12em!important;word-spacing:.16em!important}';
+      document.head.append(style);
+      document.documentElement.style.fontSize = '32px';
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+  };
+  const clearZoom = async () => {
+    await page.evaluate(async () => {
+      document.getElementById('wcag-spacing-test')?.remove();
+      document.documentElement.style.fontSize = '';
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+  };
+
+  await applyZoom();
+  await expect.poll(() => page.getByTestId('zoom-big-position').evaluate(el => (el as HTMLElement).style.fontSize !== '')).toBe(true);
+  await expect.poll(() => page.getByTestId('zoom-big-balance').evaluate(el => (el as HTMLElement).style.fontSize !== '')).toBe(true);
+  await expect.poll(() => page.getByTestId('zoom-priya-balance').evaluate(el => (el as HTMLElement).style.fontSize !== '')).toBe(true);
+  await expect.poll(() => page.getByTestId('zoom-wrap').evaluate(el => el.classList.contains('fit-wrap'))).toBe(true);
+  await page.getByRole('button', { name: 'Toggle refit' }).click();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await clearZoom();
+  await page.getByRole('button', { name: 'Toggle refit' }).click();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+  expect(await oversizedLabels(page)).toEqual([]);
+  expect(await clippedLabels(page)).toEqual([]);
+  for (const id of ['zoom-big-position', 'zoom-big-balance', 'zoom-priya-balance', 'zoom-net-position', 'zoom-tab-fast']) {
+    await expect.poll(() => page.getByTestId(id).evaluate(el => (el as HTMLElement).style.fontSize === '' && !el.classList.contains('fit-wrap')), { message: id }).toBe(true);
+  }
+
+  await page.getByRole('button', { name: 'Toggle wrap text' }).click();
+  await expect.poll(() => page.getByTestId('zoom-wrap').evaluate(el => (el as HTMLElement).style.fontSize === '' && !el.classList.contains('fit-wrap'))).toBe(true);
+  await page.getByRole('button', { name: 'Toggle wrap text' }).click();
+
+  await applyZoom();
+  await expect.poll(() => page.getByTestId('zoom-big-position').evaluate(el => (el as HTMLElement).style.fontSize !== '')).toBe(true);
+  await expect.poll(() => page.getByTestId('zoom-tab-fast').evaluate(el => (el as HTMLElement).style.fontSize !== '')).toBe(true);
+  await page.getByRole('button', { name: 'Hide tab' }).click();
+  await expect.poll(() => page.getByTestId('zoom-big-position').evaluate(el => (el as HTMLElement).style.fontSize === '' && !el.classList.contains('fit-wrap'))).toBe(true);
+  await clearZoom();
+  expect(await oversizedLabels(page)).toEqual([]);
+  await expect.poll(() => page.getByTestId('zoom-tab-fast').evaluate(el => (el as HTMLElement).style.fontSize === '' && !el.classList.contains('fit-wrap'))).toBe(true);
+  await page.getByRole('button', { name: 'Show tab' }).click();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect(await oversizedLabels(page)).toEqual([]);
+  expect(await clippedLabels(page)).toEqual([]);
+
+  await applyZoom();
+  await expect.poll(() => page.getByTestId('sync-sibling').evaluate(el => (el as HTMLElement).style.fontSize !== '')).toBe(true);
+  // Trigger a render-phase isEnvSafe() read before the MutationObserver microtask runs refreshEnv().
+  await page.evaluate(() => {
+    document.getElementById('wcag-spacing-test')?.remove();
+    document.documentElement.style.fontSize = '';
+    const button = [...document.querySelectorAll('button')].find(item => item.textContent === 'Sync render');
+    button?.click();
+  });
+  await expect.poll(() => page.getByTestId('sync-sibling').evaluate(el => (el as HTMLElement).style.fontSize === '' && !el.classList.contains('fit-wrap'))).toBe(true);
+  expect(await oversizedLabels(page)).toEqual([]);
 });

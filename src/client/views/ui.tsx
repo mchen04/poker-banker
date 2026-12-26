@@ -12,6 +12,8 @@ const DEFAULT_MIN_FONT_PX = 11;
 let envRoot: Element | null = null;
 let envInlineFontSize = '';
 let envSafe = false;
+let envNeedsReset = false;
+let envRootFontPx = BASE_ROOT_FONT_PX;
 let envObserver: MutationObserver | null = null;
 let envHeadObserver: MutationObserver | null = null;
 let envResizeAttached = false;
@@ -97,9 +99,9 @@ function staticSlotCapacityEm(className: string): number {
 }
 
 function resetElement(element: HTMLElement) {
-  if (!fittedElements.delete(element)) return;
-  element.style.fontSize = '';
-  element.classList.remove('fit-wrap');
+  fittedElements.delete(element);
+  if (element.style.fontSize) element.style.fontSize = '';
+  if (element.classList.contains('fit-wrap')) element.classList.remove('fit-wrap');
 }
 
 function fitElement(element: HTMLElement, min: number): boolean {
@@ -122,29 +124,40 @@ function fitElement(element: HTMLElement, min: number): boolean {
   return true;
 }
 
-function readEnvSafe(): boolean {
-  if (typeof window === 'undefined' || typeof document === 'undefined' || typeof getComputedStyle !== 'function') return false;
+function readEnvState(): { safe: boolean; rootFontPx: number } {
+  if (typeof window === 'undefined' || typeof document === 'undefined' || typeof getComputedStyle !== 'function') {
+    return { safe: false, rootFontPx: BASE_ROOT_FONT_PX };
+  }
   if (typeof window.matchMedia === 'function') {
     // 20rem equals 320px at the 16px base font size and fails automatically when the viewport narrows or browser text zoom grows.
-    if (!window.matchMedia('(min-width: 20rem)').matches) return false;
+    if (!window.matchMedia('(min-width: 20rem)').matches) return { safe: false, rootFontPx: envRootFontPx };
   } else if (window.innerWidth < MIN_FAST_VIEWPORT_WIDTH) {
-    return false;
+    return { safe: false, rootFontPx: envRootFontPx };
   }
   const rootStyle = getComputedStyle(document.documentElement);
   const rootFont = Number.parseFloat(rootStyle.fontSize);
-  if (!Number.isFinite(rootFont) || rootFont > BASE_ROOT_FONT_PX + 0.5) return false;
+  if (!Number.isFinite(rootFont) || rootFont > BASE_ROOT_FONT_PX + 0.5) {
+    return { safe: false, rootFontPx: Number.isFinite(rootFont) ? rootFont : envRootFontPx };
+  }
   const letterSpacing = Number.parseFloat(rootStyle.letterSpacing);
-  if (Number.isFinite(letterSpacing) && letterSpacing > 0.1) return false;
+  if (Number.isFinite(letterSpacing) && letterSpacing > 0.1) return { safe: false, rootFontPx: rootFont };
   const wordSpacing = Number.parseFloat(rootStyle.wordSpacing);
-  if (Number.isFinite(wordSpacing) && wordSpacing > 0.1) return false;
-  return true;
+  if (Number.isFinite(wordSpacing) && wordSpacing > 0.1) return { safe: false, rootFontPx: rootFont };
+  return { safe: true, rootFontPx: rootFont };
+}
+
+function syncEnvState() {
+  const { safe, rootFontPx } = readEnvState();
+  // Latch until refreshEnv drains fittedElements so a render-time isEnvSafe read cannot swallow the reset.
+  if (!safe || Math.abs(rootFontPx - envRootFontPx) > 0.1) envNeedsReset = true;
+  envSafe = safe;
+  envRootFontPx = rootFontPx;
 }
 
 function refreshEnv() {
-  const wasSafe = envSafe;
   envRoot = typeof document === 'undefined' ? null : document.documentElement;
   envInlineFontSize = typeof HTMLElement !== 'undefined' && envRoot instanceof HTMLElement ? envRoot.style.fontSize : '';
-  envSafe = readEnvSafe();
+  syncEnvState();
   if (!envSafe) {
     if (typeof document !== 'undefined') {
       for (const el of document.querySelectorAll<HTMLElement>('.fit-text')) {
@@ -153,9 +166,10 @@ function refreshEnv() {
     }
     return;
   }
-  if (!wasSafe && fittedElements.size > 0) {
+  if (envNeedsReset) {
+    envNeedsReset = false;
     for (const el of [...fittedElements]) {
-      if (!el.isConnected) { fittedElements.delete(el); continue; }
+      if (!el.isConnected) { resetElement(el); continue; }
       const capacity = fitSlotCapacityEm(el);
       if (capacity > 0 && estimatedFitWidthEm(el.textContent ?? '') <= capacity) resetElement(el);
       else fitElement(el, elementMin.get(el) ?? DEFAULT_MIN_FONT_PX);
@@ -167,15 +181,21 @@ function isEnvSafe(): boolean {
   if (typeof document === 'undefined' || typeof window === 'undefined') return false;
   const root = document.documentElement;
   const inlineFontSize = typeof HTMLElement !== 'undefined' && root instanceof HTMLElement ? root.style.fontSize : '';
-  if (envRoot !== root || envInlineFontSize !== inlineFontSize) {
+  const rootChanged = envRoot !== root;
+  if (rootChanged || envInlineFontSize !== inlineFontSize) {
     envRoot = root;
     envInlineFontSize = inlineFontSize;
-    envSafe = readEnvSafe();
+    syncEnvState();
     if (!envResizeAttached) {
       envResizeAttached = true;
       window.addEventListener('resize', refreshEnv, { passive: true });
+      if (typeof window.matchMedia === 'function') {
+        const media = window.matchMedia('(min-width: 20rem)');
+        if (typeof media.addEventListener === 'function') media.addEventListener('change', refreshEnv);
+      }
     }
-    if (typeof MutationObserver !== 'undefined') {
+    // Only rebind observers when the document root itself changes; disconnecting on an inline fontSize change discards queued refreshEnv notifications.
+    if (rootChanged && typeof MutationObserver !== 'undefined') {
       envObserver?.disconnect();
       envObserver = new MutationObserver(refreshEnv);
       envObserver.observe(root, { attributes: true, attributeFilter: ['style', 'class'] });
@@ -240,10 +260,11 @@ function MeasuredFitText({ text, className = '', as: Tag = 'span', testId, min =
     const element = ref.current;
     if (!element) return;
     if (min !== DEFAULT_MIN_FONT_PX) elementMin.set(element, min);
+    else elementMin.delete(element);
     const capacity = fitSlotCapacityEm(element);
     if (capacity > 0 && estimatedFitWidthEm(text) <= capacity && isEnvSafe()) {
-      if (fittedElements.size > 0) resetElement(element);
-      return;
+      resetElement(element);
+      return () => { resetElement(element); };
     }
     const fit = () => { fitElement(element, min); };
     const measured = fitElement(element, min);
@@ -251,9 +272,9 @@ function MeasuredFitText({ text, className = '', as: Tag = 'span', testId, min =
     const stop = root ? observeRoot(root, fit, measured) : undefined;
     return () => {
       stop?.();
-      fittedElements.delete(element);
+      resetElement(element);
     };
-  }, [text, min, refit]);
+  }, [text, className, min, refit]);
   return <Tag ref={ref as never} className={`fit-text ${className}`} data-testid={testId}>{text}</Tag>;
 }
 
