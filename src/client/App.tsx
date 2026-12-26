@@ -1,7 +1,7 @@
 import { Activity, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { currentTableScroll, rememberTableScroll, setAppSheetOpen } from './scroll';
 import type { SessionState } from '../domain/session';
-import { bankerClient, blockBankerWork, clearBankerData, clearBankerMirror, clearBankerSnapshots, clearStoredBanker, discoverAccount, discardItem, draftKey, draftSaveFailed, enqueuedAt, hydrateBankerMirror, isDraftSubmissionInFlight, isMirrorHydrated, isProvenNotApplied, outboxUncertain, invalidateBankerWork, listDeletedSessions, listOutbox, listRecoveredDrafts, listSubmittedDrafts, listSnapshots, peekBankerWork, peekOutbox, peekRecoveredDrafts, peekSubmittedDrafts, pendingNoticeDelay, pollSession, readBankerWork, readDraft, readSnapshot, replaySubmittedDraft, requestPersistence, resumeBankerWork, retryItem, storeSnapshot, storedBankerId, syncOutbox, verifyBankerWork, warmStorage, type AccountSessions, type Banker, type BankerWork, type DraftCursor, type OutboxItem, type SubmittedDraft } from './data';
+import { bankerClient, beginReadCacheFetch, blockBankerWork, clearBankerData, clearBankerMirror, clearBankerSnapshots, clearStoredBanker, commitReadCacheFetch, deleteSnapshot, discoverAccount, discardItem, draftKey, draftSaveFailed, enqueuedAt, evictSessionFromCache, hydrateBankerMirror, isDraftSubmissionInFlight, isMirrorHydrated, isProvenNotApplied, normalizeSessionSummary, outboxUncertain, invalidateBankerWork, listDeletedSessions, listOutbox, listRecoveredDrafts, listSubmittedDrafts, listSnapshots, peekBankerWork, peekOutbox, peekRecoveredDrafts, peekSnapshot, peekSubmittedDrafts, pendingNoticeDelay, pollSession, prefetchBankerCaches, readBankerWork, readDraft, readSnapshot, replaySubmittedDraft, requestPersistence, resumeBankerWork, retryItem, seedSessionsFromBootstrap, SESSIONS_CACHE_KEY, storeSnapshot, storedBankerId, syncOutbox, syncSessionStateToCache, verifyBankerWork, warmStorage, type AccountSessions, type Banker, type BankerWork, type DraftCursor, type OutboxItem, type SubmittedDraft } from './data';
 import { TableNavigation, useShellClearance } from './views/Navigation';
 import { usePwaUpdate } from './pwa';
 import { createSessionRefresh } from './session-refresh';
@@ -185,6 +185,7 @@ export function App() {
   // because fetching an asset from an outgoing controller mid-skipWaiting can restart it in Chromium.
   // Once clear and the initial Table view paints, preload immediately rather than waiting on requestIdleCallback.
   const hasTableState = Boolean(state);
+  const tableSettled = hasTableState || (sessionsResolved && !sessionId);
   useEffect(() => {
     if (!banker || viewerToken || pwa.updatePending || loadedPhotoCashout || !hasTableState) return;
     let cancelled = false;
@@ -193,6 +194,15 @@ export function App() {
     });
     return () => { cancelled = true; cancelAnimationFrame(frame); };
   }, [banker, pwa.updatePending, hasTableState]);
+  useEffect(() => {
+    if (!banker || !client || viewerToken || accountChanged || loggingOut || !online || pwa.updatePending || !tableSettled) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    const frame = requestAnimationFrame(() => {
+      if (!cancelled) void prefetchBankerCaches(banker.id, client, { signal: controller.signal });
+    });
+    return () => { cancelled = true; cancelAnimationFrame(frame); controller.abort(); };
+  }, [banker, client, accountChanged, loggingOut, online, pwa.updatePending, tableSettled]);
   const dialogChange = useCallback((open: boolean) => { if (epoch.current === renderEpoch) setChildDialog(open); }, [renderEpoch]);
   const notify = useCallback((text: string, target?: { playerId?: string; entryId?: string }, scrollY = currentTableScroll()) => { setNotice(text); setNoticeSequence(value => value + 1); setUndoSave(null); setRestoreUndo(null); setNoticeTiming(false); noticeTarget.current = target ? { ...target, scrollY } : null; }, []);
   const offerUndo = useCallback((text: string, undo: RestoreUndo, target?: { playerId?: string; entryId?: string; selector?: string }, scrollY?: number) => { const account = activeBanker.current; notify(text, target, scrollY); if (account) setRestoreUndo({ ...undo, bankerId: account.id, opId: crypto.randomUUID() }); }, [notify]);
@@ -354,11 +364,8 @@ export function App() {
       const selected = saved ?? initial?.session.id ?? rows?.[0]?.id ?? null;
       if (selected) { chosen.current = selected; setSessionId(selected); }
     }
-    if (initial && chosen.current === initial.session.id) {
-      setState(initial); current.current = initial; setLastUpdated(new Date().toISOString()); hydrated.current = initial.session.id;
-      void storeSnapshot(account.id, initial).catch(storageFailure);
-    }
     if (rows) {
+      seedSessionsFromBootstrap(account.id, rows);
       if (rows.length > 0) {
         setSessionsResolved(true);
         setHasDeletedSessions(false);
@@ -367,6 +374,19 @@ export function App() {
         setSessionsResolved(true);
         setHasDeletedSessions(bootstrap.has_deleted_sessions);
         seededSessions.current = true;
+      }
+    }
+    if (initial) {
+      syncSessionStateToCache(account.id, initial);
+      void storeSnapshot(account.id, initial).catch(storageFailure);
+      if (chosen.current === initial.session.id) {
+        setState(initial); current.current = initial; setLastUpdated(new Date().toISOString()); hydrated.current = initial.session.id;
+      }
+    }
+    if (chosen.current && current.current?.session.id !== chosen.current) {
+      const savedSnapshot = peekSnapshot(account.id, chosen.current);
+      if (savedSnapshot && !savedSnapshot.session.deleted_at) {
+        setState(savedSnapshot); current.current = savedSnapshot;
       }
     }
     try { localStorage.setItem('pb-banker', JSON.stringify(account)); } catch {}
@@ -422,7 +442,7 @@ export function App() {
     }).finally(() => { if (active) setChecking(false); });
     return () => { active = false; };
   }, [restoreAccount, resetAuth]);
-  const update = useCallback((next: SessionState, persist = true) => {
+  const update = useCallback((next: SessionState, persist = true, fromMutation = false) => {
     if (epoch.current !== renderEpoch || (!viewerToken && (!banker || activeBanker.current?.id !== banker.id || !client?.isCurrent()))) return;
     if (current.current?.session.id === next.session.id && (BigInt(current.current.revision) > BigInt(next.revision) || (current.current.revision === next.revision && Date.parse(current.current.server_now) > Date.parse(next.server_now)))) return;
     if (banker && !viewerToken) {
@@ -430,17 +450,22 @@ export function App() {
       for (const player of next.players) clearDirectOpPrefix(`${banker.id}:restore-seat:${next.session.id}:${player.id}:`);
     }
     setUndoSave(saved => saved?.sessionId === next.session.id && saved.revision !== next.revision ? null : saved);
-    if (persist && banker && !viewerToken) void storeSnapshot(banker.id, next).catch(storageFailure);
+    if (banker && !viewerToken) {
+      syncSessionStateToCache(banker.id, next, { fromMutation });
+      if (persist) void storeSnapshot(banker.id, next).catch(storageFailure);
+    }
     if (chosen.current === next.session.id || viewerToken) { setState(next); current.current = next; setLastUpdated(new Date().toISOString()); setError(''); setSessionError(''); setSessionErrorKind(''); setViewerRevoked(false); }
   }, [banker, client, renderEpoch]);
   const refreshSessions = useCallback(async (account: Banker, signal?: AbortSignal): Promise<{ sessions: SessionSummary[]; confirmed: boolean; hasDeleted: boolean; error: string; aborted?: boolean }> => {
     const generation = epoch.current;
     try {
       if (!client || client.bankerId !== account.id) return { sessions: [], confirmed: false, hasDeleted: false, error: '', aborted: true };
-      const result = await client.api<{ sessions: SessionSummary[] }>('/api/sessions', 'GET', undefined, signal);
+      const cacheToken = beginReadCacheFetch(account.id, SESSIONS_CACHE_KEY);
+      const result = await client.api<{ sessions: SessionSummary[]; next?: string | null }>('/api/sessions', 'GET', undefined, signal);
       if (signal?.aborted || epoch.current !== generation || activeBanker.current?.id !== account.id) {
         return { sessions: [], confirmed: false, hasDeleted: false, error: '', aborted: true };
       }
+      commitReadCacheFetch(cacheToken, { sessions: result.sessions.map(normalizeSessionSummary), next: result.next ?? null, nextKnown: 'next' in result });
       if (result.sessions.length > 0) return { sessions: result.sessions, confirmed: true, hasDeleted: false, error: '' };
       const deleted = await listDeletedSessions(client, undefined, signal);
       if (signal?.aborted || epoch.current !== generation || activeBanker.current?.id !== account.id) {
@@ -570,7 +595,7 @@ export function App() {
     };
     const stop = syncOutbox(account.id, (next, item, receipt) => {
       if (epoch.current !== generation) return;
-      update(next, false);
+      update(next, false, true);
       const deletion = deletionReceipt(item, receipt);
       if (deletion) {
         const submitted = enqueuedAt.get(item.op_id);
@@ -614,7 +639,22 @@ export function App() {
     const path = viewerToken ? `/api/view/${viewerToken}` : `/api/sessions/${sessionId}`;
     const hydratedHere = !viewerToken && hydrated.current === sessionId && current.current?.session.id === sessionId;
     if (hydrated.current === sessionId) hydrated.current = null;
-    if (!viewerToken && !hydratedHere) { setState(null); current.current = null; setSessionError(''); setSessionErrorKind(''); void readSnapshot(banker!.id, sessionId!).then(saved => { if (isCurrent() && saved && !current.current) { setState(saved); current.current = saved; setSessionError(''); setSessionErrorKind(''); } }).catch(storageFailure); }
+    if (!viewerToken && !hydratedHere) {
+      setSessionError(''); setSessionErrorKind('');
+      if (current.current?.session.id !== sessionId) {
+        const savedInMemory = peekSnapshot(banker!.id, sessionId!);
+        if (savedInMemory && !savedInMemory.session.deleted_at) {
+          setState(savedInMemory); current.current = savedInMemory;
+        } else {
+          setState(null); current.current = null;
+          void readSnapshot(banker!.id, sessionId!).then(saved => {
+            if (isCurrent() && saved && !saved.session.deleted_at && (!current.current || current.current.session.id !== sessionId)) {
+              setState(saved); current.current = saved; setSessionError(''); setSessionErrorKind('');
+            }
+          }).catch(storageFailure);
+        }
+      }
+    }
     const refresher = createSessionRefresh({
       isCurrent,
       isVisible: visible,
@@ -633,8 +673,16 @@ export function App() {
           const failure = problem as Error & { status?: number };
           if (failure.status === 401 && !viewerToken) resetAuth();
           else if (failure.status === 404 && !viewerToken && ((current.current?.session.id === sessionId && current.current.session.deleted_at) || pendingRef.current.some(item => item.path === `/api/sessions/${sessionId}/delete`))) return;
-          else if (failure.status === 404 && !viewerToken && sessionId === remembered.current) { remembered.current = null; current.current = null; chosen.current = null; setState(null); setSessionId(null); setSessionsResolved(false); setSessionError(''); setSessionErrorKind(''); try { localStorage.removeItem(`pb-session-${banker!.id}`); } catch {} setSelectionRound(value => value + 1); }
+          else if (failure.status === 404 && !viewerToken && sessionId === remembered.current) {
+            evictSessionFromCache(banker!.id, sessionId!);
+            void deleteSnapshot(banker!.id, sessionId!).catch(() => {});
+            remembered.current = null; current.current = null; chosen.current = null; setState(null); setSessionId(null); setSessionsResolved(false); setSessionError(''); setSessionErrorKind(''); try { localStorage.removeItem(`pb-session-${banker!.id}`); } catch {} setSelectionRound(value => value + 1);
+          }
           else if (failure.status === 404) {
+            if (!viewerToken && banker && sessionId) {
+              evictSessionFromCache(banker.id, sessionId);
+              void deleteSnapshot(banker.id, sessionId).catch(() => {});
+            }
             setState(null); current.current = null;
             if (viewerToken) { setViewerRevoked(true); setViewerSyncError(''); setError('This viewer link is unavailable. Ask the banker for a current link.'); }
             else { setSessionError('Session not found. It may belong to another account.'); setSessionErrorKind('not_found'); }
@@ -656,8 +704,12 @@ export function App() {
     const onLifecycle = () => refresher.lifecycle();
     const onStale = () => refresher.stale();
     const onOffline = () => { if (viewerToken && isCurrent()) setViewerSyncError(''); refresher.resetLifecycle(); };
-    const syncSnapshot = () => {
+    const syncSnapshot = (event?: Event) => {
       if (viewerToken || !isCurrent()) return;
+      if ((event as CustomEvent<{ inMemory?: boolean }> | undefined)?.detail?.inMemory) {
+        const inMemory = peekSnapshot(banker!.id, sessionId!);
+        if (inMemory) { update(inMemory, false); return; }
+      }
       void readSnapshot(banker!.id, sessionId!).then(saved => { if (isCurrent() && saved) update(saved, false); }).catch(() => {});
     };
     if (!hydratedHere) refresher.poll();
@@ -675,7 +727,16 @@ export function App() {
     showTab('workspace'); tabScroll.current.sessions = 0; setSheet(null); setError(''); setSessionError(''); setSessionErrorKind(''); setOutboxError('');
     if (id) { sessionsCheckId.current++; setSessionsLoadError(''); setHasDeletedSessions(false); setInlineFormActive(false); }
     setSessionId(id); chosen.current = id; remembered.current = null;
-    if (!id) { setState(null); current.current = null; }
+    if (!id) {
+      setState(null); current.current = null;
+    } else if (banker && current.current?.session.id !== id) {
+      const saved = peekSnapshot(banker.id, id);
+      if (saved && !saved.session.deleted_at) {
+        setState(saved); current.current = saved;
+      } else {
+        setState(null); current.current = null;
+      }
+    }
     history.replaceState(null, '', id ? `/?session=${encodeURIComponent(id)}` : '/');
     try { if (banker) { if (id) localStorage.setItem(`pb-session-${banker.id}`, id); else localStorage.removeItem(`pb-session-${banker.id}`); } } catch {}
     if (carried) notify(carried);
@@ -713,7 +774,7 @@ export function App() {
       const result = await client.api<unknown>(undo.path, 'POST', { op_id: undo.opId });
       if (epoch.current !== startingEpoch || activeBanker.current?.id !== undo.bankerId) return;
       const sessionResult = result && typeof result === 'object' && 'session' in result && 'entries' in result ? result as SessionState : null;
-      if (sessionResult) update(sessionResult);
+      if (sessionResult) update(sessionResult, true, true);
       window.dispatchEvent(new Event('pb-roster'));
       if (undo.reopen) choose(undo.reopen, undo.done);
       else notify(undo.done);
@@ -750,7 +811,7 @@ export function App() {
       if (!client) throw new Error('Sign in to continue');
       const result = await client.api<SessionState>(path, method, body);
       if (epoch.current !== generation || activeBanker.current?.id !== account) throw new Error('Account changed. Sign in to review your saved work.');
-      update(result); return result;
+      update(result, true, true); return result;
     } catch (problem) {
       if (epoch.current === generation && (problem as { status?: number }).status === 401) resetAuth();
       throw problem;
@@ -792,10 +853,10 @@ export function App() {
         if (form.form === 'new-session') {
           choose(saved.session.id);
           hydrated.current = saved.session.id;
-          update(saved);
+          update(saved, true, true);
           if (saved.players.length > 0) window.dispatchEvent(new Event('pb-roster'));
         } else {
-          update(saved);
+          update(saved, true, true);
         }
       }
       setFormsRevision(value => value + 1);
@@ -878,7 +939,7 @@ export function App() {
   const handlers = useRef({ sameAccount, open, openSessions, update, notify, offerUndo, choose, mutate, requestFocus });
   handlers.current = { sameAccount, open, openSessions, update, notify, offerUndo, choose, mutate, requestFocus };
   const guarded = useCallback(() => handlers.current.sameAccount(), []);
-  const boundUpdate = useCallback((next: SessionState) => { if (guarded()) handlers.current.update(next); }, [guarded]);
+  const boundUpdate = useCallback((next: SessionState) => { if (guarded()) handlers.current.update(next, true, true); }, [guarded]);
   const boundOpen = useCallback((next: SheetState) => { if (guarded()) handlers.current.open(next); }, [guarded]);
   const boundOpenSessions = useCallback(() => { if (guarded()) handlers.current.openSessions(); }, [guarded]);
   const boundNotify = useCallback((text: string, target?: { playerId?: string; entryId?: string }, scrollY?: number) => { if (guarded()) handlers.current.notify(text, target, scrollY); }, [guarded]);
@@ -891,7 +952,7 @@ export function App() {
     setInlineFormActive(false);
     choose(next.session.id);
     hydrated.current = next.session.id;
-    update(next);
+    update(next, true, true);
   };
   let content: ReactNode;
   let title = '';
@@ -989,6 +1050,7 @@ export function App() {
     window.dispatchEvent(new Event('pb-roster'));
     window.dispatchEvent(new Event('pb-sessions'));
     window.dispatchEvent(new Event('pb-session-stale'));
+    void prefetchBankerCaches(banker.id, client, { force: true });
     const activeId = chosen.current;
     const touchedIds = new Set(outcome.touchedSessions.map(s => s.id));
     if (activeId && touchedIds.has(activeId)) {
@@ -997,6 +1059,8 @@ export function App() {
       }).catch(async problem => {
         if (epoch.current !== generation || !client.isCurrent()) return;
         if ((problem as { status?: number })?.status === 404) {
+          evictSessionFromCache(banker.id, activeId);
+          void deleteSnapshot(banker.id, activeId).catch(() => {});
           const refreshed = await refreshSessions(banker);
           if (epoch.current !== generation || refreshed.aborted) return;
           const remaining = refreshed.sessions.find(row => row.id !== activeId)?.id ?? null;

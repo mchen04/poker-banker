@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
-import { listDeletedSessions, listSnapshots, type DeletedSession } from '../data';
+import {
+  beginReadCacheFetch, byNewestSession, commitReadCacheFetch, listDeletedSessions, listSnapshots,
+  normalizeSessionSummary, OPEN_SESSIONS_CACHE_KEY, peekReadCache, peekSnapshots, SESSIONS_CACHE_KEY,
+  type CachedSessionsPage, type DeletedSession,
+} from '../data';
 import type { SessionState } from '../../domain/session';
-import { ErrorText, sessionLabel, useClient, useFormBusy } from './common';
+import { ErrorText, sessionLabel, useClient, useFocusRefresh, useFormBusy } from './common';
 import { clearDirectOpId, directFailureMessage, directOpId, RecoveryDisclosure } from './Destructive';
 import { ChevronLeftIcon, ChevronRightIcon, EmptyState, FlatList, FlatRow, PlusIcon, ReadingSection, ReadingSurface, RowsSkeleton, SearchIcon, StatusText } from './ui';
 
 export type SessionSummary = { id: string; name: string; played_on: string; currency: string; status: string; revision: string };
 
-const byNewest = (left: SessionSummary, right: SessionSummary) =>
-  right.played_on.localeCompare(left.played_on) || right.id.localeCompare(left.id);
+const byNewest = byNewestSession;
 
 function sessionDate(playedOn: string) {
   return new Date(`${playedOn}T12:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
@@ -144,22 +147,32 @@ export function SessionsScreen({ choose, onBack, backLabel = 'Back to table', sh
 }) {
   const { banker, client, open, state, online } = useClient();
   const api = client!.api;
+  const bankerId = banker!.id;
   const searchInput = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState('');
-  const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [openSessions, setOpenSessions] = useState<SessionSummary[]>([]);
-  const [cache, setCache] = useState<{ bankerId: string; sessions: SessionSummary[] } | null>(null);
-  const [cacheLoaded, setCacheLoaded] = useState(false);
+  const initialPage = peekReadCache<CachedSessionsPage>(bankerId, SESSIONS_CACHE_KEY);
+  const initialOpen = peekReadCache<SessionSummary[]>(bankerId, OPEN_SESSIONS_CACHE_KEY);
+  const initialSnapshots = peekSnapshots(bankerId);
+  const [sessions, setSessions] = useState<SessionSummary[]>(() => initialPage?.sessions ?? []);
+  const [openSessions, setOpenSessions] = useState<SessionSummary[]>(() => initialOpen ?? []);
+  const [cache, setCache] = useState<{ bankerId: string; sessions: SessionSummary[] } | null>(() =>
+    initialSnapshots !== null
+      ? { bankerId, sessions: initialSnapshots.map(value => ({ ...value.session, revision: value.revision })).sort(byNewest) }
+      : null,
+  );
+  const [cacheLoaded, setCacheLoaded] = useState(() => initialSnapshots !== null);
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [openLoaded, setOpenLoaded] = useState(false);
   const [historyError, setHistoryError] = useState('');
   const [openError, setOpenError] = useState('');
   const [moreError, setMoreError] = useState('');
   const [cacheError, setCacheError] = useState('');
-  const [before, setBefore] = useState<string | null>(null);
+  const [before, setBefore] = useState<string | null>(() => initialPage?.nextKnown ? initialPage.next : null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const loadingMoreRef = useRef(false);
+  const hasExtraPagesRef = useRef(false);
+  const prevSearchRef = useRef(search);
   const sessionGeneration = useRef(0);
   const openGeneration = useRef(0);
   const moreController = useRef<AbortController | null>(null);
@@ -170,12 +183,56 @@ export function SessionsScreen({ choose, onBack, backLabel = 'Back to table', sh
     return () => window.removeEventListener('pb-sessions', refresh);
   }, []);
 
+  useFocusRefresh(online, () => setAttempt(value => value + 1));
+
+  useEffect(() => {
+    const onCache = (event: Event) => {
+      const detail = (event as CustomEvent<{ banker?: string; resource?: string; hydrated?: boolean; cleared?: boolean }> | undefined)?.detail;
+      if (detail?.banker && detail.banker !== bankerId) return;
+      if (detail?.cleared) {
+        setSessions([]);
+        setOpenSessions([]);
+        setBefore(null);
+        hasExtraPagesRef.current = false;
+        return;
+      }
+      if (search === '' && (detail?.hydrated || detail?.resource === SESSIONS_CACHE_KEY)) {
+        const cached = peekReadCache<CachedSessionsPage>(bankerId, SESSIONS_CACHE_KEY);
+        if (cached) {
+          setSessions(current => {
+            if (!hasExtraPagesRef.current) return cached.sessions;
+            const updated = new Map(current.map(item => [item.id, item]));
+            for (const item of cached.sessions) {
+              const prior = updated.get(item.id);
+              if (!prior || BigInt(item.revision) >= BigInt(prior.revision)) updated.set(item.id, item);
+            }
+            return [...updated.values()].sort(byNewest);
+          });
+          if (!hasExtraPagesRef.current && cached.nextKnown) setBefore(cached.next);
+        }
+      }
+      if (detail?.hydrated || detail?.resource === OPEN_SESSIONS_CACHE_KEY) {
+        const cached = peekReadCache<SessionSummary[]>(bankerId, OPEN_SESSIONS_CACHE_KEY);
+        if (cached) setOpenSessions(cached);
+      }
+    };
+    window.addEventListener('pb-cache', onCache);
+    return () => window.removeEventListener('pb-cache', onCache);
+  }, [bankerId, search]);
+
   useEffect(() => {
     let active = true;
-    setCacheLoaded(false); setCacheError('');
-    void listSnapshots(banker!.id).then(saved => {
+    const inMemory = peekSnapshots(bankerId);
+    if (inMemory !== null) {
+      setCache({ bankerId, sessions: inMemory.map(value => ({ ...value.session, revision: value.revision })).sort(byNewest) });
+      setCacheLoaded(true);
+    } else {
+      setCacheLoaded(false);
+    }
+    setCacheError('');
+    void listSnapshots(bankerId).then(saved => {
       if (active && client!.isCurrent()) {
-        setCache({ bankerId: banker!.id, sessions: saved.filter(value => !value.session.deleted_at).map(value => ({ ...value.session, revision: value.revision })).sort(byNewest) });
+        setCache({ bankerId, sessions: saved.filter(value => !value.session.deleted_at).map(value => ({ ...value.session, revision: value.revision })).sort(byNewest) });
         setCacheLoaded(true);
       }
     }).catch(problem => {
@@ -185,7 +242,7 @@ export function SessionsScreen({ choose, onBack, backLabel = 'Back to table', sh
       }
     });
     return () => { active = false; };
-  }, [banker!.id, client, online, attempt]);
+  }, [bankerId, client, online, attempt]);
 
   useEffect(() => {
     let active = true;
@@ -193,15 +250,34 @@ export function SessionsScreen({ choose, onBack, backLabel = 'Back to table', sh
     moreController.current = null;
     const generation = ++sessionGeneration.current;
     const controller = new AbortController();
-    setHistoryLoaded(false); setBefore(null); setHistoryError(''); setMoreError('');
+    const searchChanged = prevSearchRef.current !== search;
+    prevSearchRef.current = search;
+    if (searchChanged) {
+      hasExtraPagesRef.current = false;
+      setHistoryLoaded(false);
+      const cached = search === '' ? peekReadCache<CachedSessionsPage>(bankerId, SESSIONS_CACHE_KEY) : undefined;
+      setBefore(cached?.nextKnown ? cached.next : null);
+    }
+    setHistoryError(''); setMoreError('');
     setLoadingMore(false); loadingMoreRef.current = false;
     if (online) {
+      const cacheToken = search === '' ? beginReadCacheFetch(bankerId, SESSIONS_CACHE_KEY) : null;
       void api<{ sessions: SessionSummary[]; next: string | null }>(
         `/api/sessions?q=${encodeURIComponent(search)}`, 'GET', undefined, controller.signal,
       ).then(result => {
         if (active && client!.isCurrent() && generation === sessionGeneration.current) {
-          setSessions(result.sessions);
-          setBefore(result.next);
+          let nextSessions = result.sessions.map(normalizeSessionSummary);
+          let nextCursor = result.next;
+          if (cacheToken) {
+            const committed = commitReadCacheFetch(cacheToken, { sessions: nextSessions, next: result.next, nextKnown: true });
+            if (!committed) {
+              const latest = peekReadCache<CachedSessionsPage>(bankerId, SESSIONS_CACHE_KEY);
+              if (latest) { nextSessions = latest.sessions; nextCursor = latest.nextKnown ? latest.next : result.next; }
+            }
+          }
+          hasExtraPagesRef.current = false;
+          setSessions(nextSessions);
+          setBefore(nextCursor);
           setHistoryLoaded(true);
         }
       }).catch(problem => {
@@ -217,14 +293,15 @@ export function SessionsScreen({ choose, onBack, backLabel = 'Back to table', sh
       moreController.current = null;
       loadingMoreRef.current = false;
     };
-  }, [search, online, client, attempt]);
+  }, [bankerId, search, online, client, attempt]);
 
   useEffect(() => {
     let active = true;
     const generation = ++openGeneration.current;
     const controller = new AbortController();
-    setOpenLoaded(false); setOpenError('');
-    if (!online) return () => { active = false; controller.abort(); };
+    setOpenError('');
+    if (!online) { setOpenLoaded(false); return () => { active = false; controller.abort(); }; }
+    const cacheToken = beginReadCacheFetch(bankerId, OPEN_SESSIONS_CACHE_KEY);
     async function loadOpen() {
       let cursor: string | null = null;
       const all: SessionSummary[] = [];
@@ -234,10 +311,12 @@ export function SessionsScreen({ choose, onBack, backLabel = 'Back to table', sh
           'GET', undefined, controller.signal,
         );
         if (!active || !client!.isCurrent() || generation !== openGeneration.current) return;
-        all.push(...result.sessions);
-        setOpenSessions([...all]);
+        all.push(...result.sessions.map(normalizeSessionSummary));
         cursor = result.next;
       } while (cursor);
+      const committed = commitReadCacheFetch(cacheToken, all);
+      const latest = !committed ? peekReadCache<SessionSummary[]>(bankerId, OPEN_SESSIONS_CACHE_KEY) : undefined;
+      setOpenSessions(latest ?? all);
       setOpenLoaded(true);
     }
     void loadOpen().catch(problem => {
@@ -246,13 +325,17 @@ export function SessionsScreen({ choose, onBack, backLabel = 'Back to table', sh
       }
     });
     return () => { active = false; controller.abort(); };
-  }, [online, client, attempt]);
+  }, [bankerId, online, client, attempt]);
 
   const known = new Map<string, SessionSummary>();
-  const cached = (cache?.bankerId === banker!.id ? cache.sessions : [])
+  const cached = (cache?.bankerId === bankerId ? cache.sessions : [])
     .filter(session => !online || (session.status === 'open' ? !openLoaded : !historyLoaded));
+  const cachedSearchPool = online && search !== '' && !historyLoaded
+    ? (peekReadCache<CachedSessionsPage>(bankerId, SESSIONS_CACHE_KEY)?.sessions ?? [])
+    : [];
   for (const session of [
     ...cached,
+    ...cachedSearchPool,
     ...(online ? [...sessions, ...openSessions] : []),
     ...(state && !state.session.deleted_at ? [{ ...state.session, revision: state.revision }] : []),
   ]) {
@@ -283,6 +366,7 @@ export function SessionsScreen({ choose, onBack, backLabel = 'Back to table', sh
         'GET', undefined, controller.signal,
       );
       if (!client!.isCurrent() || generation !== sessionGeneration.current) return;
+      hasExtraPagesRef.current = true;
       setSessions(current => {
         const seen = new Set(current.map(session => session.id));
         return [...current, ...result.sessions.filter(session => !seen.has(session.id))];

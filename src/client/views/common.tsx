@@ -48,6 +48,31 @@ export function revealField(id: string) {
 export function useRevealError(id: string, error: string) {
   useEffect(() => { if (error) revealField(id); }, [id, error]);
 }
+export function useFocusRefresh(enabled: boolean, onRefresh: () => void, cooldownMs = 250) {
+  const callback = useRef(onRefresh);
+  callback.current = onRefresh;
+  useEffect(() => {
+    if (!enabled) return;
+    let lastTrigger = -Infinity;
+    const trigger = () => {
+      if (document.visibilityState === 'hidden' || !navigator.onLine) return;
+      const now = Date.now();
+      if (now - lastTrigger < cooldownMs) return;
+      lastTrigger = now;
+      callback.current();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') lastTrigger = -Infinity;
+      else trigger();
+    };
+    for (const type of ['focus', 'pageshow', 'online']) window.addEventListener(type, trigger);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      for (const type of ['focus', 'pageshow', 'online']) window.removeEventListener(type, trigger);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [enabled, cooldownMs]);
+}
 export function resultMoney(value: string, currency: string) {
   const amount = BigInt(value);
   return amount === 0n ? 'Even' : `${amount > 0n ? '+' : ''}${money(value, currency)}`;

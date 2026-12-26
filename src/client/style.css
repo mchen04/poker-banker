@@ -280,6 +280,8 @@ ul { padding-left: var(--space-5); }
 .flat-row-main:disabled { opacity: initial; color: var(--muted); }
 .sheet-controls > .reading-surface > .flat-list:first-child > .flat-row:first-child { border-top: 0; }
 .seat-search { padding-top: var(--gap-heading); }
+/* Filtering rows in place with inline-size containment + subgrid collapses ul height to 0 in Chromium; these rows have no actions column. */
+.seat-search .flat-list { container-type: normal; }
 .seat-search .flat-row-main:not(:disabled) .flat-row-line .reading-status { color: var(--accent); }
 .seat-search .check { margin: 0; }
 .ready-to-close {
