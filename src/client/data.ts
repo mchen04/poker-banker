@@ -3,7 +3,7 @@ import { currentTableScroll } from './scroll';
 import { MAX_MINOR, parseMoney } from '../domain/money';
 import type { SessionState } from '../domain/session';
 import {
-  applyReadCacheBroadcast, clearBankerReadCache, clearReadCacheMemory, configureReadCache,
+  applyReadCacheBroadcast, byNewestSession, clearBankerReadCache, clearReadCacheMemory, configureReadCache,
   hydrateReadCache, patchPlayersCacheOnRename, type MinimalPlayer, type ReadCacheBroadcast,
 } from './cache';
 
@@ -74,7 +74,22 @@ type DraftRecord = { key: string; value: unknown; next_value?: unknown; banker_i
 const acknowledgedKey = (key: string, request: DraftRequest) => `${key.split('/')[0]}/_operations/confirmed/${String(request.body.op_id)}`;
 const operationKey = (banker: string, op: unknown) => `${banker}/_operations/requests/${String(op)}`;
 const operationMessage = 'An earlier save may already exist. Your edit is kept. Review the game before saving again.';
-type SnapshotRecord = { key: string; banker_id: string; state: SessionState };
+type SnapshotRecord = { key: string; banker_id: string; state: SessionState; saved_at?: string };
+export type ViewerSnapshot = { state: SessionState; savedAt: string };
+export type EarlyFetchEntry = {
+  path: string;
+  startedAt: number;
+  respondedAt: number;
+  abort: () => void;
+  promise: Promise<Response>;
+};
+export type ColdBootState =
+  | { kind: 'banker'; banker: Banker; sessionId: string; remembered: string | null; snapshot: SessionState }
+  | { kind: 'viewer'; token: string; snapshot: SessionState; savedAt: string }
+  | null;
+const EARLY_FETCH_MAX_AGE_MS = 5000;
+const COLD_BOOT_HYDRATE_TIMEOUT_MS = 150;
+const VIEWER_SNAPSHOT_OWNER = 'viewer';
 export const ONLINE_PENDING_DELAY_MS = 150;
 export function pendingNoticeDelay(
   item: Pick<OutboxItem, 'op_id' | 'status' | 'attempts'>,
@@ -90,6 +105,7 @@ type BankerMirror = {
   bankerId: string;
   hydrated: boolean;
   outboxStale: boolean;
+  hasPendingRecoveryCodes: boolean;
   drafts: Map<string, DraftRecord>;
   outbox: Map<string, OutboxItem>;
   snapshots: Map<string, SessionState>;
@@ -108,6 +124,8 @@ type ChannelMessage =
   | 'changed'
   | { scope: ChangeScope; delta?: MirrorDelta }
   | { scope: 'snapshot'; snapshot: { banker: string; state: SessionState } }
+  | { scope: 'viewer-snapshot'; token: string; state: SessionState; savedAt: string }
+  | { scope: 'viewer-revoked'; token: string }
   | { scope: 'player-rename'; banker: string; player: MinimalPlayer }
   | { scope: 'cache'; cache: ReadCacheBroadcast };
 type PendingDraftEntry = {
@@ -123,6 +141,9 @@ export const enqueuedAt = new Map<string, { at: number; scrollY: number }>();
 const mirrors = new Map<string, BankerMirror>();
 const hydratingMirrors = new Map<string, Promise<void>>();
 const mirrorMutations = new Map<string, number>();
+const viewerSnapshots = new Map<string, ViewerSnapshot>();
+const viewerGenerations = new Map<string, number>();
+let coldBootState: ColdBootState = null;
 const activeDraftSubmissions = new Map<string, number>();
 const playerRenameSeq = new Map<string, number>();
 const externalDataWindows = new WeakSet<object>();
@@ -242,11 +263,19 @@ function applyMirrorDelta(delta: MirrorDelta): void {
     mirror.outbox.clear();
     mirror.snapshots.clear();
     mirror.outboxStale = false;
+    mirror.hasPendingRecoveryCodes = false;
     return;
   }
-  for (const key of delta.draftDeletes ?? []) mirror.drafts.delete(key);
+  const recoveryKey = draftKey(delta.banker, 'account', 'recovery-codes');
+  for (const key of delta.draftDeletes ?? []) {
+    mirror.drafts.delete(key);
+    if (key === recoveryKey) mirror.hasPendingRecoveryCodes = false;
+  }
   for (const record of delta.draftPuts ?? []) {
-    if (record.banker_id === delta.banker) mirror.drafts.set(record.key, structuredClone(record));
+    if (record.banker_id === delta.banker) {
+      mirror.drafts.set(record.key, structuredClone(record));
+      if (record.key === recoveryKey) mirror.hasPendingRecoveryCodes = true;
+    }
   }
   for (const op of delta.outboxDeletes ?? []) mirror.outbox.delete(op);
   for (const item of delta.outboxPuts ?? []) {
@@ -257,7 +286,7 @@ function recordSnapshotInMemory(banker: string, state: SessionState): SessionSta
   if (!banker || blockedOwners.has(banker)) return state;
   let mirror = mirrors.get(banker);
   if (!mirror) {
-    mirror = { bankerId: banker, hydrated: false, outboxStale: true, drafts: new Map(), outbox: new Map(), snapshots: new Map() };
+    mirror = { bankerId: banker, hydrated: false, outboxStale: true, hasPendingRecoveryCodes: false, drafts: new Map(), outbox: new Map(), snapshots: new Map() };
     mirrors.set(banker, mirror);
   }
   const next = newerSnapshot(mirror.snapshots.get(state.session.id), state);
@@ -396,6 +425,29 @@ function ensureChannel(): BroadcastChannel | undefined {
           window.dispatchEvent(ev);
           return;
         }
+        if (payload.scope === 'viewer-snapshot') {
+          if (payload.token && payload.state) {
+            const existing = viewerSnapshots.get(payload.token);
+            const next = newerSnapshot(existing?.state, payload.state);
+            const savedAt = next === payload.state ? payload.savedAt : (existing?.savedAt ?? payload.savedAt);
+            viewerSnapshots.set(payload.token, { state: next, savedAt });
+            window.dispatchEvent(typeof CustomEvent === 'function'
+              ? new CustomEvent('pb-viewer-snapshot', { detail: { token: payload.token, state: next, savedAt } })
+              : new Event('pb-viewer-snapshot'));
+          }
+          return;
+        }
+        if (payload.scope === 'viewer-revoked') {
+          if (payload.token) {
+            viewerGenerations.set(payload.token, (viewerGenerations.get(payload.token) ?? 0) + 1);
+            viewerSnapshots.delete(payload.token);
+            if (coldBootState?.kind === 'viewer' && coldBootState.token === payload.token) coldBootState = null;
+            window.dispatchEvent(typeof CustomEvent === 'function'
+              ? new CustomEvent('pb-viewer-revoked', { detail: { token: payload.token } })
+              : new Event('pb-viewer-revoked'));
+          }
+          return;
+        }
         if (payload.scope === 'player-rename') {
           if (payload.banker && payload.player) {
             patchSnapshotsInMemoryForRename(payload.banker, payload.player);
@@ -498,10 +550,14 @@ export async function hydrateBankerMirror(banker: string): Promise<void> {
     const db = await storage();
     if (generation(banker) !== epoch || blockedOwners.has(banker)) { await readCacheReady; return; }
     const transaction = db.transaction(['drafts', 'outbox', 'snapshots'], 'readonly');
-    const [drafts, outbox, snapshots] = await Promise.all([
-      req(transaction.objectStore('drafts').getAll()) as Promise<DraftRecord[]>,
+    const draftsStore = transaction.objectStore('drafts');
+    const recoveryKey = draftKey(banker, 'account', 'recovery-codes');
+    const [drafts, outbox, snapshots, recoveryRecord] = await Promise.all([
+      req(draftsStore.getAll()) as Promise<DraftRecord[]>,
       req(transaction.objectStore('outbox').getAll()) as Promise<OutboxItem[]>,
       req(transaction.objectStore('snapshots').getAll()) as Promise<SnapshotRecord[]>,
+      // Read the exact recovery-codes key in the same transaction so startup fails closed if owner recovery reads are blocked.
+      req(draftsStore.get(recoveryKey)) as Promise<DraftRecord | undefined>,
       readCacheReady,
     ]);
     if (generation(banker) !== epoch || blockedOwners.has(banker)) return;
@@ -520,7 +576,11 @@ export async function hydrateBankerMirror(banker: string): Promise<void> {
       const state = snapshotState(record);
       if (state) snapshotMap.set(state.session.id, newerSnapshot(snapshotMap.get(state.session.id), state));
     }
-    mirrors.set(banker, { bankerId: banker, hydrated: true, outboxStale: false, drafts: draftMap, outbox: outboxMap, snapshots: snapshotMap });
+    mirrors.set(banker, {
+      bankerId: banker, hydrated: true, outboxStale: false,
+      hasPendingRecoveryCodes: Boolean(recoveryRecord || draftMap.has(recoveryKey)),
+      drafts: draftMap, outbox: outboxMap, snapshots: snapshotMap,
+    });
   })();
   hydratingMirrors.set(banker, run);
   try { await run; }
@@ -550,13 +610,37 @@ function observedServerTime(path: string, method: string, result: unknown, respo
   }
   return null;
 }
+const EARLY_AUTH_PATTERN = /^\/api\/auth\/me(?:[?#]|$)/;
+const EARLY_VIEW_PATTERN = /^\/api\/view\/[^/?]+(?:[?#]|$)/;
+function takeEarlyFetch(path: string, allowBaseMatch = false): EarlyFetchEntry | null {
+  if (typeof window === 'undefined') return null;
+  const holder = window as Window & { __pbEarlyFetch?: EarlyFetchEntry };
+  const entry = holder.__pbEarlyFetch;
+  if (!entry) return null;
+  const matches = entry.path === path || (allowBaseMatch && entry.path === path.split('?')[0]);
+  if (!matches) {
+    if ((EARLY_AUTH_PATTERN.test(entry.path) && EARLY_AUTH_PATTERN.test(path))
+      || (EARLY_VIEW_PATTERN.test(entry.path) && EARLY_VIEW_PATTERN.test(path))) {
+      delete holder.__pbEarlyFetch;
+      entry.abort();
+    }
+    return null;
+  }
+  delete holder.__pbEarlyFetch;
+  if (entry.respondedAt > 0 && Date.now() - entry.respondedAt > EARLY_FETCH_MAX_AGE_MS) return null;
+  return entry;
+}
 async function http<T>(path: string, method: string, body: unknown, consume: (response: Response) => Promise<T>, banker?: string, isCurrent = () => true, unchangedPoll = false, signal?: AbortSignal, options?: { timeoutMs?: number | null; headers?: Record<string, string> }): Promise<T> {
   const ensureCurrent = () => { if (!isCurrent()) throw new AccountChangedError(banker!); };
   ensureCurrent();
+  const early = !banker && method === 'GET' && body === undefined ? takeEarlyFetch(path, EARLY_VIEW_PATTERN.test(path)) : null;
   const controller = new AbortController();
   const timeoutMs = options?.timeoutMs === undefined ? 15000 : options.timeoutMs;
-  const timeout = timeoutMs === null ? undefined : window.setTimeout(() => controller.abort(), timeoutMs);
+  const remainingTimeoutMs = timeoutMs === null ? null : early ? Math.max(0, timeoutMs - Math.max(0, Date.now() - early.startedAt)) : timeoutMs;
+  const timeout = remainingTimeoutMs === null ? undefined : window.setTimeout(() => controller.abort(), remainingTimeoutMs);
   const relay = signal ? () => controller.abort() : undefined;
+  const abortEarly = early ? () => early.abort() : undefined;
+  if (abortEarly) controller.signal.addEventListener('abort', abortEarly, { once: true });
   if (signal) {
     if (signal.aborted) controller.abort();
     else signal.addEventListener('abort', relay!, { once: true });
@@ -568,11 +652,14 @@ async function http<T>(path: string, method: string, body: unknown, consume: (re
   }
   inFlightRequests++;
   try {
-    const response = await fetch(path, {
-      method, credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
-      headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(banker ? { 'X-PB-Expected-Banker-ID': banker } : {}), ...(options?.headers ?? {}) },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
+    const response = early
+      ? await early.promise
+      : await fetch(path, {
+          method, credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
+          headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(banker ? { 'X-PB-Expected-Banker-ID': banker } : {}), ...(options?.headers ?? {}) },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
+    if (early && controller.signal.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
     ensureCurrent();
     const owner = response.headers.get('X-PB-Banker-ID');
     if (banker && owner && owner !== banker) {
@@ -607,6 +694,7 @@ async function http<T>(path: string, method: string, body: unknown, consume: (re
   } finally {
     inFlightRequests--;
     if (timeout !== undefined) window.clearTimeout(timeout);
+    if (abortEarly) controller.signal.removeEventListener('abort', abortEarly);
     if (signal && relay) signal.removeEventListener('abort', relay);
     if (banker) {
       const requests = ownerRequests.get(banker);
@@ -1474,6 +1562,133 @@ export async function hasAnyOutbox(): Promise<boolean> {
   return (await all<OutboxItem>('outbox')).length > 0;
 }
 const snapshotKey = (banker: string, session: string) => `${banker}/${session}`;
+export const viewerSnapshotKey = (token: string) => `${VIEWER_SNAPSHOT_OWNER}/${token}`;
+export function peekViewerSnapshot(token: string): ViewerSnapshot | undefined {
+  const saved = viewerSnapshots.get(token);
+  return saved ? { state: structuredClone(saved.state), savedAt: saved.savedAt } : undefined;
+}
+export async function readViewerSnapshot(token: string): Promise<ViewerSnapshot | undefined> {
+  if (!token) return undefined;
+  ensureChannel();
+  const gen = viewerGenerations.get(token) ?? 0;
+  const db = await storage();
+  const record = await req(db.transaction('snapshots').objectStore('snapshots').get(viewerSnapshotKey(token))) as SnapshotRecord | undefined;
+  if ((viewerGenerations.get(token) ?? 0) !== gen) return undefined;
+  const state = snapshotState(record);
+  if (!state || state.session.deleted_at) return undefined;
+  const savedAt = typeof record?.saved_at === 'string' && Number.isFinite(Date.parse(record.saved_at))
+    ? record.saved_at
+    : (Number.isFinite(Date.parse(state.server_now)) ? state.server_now : new Date().toISOString());
+  const existing = viewerSnapshots.get(token);
+  const next = newerSnapshot(existing?.state, state);
+  const nextSavedAt = next === existing?.state && existing ? existing.savedAt : savedAt;
+  viewerSnapshots.set(token, { state: next, savedAt: nextSavedAt });
+  return { state: structuredClone(next), savedAt: nextSavedAt };
+}
+export async function storeViewerSnapshot(token: string, state: SessionState, savedAt = new Date().toISOString()): Promise<void> {
+  if (!token) return;
+  ensureChannel();
+  const gen = viewerGenerations.get(token) ?? 0;
+  const existingMem = viewerSnapshots.get(token);
+  const memNext = newerSnapshot(existingMem?.state, state);
+  const memSavedAt = memNext === existingMem?.state && existingMem && BigInt(existingMem.state.revision) > BigInt(state.revision) ? existingMem.savedAt : savedAt;
+  viewerSnapshots.set(token, { state: memNext, savedAt: memSavedAt });
+  const db = await storage();
+  if ((viewerGenerations.get(token) ?? 0) !== gen) return;
+  const transaction = db.transaction('snapshots', 'readwrite');
+  const done = complete(transaction);
+  const store = transaction.objectStore('snapshots');
+  const key = viewerSnapshotKey(token);
+  const existing = await req(store.get(key)) as SnapshotRecord | undefined;
+  if ((viewerGenerations.get(token) ?? 0) !== gen) { await done; return; }
+  const prior = snapshotState(existing);
+  const next = newerSnapshot(prior, state);
+  const advanced = snapshotAdvanced(prior, next);
+  const nextSavedAt = prior && BigInt(prior.revision) > BigInt(state.revision) && typeof existing?.saved_at === 'string' ? existing.saved_at : savedAt;
+  store.put({ key, banker_id: VIEWER_SNAPSHOT_OWNER, state: next, saved_at: nextSavedAt } satisfies SnapshotRecord);
+  await done;
+  if ((viewerGenerations.get(token) ?? 0) === gen) {
+    viewerSnapshots.set(token, { state: next, savedAt: nextSavedAt });
+    if (advanced) ensureChannel()?.postMessage({ scope: 'viewer-snapshot', token, state: next, savedAt: nextSavedAt } satisfies ChannelMessage);
+  }
+}
+export async function deleteViewerSnapshot(token: string): Promise<void> {
+  if (!token) return;
+  ensureChannel();
+  viewerGenerations.set(token, (viewerGenerations.get(token) ?? 0) + 1);
+  viewerSnapshots.delete(token);
+  if (coldBootState?.kind === 'viewer' && coldBootState.token === token) coldBootState = null;
+  const db = await storage();
+  const transaction = db.transaction('snapshots', 'readwrite');
+  const done = complete(transaction);
+  transaction.objectStore('snapshots').delete(viewerSnapshotKey(token));
+  await done;
+  ensureChannel()?.postMessage({ scope: 'viewer-revoked', token } satisfies ChannelMessage);
+}
+export function peekColdBoot(): ColdBootState {
+  return coldBootState;
+}
+export function clearColdBoot(bankerId?: string): void {
+  if (!bankerId || (coldBootState?.kind === 'banker' && coldBootState.banker.id === bankerId)) coldBootState = null;
+}
+export async function prepareColdBoot(timeoutMs = COLD_BOOT_HYDRATE_TIMEOUT_MS): Promise<ColdBootState> {
+  coldBootState = null;
+  if (typeof window === 'undefined' || typeof location === 'undefined') return null;
+  const bounded = <T>(work: Promise<T>): Promise<T | undefined> => new Promise(resolve => {
+    let settled = false;
+    const finish = (value: T | undefined) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = window.setTimeout(() => finish(undefined), timeoutMs);
+    work.then(value => finish(value), () => finish(undefined));
+  });
+  if (location.pathname.startsWith('/v/')) {
+    const token = location.pathname.split('/')[2] || null;
+    if (!token) return null;
+    const saved = await bounded(readViewerSnapshot(token));
+    if (saved && !saved.state.session.deleted_at) {
+      coldBootState = { kind: 'viewer', token, snapshot: saved.state, savedAt: saved.savedAt };
+    }
+    return coldBootState;
+  }
+  const savedBanker = storedBanker();
+  if (!savedBanker) return null;
+  try {
+    if (localStorage.getItem('pb-pending-codes')?.startsWith(`${savedBanker.id}/`)) return null;
+  } catch { return null; }
+  const hydratedOk = await bounded(hydrateBankerMirror(savedBanker.id).then(() => true, () => false));
+  if (!hydratedOk) return null;
+  if (storedBankerId() !== savedBanker.id) return null;
+  const mirror = mirrors.get(savedBanker.id);
+  if (!mirror?.hydrated || mirror.hasPendingRecoveryCodes) return null;
+  const urlSession = new URLSearchParams(location.search).get('session');
+  const savedSession = storedSessionId(savedBanker.id);
+  if (urlSession) {
+    const snap = peekSnapshot(savedBanker.id, urlSession);
+    if (snap && !snap.session.deleted_at) {
+      coldBootState = { kind: 'banker', banker: savedBanker, sessionId: urlSession, remembered: null, snapshot: snap };
+    }
+  } else if (savedSession) {
+    const snap = peekSnapshot(savedBanker.id, savedSession);
+    if (snap && !snap.session.deleted_at) {
+      coldBootState = { kind: 'banker', banker: savedBanker, sessionId: savedSession, remembered: savedSession, snapshot: snap };
+    }
+  } else {
+    const snaps = peekSnapshots(savedBanker.id) ?? [];
+    const sorted = [...snaps].sort((left, right) => byNewestSession(
+      { ...left.session, revision: left.revision },
+      { ...right.session, revision: right.revision },
+    ));
+    const newest = sorted[0];
+    if (newest && !newest.session.deleted_at) {
+      coldBootState = { kind: 'banker', banker: savedBanker, sessionId: newest.session.id, remembered: null, snapshot: newest };
+    }
+  }
+  return coldBootState;
+}
 export async function readSnapshot(banker: string, session: string): Promise<SessionState | undefined> {
   const db = await storage();
   const record = await req(db.transaction('snapshots').objectStore('snapshots').get(snapshotKey(banker, session))) as SnapshotRecord | undefined;
@@ -1552,6 +1767,7 @@ export async function listSnapshots(banker: string): Promise<SessionState[]> {
 }
 export async function clearBankerSnapshots(banker: string): Promise<void> {
   if (!banker) return;
+  clearColdBoot(banker);
   clearBankerMirror(banker);
   const epoch = generation(banker);
   const db = await storage();
@@ -1567,11 +1783,27 @@ export async function clearBankerSnapshots(banker: string): Promise<void> {
   await done;
   if (generation(banker) === epoch) await clearBankerReadCache(banker, { broadcast: true });
 }
+export function storedBanker(): Banker | undefined {
+  try {
+    const stored = JSON.parse(localStorage.getItem('pb-banker') ?? 'null') as { id?: unknown; username?: unknown } | null;
+    if (typeof stored?.id === 'string' && stored.id && typeof stored.username === 'string' && stored.username) {
+      return { id: stored.id, username: stored.username };
+    }
+    return undefined;
+  } catch { return undefined; }
+}
 export function storedBankerId(): string | undefined {
   try {
     const stored = JSON.parse(localStorage.getItem('pb-banker') ?? 'null') as { id?: unknown } | null;
     return typeof stored?.id === 'string' && stored.id ? stored.id : undefined;
   } catch { return undefined; }
+}
+export function storedSessionId(bankerId?: string): string | null {
+  if (!bankerId) return null;
+  try {
+    const value = localStorage.getItem(`pb-session-${bankerId}`);
+    return value ? value : null;
+  } catch { return null; }
 }
 export function clearStoredBanker(bankerId?: string): void {
   let storedId: string | undefined;
@@ -1784,6 +2016,7 @@ export async function clearBankerData(banker: string, consent?: BankerWork): Pro
     await done;
     for (const [key, intent] of accepted) if (draftIntents.get(key) === intent) draftIntents.delete(key);
     invalidateBankerWork(banker);
+    clearColdBoot(banker);
     await clearBankerReadCache(banker, { broadcast: true });
     emitChange('both', true, { banker, cleared: true });
   } catch (problem) {
