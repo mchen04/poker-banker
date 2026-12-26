@@ -908,6 +908,10 @@ it.each([false, true])('does not silently adopt another tab after a completed sa
     form = harness.render();
     pauseNextRead = true;
     form.update({ ...original, amount: '11' });
+    await vi.waitFor(() => expect((storage.draft(key) as typeof original).amount).toBe('11'));
+    await editing.flushDraftWrites();
+    expect(pauseNextRead).toBe(true);
+    bus.dispatchEvent(new Event('pb-storage-saved'));
     await started;
     if (newerTyping) {
       form = harness.render();

@@ -1,7 +1,7 @@
 import { Activity, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { currentTableScroll, rememberTableScroll, setAppSheetOpen } from './scroll';
 import type { SessionState } from '../domain/session';
-import { bankerClient, blockBankerWork, clearBankerData, clearBankerSnapshots, clearStoredBanker, discoverAccount, discardItem, draftKey, draftSaveFailed, enqueuedAt, isProvenNotApplied, outboxUncertain, invalidateBankerWork, listDeletedSessions, listOutbox, listRecoveredDrafts, listSubmittedDrafts, listSnapshots, pollSession, readBankerWork, readDraft, readSnapshot, replaySubmittedDraft, requestPersistence, resumeBankerWork, retryItem, storeSnapshot, storedBankerId, syncOutbox, verifyBankerWork, warmStorage, type AccountSessions, type Banker, type BankerWork, type DraftCursor, type OutboxItem, type SubmittedDraft } from './data';
+import { bankerClient, blockBankerWork, clearBankerData, clearBankerMirror, clearBankerSnapshots, clearStoredBanker, discoverAccount, discardItem, draftKey, draftSaveFailed, enqueuedAt, hydrateBankerMirror, isDraftSubmissionInFlight, isMirrorHydrated, isProvenNotApplied, outboxUncertain, invalidateBankerWork, listDeletedSessions, listOutbox, listRecoveredDrafts, listSubmittedDrafts, listSnapshots, peekBankerWork, peekOutbox, peekRecoveredDrafts, peekSubmittedDrafts, pendingNoticeDelay, pollSession, readBankerWork, readDraft, readSnapshot, replaySubmittedDraft, requestPersistence, resumeBankerWork, retryItem, storeSnapshot, storedBankerId, syncOutbox, verifyBankerWork, warmStorage, type AccountSessions, type Banker, type BankerWork, type DraftCursor, type OutboxItem, type SubmittedDraft } from './data';
 import { TableNavigation, useShellClearance } from './views/Navigation';
 import { usePwaUpdate } from './pwa';
 import { createSessionRefresh } from './session-refresh';
@@ -20,7 +20,18 @@ import { clearBankerDirectOpIds, clearDirectOpPrefix, recoverFocusNow, type Focu
 import { PBChip, RowsSkeleton, StatusText, TableSkeleton } from './views/ui';
 
 let loadedPhotoCashout: ComponentType<{ title: string; playerId: string }> | null = null;
-const loadPhotoCashout = () => import('./views/PhotoCashout').then(module => { loadedPhotoCashout = module.PhotoCashout; return { default: module.PhotoCashout }; });
+let photoCashoutPromise: Promise<{ default: ComponentType<{ title: string; playerId: string }> }> | null = null;
+const loadPhotoCashout = () => {
+  if (loadedPhotoCashout) return Promise.resolve({ default: loadedPhotoCashout });
+  photoCashoutPromise ??= import('./views/PhotoCashout').then(module => {
+    loadedPhotoCashout = module.PhotoCashout;
+    return { default: module.PhotoCashout };
+  }, error => {
+    photoCashoutPromise = null;
+    throw error;
+  });
+  return photoCashoutPromise;
+};
 const LazyPhotoCashout = lazy(loadPhotoCashout);
 const LazyAsk = lazy(() => import('./views/Ask').then(module => ({ default: module.AskScreen })));
 
@@ -112,7 +123,7 @@ export function App() {
   }, [sheet]);
   sheetOpen.current = sheet !== null;
   useEffect(() => { setAppSheetOpen(sheet !== null); }, [sheet]);
-  useEffect(() => { if (sheet?.kind === 'cash_out') void loadPhotoCashout(); }, [sheet?.kind]);
+  useEffect(() => { if (sheet?.kind === 'cash_out') void loadPhotoCashout().catch(() => {}); }, [sheet?.kind]);
   const noticeBudget = useRef({ sequence: 0, remaining: 8000 });
   const noticeParts = notice.split(' · ');
   const noticeSplit = noticeParts.length === 3 && /^(Saved|Deleted|Restored) /.test(notice);
@@ -139,6 +150,8 @@ export function App() {
   const [recoveredCount, setRecoveredCount] = useState(0);
   const [workState, setWorkState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [selectionRound, setSelectionRound] = useState(0);
+  const [pendingRevealTick, setPendingRevealTick] = useState(0);
+  const announcedPendingRef = useRef<Set<string>>(new Set());
   const [inlineFormStatus, setInlineFormStatus] = useState<SessionFormStatus>(initialInlineFormStatus);
   const [inlineFormActive, setInlineFormActive] = useState(false);
   const inlineFormRef = useRef<HTMLFormElement>(null);
@@ -168,19 +181,18 @@ export function App() {
   const pwa = usePwaUpdate({ sheetOpen: sheet !== null || childDialog || checking || loggingOut || formBusy || askBusy || recovery !== null || authCodesVisible || accountChanged || checkingForm || (!banker && !viewerToken), outboxCount: pending.length, busy: checking || loggingOut || formBusy || undoBusy || askBusy || reloadingAccount || checkingForm });
   const pwaActivating = useRef(pwa.isActivating);
   pwaActivating.current = pwa.isActivating;
-  // Defer speculative idle chunk preloading while a service worker update is pending,
+  // Defer speculative chunk preloading while a service worker update is pending,
   // because fetching an asset from an outgoing controller mid-skipWaiting can restart it in Chromium.
+  // Once clear and the initial Table view paints, preload immediately rather than waiting on requestIdleCallback.
+  const hasTableState = Boolean(state);
   useEffect(() => {
-    if (!banker || viewerToken || pwa.updatePending || loadedPhotoCashout) return;
-    const preload = () => { void loadPhotoCashout(); };
-    const scheduler = window as Window & { requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number; cancelIdleCallback?: (handle: number) => void };
-    if (typeof scheduler.requestIdleCallback === 'function') {
-      const handle = scheduler.requestIdleCallback(preload, { timeout: 2000 });
-      return () => scheduler.cancelIdleCallback?.(handle);
-    }
-    const timer = window.setTimeout(preload, 0);
-    return () => window.clearTimeout(timer);
-  }, [banker, pwa.updatePending]);
+    if (!banker || viewerToken || pwa.updatePending || loadedPhotoCashout || !hasTableState) return;
+    let cancelled = false;
+    const frame = requestAnimationFrame(() => {
+      if (!cancelled) void loadPhotoCashout().catch(() => {});
+    });
+    return () => { cancelled = true; cancelAnimationFrame(frame); };
+  }, [banker, pwa.updatePending, hasTableState]);
   const dialogChange = useCallback((open: boolean) => { if (epoch.current === renderEpoch) setChildDialog(open); }, [renderEpoch]);
   const notify = useCallback((text: string, target?: { playerId?: string; entryId?: string }, scrollY = currentTableScroll()) => { setNotice(text); setNoticeSequence(value => value + 1); setUndoSave(null); setRestoreUndo(null); setNoticeTiming(false); noticeTarget.current = target ? { ...target, scrollY } : null; }, []);
   const offerUndo = useCallback((text: string, undo: RestoreUndo, target?: { playerId?: string; entryId?: string; selector?: string }, scrollY?: number) => { const account = activeBanker.current; notify(text, target, scrollY); if (account) setRestoreUndo({ ...undo, bankerId: account.id, opId: crypto.randomUUID() }); }, [notify]);
@@ -250,11 +262,12 @@ export function App() {
     window.addEventListener('online', connection); window.addEventListener('offline', connection); window.addEventListener('pb-storage-error', storageError); window.addEventListener('pb-storage-saved', storageSaved);
     return () => { epoch.current++; window.removeEventListener('online', connection); window.removeEventListener('offline', connection); window.removeEventListener('pb-storage-error', storageError); window.removeEventListener('pb-storage-saved', storageSaved); };
   }, []);
-  const resetAuth = useCallback((options: { clearIdentity?: boolean; bankerId?: string } = {}): Promise<void> => {
+  const resetAuth = useCallback((options: { clearIdentity?: boolean; bankerId?: string; keepMirrorFor?: string } = {}): Promise<void> => {
     const previousBanker = activeBanker.current?.id;
     const targetBanker = 'bankerId' in options ? options.bankerId : previousBanker;
+    const keepMirror = options.keepMirrorFor;
     epoch.current++;
-    if (previousBanker) { invalidateBankerWork(previousBanker); clearBankerDirectOpIds(previousBanker); }
+    if (previousBanker) { invalidateBankerWork(previousBanker, { keepMirror: previousBanker === keepMirror }); clearBankerDirectOpIds(previousBanker); }
     if (options.clearIdentity !== false && targetBanker && targetBanker !== previousBanker) { invalidateBankerWork(targetBanker); clearBankerDirectOpIds(targetBanker); }
     stopSync.current?.(); stopSync.current = null;
     activeBanker.current = null; restoringBanker.current = null; current.current = null; chosen.current = null; initialSession.current = null;
@@ -262,6 +275,7 @@ export function App() {
     tabScroll.current = { workspace: 0, sessions: 0, ask: 0, players: 0 }; setVisitedSessions(false); setVisitedAsk(false); setVisitedPlayers(false); setSessionsReturn('workspace');
     setAskStatus(null); setAskAllowed(false); setAskBusy(false);
     if (options.clearIdentity !== false) initialAskRoute.current = false;
+    announcedPendingRef.current.clear();
     setBanker(null); setState(null); setSessionId(null); setSessionsResolved(false); setHasDeletedSessions(false); setRecoveredCount(0); setWorkState('loading'); setInlineFormStatus(initialInlineFormStatus); setInlineFormActive(false); remembered.current = null; setPending([]); setSubmittedForms([]); setCheckingForm(false);
     setSheet(null); setChildDialog(false); setFormBusy(false); setNotice(''); setUndoSave(null); setRestoreUndo(null); setNoticeTiming(false); setUndoBusy(false); setError(''); setSessionError(''); setSessionErrorKind(''); setSessionsLoadError(''); setOutboxError(''); setSubmittedFormError(''); setUpdateError(''); setScreen('workspace'); setLastUpdated(null); setFocusPlan(null);
     setAccountChanged(false);
@@ -269,7 +283,10 @@ export function App() {
     let cleared = Promise.resolve();
     if (options.clearIdentity !== false) {
       clearStoredBanker(targetBanker);
+      clearBankerMirror(targetBanker);
       if (targetBanker) cleared = clearBankerSnapshots(targetBanker).catch(() => {});
+    } else if (!keepMirror && previousBanker) {
+      clearBankerMirror(previousBanker);
     }
     if (!viewerToken && (options.clearIdentity !== false || !initialAskRoute.current)) history.replaceState(null, '', '/');
     return cleared;
@@ -317,9 +334,18 @@ export function App() {
     const requested = initialSession.current;
     const rows = bootstrap?.sessions;
     const initial = bootstrap?.initial_session ?? null;
-    resetAuth({ clearIdentity: false });
+    resetAuth({ clearIdentity: false, keepMirrorFor: account.id });
     resumeBankerWork(account.id);
     setBanker(account); activeBanker.current = account;
+    const cachedOutbox = peekOutbox(account.id);
+    const cachedForms = peekSubmittedDrafts(account.id);
+    const cachedRecovered = peekRecoveredDrafts(account.id);
+    if (cachedOutbox !== null && cachedForms !== null && cachedRecovered !== null) {
+      setPending(cachedOutbox);
+      setSubmittedForms(cachedForms);
+      setRecoveredCount(cachedRecovered.length);
+      setWorkState('ready');
+    }
     if (requested) { chosen.current = requested; setSessionId(requested); history.replaceState(null, '', `${initialAskRoute.current ? '/ask' : '/'}?session=${encodeURIComponent(requested)}`); }
     else {
       let saved: string | null = null;
@@ -355,7 +381,11 @@ export function App() {
       if (pending?.banker.id === account.id) {
         resetAuth({ clearIdentity: false });
         setRecovery({ kind: 'codes', value: pending, cursor }); setChecking(false);
-      } else signedIn(account, bootstrap);
+      } else {
+        if (!isMirrorHydrated(account.id)) await hydrateBankerMirror(account.id).catch(() => {});
+        if (!isCurrent()) return;
+        signedIn(account, bootstrap);
+      }
     } catch (problem) {
       if (!isCurrent()) return;
       resetAuth({ clearIdentity: false });
@@ -371,7 +401,7 @@ export function App() {
     const savedAtStart = storedBankerId();
     const isCurrent = () => active && epoch.current === generation;
     const identityStillCurrent = (accountId: string) => isCurrent() && (!savedAtStart || storedBankerId() === savedAtStart || storedBankerId() === accountId);
-    void warmStorage();
+    void warmStorage(savedAtStart);
     void discoverAccount({ bootstrap: true, session: initialSession.current }).then(async result => {
       if (!identityStillCurrent(result.banker.id)) return;
       await restoreAccount(result.banker, () => identityStillCurrent(result.banker.id), result);
@@ -488,14 +518,64 @@ export function App() {
     if (!banker || loggingOut || accountChanged) return;
     const account = banker;
     const generation = epoch.current;
-    const changed = () => { void Promise.all([listOutbox(account.id), listSubmittedDrafts(account.id), listRecoveredDrafts(account.id)]).then(([items, forms, recovered]) => { if (epoch.current === generation) { setPending(items); setSubmittedForms(forms); setRecoveredCount(recovered.length); setWorkState('ready'); if (!items.length) setOutboxError(''); if (!forms.length) setSubmittedFormError(''); for (const [op, value] of enqueuedAt) if (Date.now() - value.at > 5000) enqueuedAt.delete(op); if (!items.length) setNotice(current => current === 'Not saved yet' ? '' : current); } }).catch(problem => { if (epoch.current === generation) setWorkState('error'); storageFailure(problem); }); };
+    const applyWork = (items: OutboxItem[], forms: SubmittedDraft[], recovered: number) => {
+      if (epoch.current !== generation) return;
+      setPending(previous => previous.length === 0 && items.length === 0 ? previous : items);
+      setSubmittedForms(previous => previous.length === 0 && forms.length === 0 ? previous : forms);
+      setRecoveredCount(previous => previous === recovered ? previous : recovered);
+      setWorkState('ready');
+      if (!items.length) {
+        setOutboxError('');
+        announcedPendingRef.current.clear();
+        setNotice(current => current === 'Not saved yet' ? '' : current);
+      }
+      if (!forms.length) setSubmittedFormError('');
+      for (const [op, value] of enqueuedAt) if (Date.now() - value.at > 5000) enqueuedAt.delete(op);
+    };
+    const syncWork = () => {
+      const cachedItems = peekOutbox(account.id);
+      const cachedForms = peekSubmittedDrafts(account.id);
+      const cachedRecovered = peekRecoveredDrafts(account.id);
+      if (cachedItems !== null && cachedForms !== null && cachedRecovered !== null) {
+        applyWork(cachedItems, cachedForms, cachedRecovered.length);
+        return;
+      }
+      void Promise.all([
+        cachedItems !== null ? Promise.resolve(cachedItems) : listOutbox(account.id),
+        cachedForms !== null ? Promise.resolve(cachedForms) : listSubmittedDrafts(account.id),
+        cachedRecovered !== null ? Promise.resolve(cachedRecovered) : listRecoveredDrafts(account.id),
+      ]).then(([items, forms, recovered]) => {
+        applyWork(items, forms, recovered.length);
+      }).catch(problem => { if (epoch.current === generation) setWorkState('error'); storageFailure(problem); });
+    };
+    const syncDraftWork = () => {
+      const cachedForms = peekSubmittedDrafts(account.id);
+      const cachedRecovered = peekRecoveredDrafts(account.id);
+      if (cachedForms !== null && cachedRecovered !== null) {
+        if (epoch.current !== generation) return;
+        setSubmittedForms(previous => previous.length === 0 && cachedForms.length === 0 ? previous : cachedForms);
+        setRecoveredCount(previous => previous === cachedRecovered.length ? previous : cachedRecovered.length);
+        if (!cachedForms.length) setSubmittedFormError('');
+        return;
+      }
+      void Promise.all([
+        cachedForms !== null ? Promise.resolve(cachedForms) : listSubmittedDrafts(account.id),
+        cachedRecovered !== null ? Promise.resolve(cachedRecovered) : listRecoveredDrafts(account.id),
+      ]).then(([forms, recovered]) => {
+        if (epoch.current !== generation) return;
+        setSubmittedForms(previous => previous.length === 0 && forms.length === 0 ? previous : forms);
+        setRecoveredCount(previous => previous === recovered.length ? previous : recovered.length);
+        if (!forms.length) setSubmittedFormError('');
+      }).catch(problem => { if (epoch.current === generation) setWorkState('error'); storageFailure(problem); });
+    };
     const stop = syncOutbox(account.id, (next, item, receipt) => {
       if (epoch.current !== generation) return;
-      update(next);
+      update(next, false);
       const deletion = deletionReceipt(item, receipt);
       if (deletion) {
         const submitted = enqueuedAt.get(item.op_id);
         enqueuedAt.delete(item.op_id);
+        announcedPendingRef.current.delete(item.op_id);
         const fresh = submitted !== undefined && submitted.at > 0 && Date.now() - submitted.at < 5000;
         if (deletion.leave) void latest.current.leave(account, deletion);
         else {
@@ -516,12 +596,14 @@ export function App() {
       const player = receipt.players.find(player => player.id === item.body.player_id);
       const submitted = enqueuedAt.get(item.op_id);
       enqueuedAt.delete(item.op_id);
+      announcedPendingRef.current.delete(item.op_id);
       const fresh = submitted !== undefined && submitted.at > 0 && Date.now() - submitted.at < 5000;
       notify(saved ? `Saved ${entryLabels[saved.kind].toLowerCase()} · ${player?.display_name ?? 'Player'} · ${money(saved.amount_minor, receipt.session.currency)}` : `Saved ${item.label}`, fresh && typeof item.body.player_id === 'string' ? { playerId: item.body.player_id } : undefined, submitted?.scrollY);
       if (saved && next.revision === receipt.revision) setUndoSave({ bankerId: account.id, sessionId: receipt.session.id, entryId: saved.id, revision: receipt.revision, opId: crypto.randomUUID(), timerStartedAt: autoStartedTimer(receipt, saved.id) });
-    }, changed);
+    }, syncWork);
     stopSync.current = stop;
-    return () => { stop(); stopSync.current = null; };
+    window.addEventListener('pb-draft', syncDraftWork);
+    return () => { stop(); stopSync.current = null; window.removeEventListener('pb-draft', syncDraftWork); };
   }, [banker, loggingOut, accountChanged, update, notify, offerUndo]);
   useEffect(() => {
     if (loggingOut || accountChanged || (!viewerToken && (!banker || !sessionId || !client))) return;
@@ -943,9 +1025,36 @@ export function App() {
   const refreshAskStatus = useCallback(() => setAskStatusRound(value => value + 1), []);
   const updateBanner = pwa.waiting ? <div className="update-banner" role="status"><div className="update-banner-row"><span>Update ready</span><button type="button" data-testid="update-reload" disabled={pending.length > 0 || formBusy || undoBusy || askBusy || loggingOut} onClick={() => { setUpdateError(''); void pwa.activate().catch(problem => setUpdateError(problem instanceof Error ? problem.message : 'Could not reload update')); }}>Reload</button></div><ErrorText text={updateError} /></div> : null;
   const shellStatus = useHoldOutsidePress('shell', { online, updateBanner: !sheet && !childDialog ? updateBanner : null, updateError: pwa.waiting && !sheet && !childDialog ? updateError : '' });
-  const workspaceStatus = useHoldOutsidePress('workspace', { error, submittedForms, submittedFormError });
+  const visibleSubmittedForms = submittedForms.filter(form => !isDraftSubmissionInFlight(form.key));
+  const workspaceStatus = useHoldOutsidePress('workspace', { error, submittedForms: visibleSubmittedForms, submittedFormError });
   const authStatus = useHoldOutsidePress('auth', { updateBanner, error });
-  const visiblePending = pending.filter(item => item.session_id === sessionId || item.status === 'rejected');
+  const sessionOrRejectedPending = pending.filter(item => item.session_id === sessionId || item.status === 'rejected');
+  const now = Date.now();
+  let nextPendingReveal = Infinity;
+  const visiblePending = sessionOrRejectedPending.filter(item => {
+    const delay = pendingNoticeDelay(item, online, enqueuedAt.get(item.op_id), now);
+    if (delay > 0) {
+      if (delay < nextPendingReveal) nextPendingReveal = delay;
+      return false;
+    }
+    return true;
+  });
+  useEffect(() => {
+    if (!Number.isFinite(nextPendingReveal)) return;
+    const timer = window.setTimeout(() => { setPendingRevealTick(value => value + 1); }, nextPendingReveal);
+    return () => window.clearTimeout(timer);
+  }, [nextPendingReveal, pendingRevealTick]);
+  useEffect(() => {
+    let shouldNotify = false;
+    for (const item of visiblePending) {
+      if (item.session_id !== sessionId || item.status === 'rejected') continue;
+      const submitted = enqueuedAt.get(item.op_id);
+      if (!submitted || announcedPendingRef.current.has(item.op_id)) continue;
+      announcedPendingRef.current.add(item.op_id);
+      if (submitted.at > 0) shouldNotify = true;
+    }
+    if (shouldNotify) notify('Not saved yet');
+  }, [visiblePending, sessionId, notify]);
   const submittedFormLabels: Record<string, string> = { 'new-session': 'New session', settings: 'Session settings', reopen: 'Reopen session', timing: 'Correct times', correction: 'Entry correction', 'add-player': 'Add player', rename: 'Rename player' };
   const provider = useMemo(() => ({ banker: viewerToken ? null : banker, client, state, online, pending, open: boundOpen, openSessions: boundOpenSessions, update: boundUpdate, notify: boundNotify, mutate: boundMutate, offerUndo: boundOfferUndo, choose: boundChoose, recoverFocus: boundRecoverFocus, updateBanner, formBusy: formBusy || undoBusy || loggingOut, setFormBusy, isCurrent: guarded }), [banker, viewerToken, client, state, online, pending, boundOpen, boundOpenSessions, boundUpdate, boundNotify, boundMutate, boundOfferUndo, boundChoose, boundRecoverFocus, updateBanner, formBusy, undoBusy, loggingOut, setFormBusy, guarded]);
   useShellClearance(backgroundRef, !!banker && !viewerToken && !checking && !accountChanged && recovery?.kind !== 'unresolved', !!notice, !!sheet || childDialog, `${screen}/${sessionId}`, `${shellStatus.online ? 1 : 0}/${shellStatus.updateBanner ? 1 : 0}/${shellStatus.updateError}`);
@@ -1021,7 +1130,7 @@ export function App() {
   </div></ClientContext.Provider>;
 }
 function SignoutSheet({ banker, busy, signOut }: { banker: Banker; busy: boolean; signOut: (consent?: BankerWork) => Promise<void> }) {
-  const [work, setWork] = useState<BankerWork | null>(null);
+  const [work, setWork] = useState<BankerWork | null>(() => peekBankerWork(banker.id));
   const [discard, setDiscard] = useState<BankerWork | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -1033,9 +1142,11 @@ function SignoutSheet({ banker, busy, signOut }: { banker: Banker; busy: boolean
         setWork(next); setDiscard(previous => previous?.fingerprint === next.fingerprint ? previous : null); setError('');
       }).catch(problem => { if (active && reading === revision) { setWork(null); setDiscard(null); setError(problem instanceof Error ? problem.message : 'Could not check local work'); } });
     };
-    refresh(); window.addEventListener('pb-data', refresh); window.addEventListener('storage', refresh);
+    // Reconcile the synchronous mirror fingerprint against IndexedDB in the background so out-of-band local writes still match consent without flashing a loading state.
+    refresh();
+    window.addEventListener('pb-draft', refresh); window.addEventListener('pb-outbox', refresh); window.addEventListener('storage', refresh);
     const timer = window.setInterval(refresh, 500);
-    return () => { active = false; window.clearInterval(timer); window.removeEventListener('pb-data', refresh); window.removeEventListener('storage', refresh); };
+    return () => { active = false; window.clearInterval(timer); window.removeEventListener('pb-draft', refresh); window.removeEventListener('pb-outbox', refresh); window.removeEventListener('storage', refresh); };
   }, [banker.id]);
   return <div className="sheet-form"><div className="form-body signout-body"><p className="signout-copy">Signing out clears this account's local drafts and offline snapshots on this device.</p>{work === null && !error && <StatusText role="status">Checking this device for unsent work…</StatusText>}{work?.hasUnsent && <div className="signout-warning"><p className="warning-text">You have unsent work. Some entries or forms may already exist on the server. Discarding local work will not undo saved entries. Check saved results first, or explicitly discard it.</p><label className="check"><input type="checkbox" checked={discard !== null} onChange={event => setDiscard(event.target.checked ? work : null)} />Discard unsent entries and drafts</label></div>}<ErrorText text={error} /></div><footer className="form-actions"><button type="button" className="primary wide" disabled={busy || work === null || (work.hasUnsent && discard === null)} onClick={() => { void signOut(discard ?? undefined); }}>{busy ? 'Signing out…' : 'Confirm sign out'}</button></footer></div>;
 }

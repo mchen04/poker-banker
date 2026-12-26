@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import type { Banker, BankerClient, OutboxItem } from '../data';
-import { deleteDraft, dismissDraftConflict, DraftConflictError, draftConflict, draftConflictNotice, draftConflictNotices, draftSaveFailed, hasRetainedDraft, enqueue, flushDraftWrites, prepareDraftSubmission, readDraft, replaySubmittedDraft, writeDraft, type DraftCursor, type DraftRequest, type RecoveredDraft, listRecoveredDrafts, resolveRecoveredDraft, editRecoveredDraft } from '../data';
+import { beginDraftSubmission, deleteDraft, dismissDraftConflict, DraftConflictError, draftConflict, draftConflictNotice, draftConflictNotices, draftSaveFailed, hasRetainedDraft, enqueue, flushDraftWrites, peekDraft, peekRecoveredDrafts, prepareDraftSubmission, readDraft, replaySubmittedDraft, writeDraft, type DraftCursor, type DraftRequest, type RecoveredDraft, listRecoveredDrafts, resolveRecoveredDraft, editRecoveredDraft } from '../data';
 import type { LedgerEntry, SessionState } from '../../domain/session';
 import { currencyExponent, formatMoney } from '../../domain/money';
 import { formatRational, formatSquareRoot, type Rational } from '../../domain/rational';
@@ -90,17 +90,34 @@ export function methodLabel(method: string | null) { return method ? method.char
 export function useDraft<T extends object>(key: string, initial: T, options: { requireConflictReview?: boolean } = {}) {
   const client = useContext(ClientContext);
   type Value = T & { __submitted?: DraftRequest };
-  const [value, setValue] = useState<Value>(initial);
-  const latestValue = useRef<Value>(initial);
-  const cursor = useRef<DraftCursor>({});
-  const [ready, setReady] = useState(false);
-  const [error, setError] = useState('');
+  const boot = useRef<{ key: string; value: Value; cursor: DraftCursor; ready: boolean; error: string; notice: DraftConflictError | null } | null>(null);
+  if (!boot.current || boot.current.key !== key) {
+    const observation: DraftCursor = {};
+    const peeked = typeof peekDraft === 'function' ? peekDraft<Value>(key, observation) : { hit: false as const };
+    const notice = peeked.hit && typeof draftConflictNotice === 'function' ? draftConflictNotice(key) ?? null : null;
+    const failed = peeked.hit && typeof draftSaveFailed === 'function' && draftSaveFailed(key);
+    const resolved = peeked.hit ? (peeked.value ?? initial) : initial;
+    boot.current = {
+      key,
+      value: resolved,
+      cursor: peeked.hit ? observation : {},
+      ready: peeked.hit,
+      error: notice ? notice.message : failed ? 'Not saved on this device' : '',
+      notice,
+    };
+  }
+  const [value, setValue] = useState<Value>(boot.current.value);
+  const latestValue = useRef<Value>(boot.current.value);
+  const cursor = useRef<DraftCursor>(boot.current.cursor);
+  const [ready, setReady] = useState(boot.current.ready);
+  const [error, setError] = useState(boot.current.error);
   const [reviewRequired, setReviewRequired] = useState(false);
   const reviewBlocked = useRef(false);
-  const [shownNotice, setShownNotice] = useState<DraftConflictError | null>(null);
+  const [shownNotice, setShownNotice] = useState<DraftConflictError | null>(boot.current.notice);
   const initialValue = useRef(initial);
   const previousKey = useRef(key);
-  const submitted = useRef<DraftRequest | undefined>(undefined);
+  const hydratedKey = useRef<string | null>(boot.current.ready ? key : null);
+  const submitted = useRef<DraftRequest | undefined>(boot.current.ready ? boot.current.value.__submitted : undefined);
   const retainedEdit = useRef(false);
   const retainedEditMessage = 'This form was submitted in another tab. Your later edit is kept. Check the saved result before submitting it.';
   const inFlight = useRef<symbol | undefined>(undefined);
@@ -108,7 +125,17 @@ export function useDraft<T extends object>(key: string, initial: T, options: { r
   if (previousKey.current !== key) {
     scope.current.active = false;
     scope.current = { active: true, version: 0 };
-    initialValue.current = initial; previousKey.current = key; submitted.current = undefined; inFlight.current = undefined; cursor.current = {}; reviewBlocked.current = false;
+    initialValue.current = initial; previousKey.current = key; inFlight.current = undefined; reviewBlocked.current = false;
+    hydratedKey.current = null;
+    if (boot.current.ready) {
+      latestValue.current = boot.current.value;
+      cursor.current = boot.current.cursor;
+      submitted.current = boot.current.value.__submitted;
+      retainedEdit.current = false;
+    } else {
+      submitted.current = undefined;
+      cursor.current = {};
+    }
   }
   const owner = scope.current;
   const current = () => scope.current === owner && owner.active && (!client || (client.banker?.id === key.split('/')[0] && client.isCurrent?.() !== false));
@@ -137,6 +164,23 @@ export function useDraft<T extends object>(key: string, initial: T, options: { r
   useEffect(() => {
     owner.active = true;
     const isCurrent = capture();
+    if (hydratedKey.current === key) {
+      return () => { owner.active = false; owner.version++; };
+    }
+    const syncObservation: DraftCursor = {};
+    const peeked = typeof peekDraft === 'function' ? peekDraft<Value>(key, syncObservation) : { hit: false as const };
+    if (peeked.hit) {
+      hydratedKey.current = key;
+      reviewBlocked.current = false; setReviewRequired(false);
+      cursor.current = syncObservation;
+      adopt(peeked.value ?? initialValue.current);
+      const notice = typeof draftConflictNotice === 'function' ? draftConflictNotice(key) : undefined;
+      const failed = typeof draftSaveFailed === 'function' && draftSaveFailed(key);
+      setShownNotice(notice ?? null);
+      setError(notice ? notice.message : failed ? 'Not saved on this device' : '');
+      setReady(true);
+      return () => { owner.active = false; owner.version++; };
+    }
     setReady(false);
     setError(''); setShownNotice(null); reviewBlocked.current = false; setReviewRequired(false);
     const observation: DraftCursor = {};
@@ -187,8 +231,8 @@ export function useDraft<T extends object>(key: string, initial: T, options: { r
         else setError(previous => previous === 'Not saved on this device' ? '' : previous);
       }).catch(problem => { if (isCurrent()) storageFailure(problem); });
     };
-    refresh(); window.addEventListener('pb-data', refresh); window.addEventListener('pb-storage-saved', refreshSaved);
-    return () => { window.removeEventListener('pb-data', refresh); window.removeEventListener('pb-storage-saved', refreshSaved); };
+    refresh(); window.addEventListener('pb-draft', refresh); window.addEventListener('pb-storage-saved', refreshSaved);
+    return () => { window.removeEventListener('pb-draft', refresh); window.removeEventListener('pb-storage-saved', refreshSaved); };
   }, [key]);
   function update(next: T) {
     if (!ready || cursor.current.version === undefined || !current() || (submitted.current && !retainedEdit.current) || inFlight.current || reviewBlocked.current) return;
@@ -196,15 +240,19 @@ export function useDraft<T extends object>(key: string, initial: T, options: { r
     const earlier = retainedEdit.current ? submitted.current : undefined;
     adopt(next);
     if (earlier) { submitted.current = earlier; retainedEdit.current = true; }
-    void writeDraft(key, next, cursor.current).then(async () => {
-      if (!isCurrent() || latestValue.current !== next) return;
-      const observation: DraftCursor = {};
-      const saved = await readDraft<Value>(key, observation, { includeNext: true });
+    void writeDraft(key, next, cursor.current).then(() => {
       if (!isCurrent() || latestValue.current !== next || draftSaveFailed(key)) return;
-      if (!observation.submitted && JSON.stringify(saved) !== JSON.stringify(next)) requireReview();
-      cursor.current = observation;
-      setError(observation.submitted ? retainedEditMessage : JSON.stringify(saved) === JSON.stringify(next) ? '' : 'This draft was edited in another tab. Review the latest draft and submit again.');
-      if (saved) adoptObserved(saved, observation);
+      if (cursor.current.submitted) {
+        submitted.current = cursor.current.submitted;
+        retainedEdit.current = true;
+        setError(retainedEditMessage);
+      } else {
+        if (retainedEdit.current) {
+          submitted.current = undefined;
+          retainedEdit.current = false;
+        }
+        setError('');
+      }
     }).catch(problem => { if (isCurrent() && latestValue.current === next) { if (problem instanceof DraftConflictError) refreshConflict(problem); else { setError('Not saved on this device'); storageFailure(problem); } } });
   }
   function freshValue(isCurrent: () => boolean) {
@@ -269,6 +317,7 @@ export function useDraft<T extends object>(key: string, initial: T, options: { r
     if (inFlight.current) throw new Error('Wait for this saved result to finish checking');
     const flight = Symbol();
     inFlight.current = flight;
+    const finishSubmission = typeof beginDraftSubmission === 'function' ? beginDraftSubmission(key) : () => {};
     setError('');
     try {
       if (first) {
@@ -305,7 +354,10 @@ export function useDraft<T extends object>(key: string, initial: T, options: { r
       if (result && typeof result === 'object' && 'session' in result) client?.update(result as unknown as SessionState);
       return result;
     } catch (problem) { if (isCurrent() && problem instanceof DraftConflictError) refreshConflict(problem); throw problem; }
-    finally { if (inFlight.current === flight) inFlight.current = undefined; }
+    finally {
+      if (inFlight.current === flight) inFlight.current = undefined;
+      finishSubmission();
+    }
   }
   async function submit<R>(path: string, body: Record<string, unknown>, method = 'POST') {
     if (retainedEdit.current) throw new Error(retainedEditMessage);
@@ -549,9 +601,15 @@ export function DraftSaveStatus({ surface = 'workspace' }: { surface?: StatusSur
       setFailed(hasFailed);
       if (!hasFailed) { lastStorageError = ''; setStorageError(''); }
       else if (lastStorageError) setStorageError(lastStorageError);
-      setNotices(bankerId ? draftConflictNotices(bankerId) : []);
+      const nextNotices = bankerId ? draftConflictNotices(bankerId) : [];
+      setNotices(previous => previous.length === 0 && nextNotices.length === 0 ? previous : nextNotices);
       const version = ++revision;
-      if (!bankerId) { setRecoveries([]); return; }
+      if (!bankerId) { setRecoveries(previous => previous.length === 0 ? previous : []); return; }
+      const cached = peekRecoveredDrafts(bankerId);
+      if (cached !== null) {
+        setRecoveries(previous => previous.length === 0 && cached.length === 0 ? previous : cached);
+        return;
+      }
       void listRecoveredDrafts(bankerId).then(next => { if (alive.current && version === revision && account?.isCurrent?.() !== false) setRecoveries(next); }).catch(problem => { if (alive.current && version === revision) setRecoveryError(problem instanceof Error ? problem.message : 'Could not load recovered edits'); });
     };
     const onStorageError = (event: Event) => {
@@ -559,13 +617,13 @@ export function DraftSaveStatus({ surface = 'workspace' }: { surface?: StatusSur
       if (draftSaveFailed()) setStorageError(detail);
     };
     const onStorageSaved = () => setStorageError('');
-    window.addEventListener('pb-data', refresh);
+    window.addEventListener('pb-draft', refresh);
     window.addEventListener('pb-storage-error', onStorageError);
     window.addEventListener('pb-storage-saved', onStorageSaved);
     refresh();
     return () => {
       alive.current = false; revision++;
-      window.removeEventListener('pb-data', refresh);
+      window.removeEventListener('pb-draft', refresh);
       window.removeEventListener('pb-storage-error', onStorageError);
       window.removeEventListener('pb-storage-saved', onStorageSaved);
     };
@@ -755,6 +813,12 @@ export function Sheet({ title, heading, children, close, closeLabel = 'Cancel', 
         : activeExternal;
     let focused = false;
     let hadInputFocus = false;
+    // Register before focusEditor() so frame-0 autofocus on an already-ready sheet still records input focus for close-scroll restoration.
+    const trackInput = (event: Event) => {
+      const target = event.target;
+      if (target instanceof HTMLElement && target.matches('input,select,textarea')) hadInputFocus = true;
+    };
+    panel?.addEventListener('focusin', trackInput);
     const closedDetailsSummary = (element: HTMLElement) => {
       const closed = element.closest('details:not([open])');
       return !closed || (element.parentElement === closed && element.tagName === 'SUMMARY');
@@ -771,10 +835,10 @@ export function Sheet({ title, heading, children, close, closeLabel = 'Cancel', 
       if (focused || !panel) return;
       const editors = [...panel.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('.sheet-controls :is(input:not([type="checkbox"]),select,textarea)')].filter(editor => available(editor) && editor.dataset.autofocus !== 'false');
       const editor = editors.find(editor => editor.dataset.testid === 'money-amount') ?? editors[0];
-      if (editor) { editor.focus(); focused = document.activeElement === editor; }
+      if (editor) { editor.focus(); focused = document.activeElement === editor; if (focused) hadInputFocus = true; }
     }
     const initial = panel?.querySelector<HTMLElement>('[data-initial-focus]');
-    if (initial) { initial.focus(); focused = document.activeElement === initial; }
+    if (initial) { initial.focus(); focused = document.activeElement === initial; if (focused && initial.matches('input,select,textarea')) hadInputFocus = true; }
     focusEditor();
     if (!focused) [...panel?.querySelectorAll<HTMLElement>('button,summary') ?? []].find(available)?.focus();
     const observer = new MutationObserver(() => { focusEditor(); if (focused) observer.disconnect(); });
@@ -800,11 +864,6 @@ export function Sheet({ title, heading, children, close, closeLabel = 'Cancel', 
       scope.focus();
     }
     document.addEventListener('keydown', keyboard);
-    const trackInput = (event: Event) => {
-      const target = event.target;
-      if (target instanceof HTMLElement && target.matches('input,select,textarea')) hadInputFocus = true;
-    };
-    panel?.addEventListener('focusin', trackInput);
     lockPage(savedScrollY);
     return () => {
       if (joinedSession) endSheetSession();
