@@ -7,7 +7,7 @@ import { decodePageToken, encodePageToken, runOp, sanitizeForAssistant } from '.
 import { isoTime, isoTimeMicro, loadSession, serverTime } from '../store.js';
 import * as v from '../validation.js';
 import { runAssistantStream, tally, toTurnError, type AssistantHistoryItem, type ModelStepRecord, type ProposalRef, type TurnResult } from './engine.js';
-import { CHAT_MODEL, chatNote, RouterProvider, type ChatProvider, type RouterState } from './router.js';
+import { CHAT_MODEL, chatNote, loadRouterConfig, RouterProvider, type ChatProvider, type RouterState } from './router.js';
 
 const HISTORY_MESSAGES = 40, DEFAULT_HISTORY_LIMIT = 50, MAX_HISTORY_LIMIT = 200;
 const DEFAULT_DAILY_CAP = 50, MAX_DAILY_CAP = 10_000, DEFAULT_STOP_POLL_MS = 350, MAX_CONTENT_CHARS = 32_000, STALE_TURN_MS = 330_000;
@@ -23,15 +23,23 @@ export type ChatEvent =
   | ({ type: 'done'; replayed: boolean } & ChatPayload);
 export type AskAccess = { enabled: boolean; allowed: boolean; dailyCap: number };
 
-export function readAskAccess(env: Readonly<Record<string, string | undefined>> = process.env, username: string): AskAccess {
-  const rawEnabled = env.ASK_ENABLED?.trim().toLowerCase(), enabled = rawEnabled === '1' || rawEnabled === 'true';
+function routerConfigured(env: Readonly<Record<string, string | undefined>>): boolean {
+  try { loadRouterConfig(env); return true; } catch { return false; }
+}
+
+export function readAskAccess(env: Readonly<Record<string, string | undefined>> = process.env, username: string, hasCustomProvider = false): AskAccess {
+  const configured = hasCustomProvider || routerConfigured(env);
   const allowlist = new Set((env.ASK_ALLOWED_BANKERS ?? '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean));
   const rawCap = env.ASK_DAILY_CAP?.trim(), parsed = rawCap ? Number(rawCap) : DEFAULT_DAILY_CAP;
-  return { enabled, allowed: allowlist.has(username.toLowerCase()), dailyCap: !rawCap ? DEFAULT_DAILY_CAP : Number.isInteger(parsed) && parsed >= 1 && parsed <= MAX_DAILY_CAP ? parsed : 0 };
+  return {
+    enabled: configured,
+    allowed: configured && allowlist.has(username.toLowerCase()),
+    dailyCap: !rawCap ? DEFAULT_DAILY_CAP : Number.isInteger(parsed) && parsed >= 1 && parsed <= MAX_DAILY_CAP ? parsed : 0,
+  };
 }
-function assertAskAccess(env: Readonly<Record<string, string | undefined>>, banker: Banker): AskAccess {
-  const access = readAskAccess(env, banker.username);
-  if (!access.enabled) throw new ApiError(403, 'ask_disabled', 'Ask is not enabled yet');
+function assertAskAccess(opts: ChatRuntimeOptions, banker: Banker): AskAccess {
+  const access = readAskAccess(opts.env ?? process.env, banker.username, Boolean(opts.provider));
+  if (!access.enabled) throw new ApiError(503, 'not_configured', 'Ask is not configured on this server');
   if (!access.allowed) throw new ApiError(403, 'ask_not_allowed', 'Ask is not enabled for this account');
   return access;
 }
@@ -79,7 +87,7 @@ async function buildAssistantContext(db: Transaction, bankerId: string, nowIso: 
   }
   const waiting = (await db.query<{ id: string; title: string; step_count: number; warning_count: number }>(
     `SELECT id, title, jsonb_array_length(steps)::int AS step_count, jsonb_array_length(warnings)::int AS warning_count FROM proposals WHERE banker_id = $1 AND status = 'waiting' AND expires_at > $2::timestamptz LIMIT 1`, [bankerId, nowIso])).rows[0];
-  return { today, weekday, open_sessions: openRows.rows, ...(activeSession ? { active_session: activeSession } : {}), ...(waiting ? { waiting_proposal: waiting } : {}) };
+  return { today, weekday, now: nowIso, open_sessions: openRows.rows, ...(activeSession ? { active_session: activeSession } : {}), ...(waiting ? { waiting_proposal: waiting } : {}) };
 }
 
 async function historyForModel(db: Transaction, bankerId: string, nowIso: string): Promise<AssistantHistoryItem[]> {
@@ -97,9 +105,13 @@ async function historyForModel(db: Transaction, bankerId: string, nowIso: string
 }
 
 export async function chatStatus(pool: Database, banker: Banker, opts: ChatRuntimeOptions = {}) {
-  const env = opts.env ?? process.env, checkedAt = new Date((opts.now ?? Date.now)()).toISOString(), access = readAskAccess(env, banker.username);
+  const env = opts.env ?? process.env, checkedAt = new Date((opts.now ?? Date.now)()).toISOString(), access = readAskAccess(env, banker.username, Boolean(opts.provider));
   if (!access.enabled || !access.allowed) {
-    return { enabled: access.enabled, allowed: false, online: false, provider: 'router', model: CHAT_MODEL, detail: access.enabled ? 'Ask is not enabled for this account.' : 'Ask is not enabled yet.', reason: access.enabled ? 'not_allowed' : 'disabled', request_id: null, checked_at: checkedAt, daily_usage: null, note: chatNote() };
+    return {
+      enabled: access.enabled, allowed: false, online: false, provider: 'router', model: CHAT_MODEL,
+      detail: access.enabled ? 'Ask is not enabled for this account.' : 'Ask is not configured on this server.',
+      reason: access.enabled ? 'not_allowed' : 'not_configured', request_id: null, checked_at: checkedAt, daily_usage: null, note: chatNote(),
+    };
   }
   const usageDate = checkedAt.slice(0, 10);
   const used = (await pool.query<{ turn_count: number }>('SELECT turn_count FROM chat_daily_usage WHERE banker_id = $1 AND usage_date = $2::date', [banker.id, usageDate])).rows[0]?.turn_count ?? 0;
@@ -107,7 +119,7 @@ export async function chatStatus(pool: Database, banker: Banker, opts: ChatRunti
 }
 
 export async function chatHistory(pool: Database, banker: Banker, rawQuery: Record<string, string | undefined>, opts: ChatRuntimeOptions = {}) {
-  assertAskAccess(opts.env ?? process.env, banker);
+  assertAskAccess(opts, banker);
   const query = historyQuerySchema.parse(rawQuery), limit = query.limit ?? DEFAULT_HISTORY_LIMIT;
   const cursor = query.page_token ? decodePageToken('chat.history', query.page_token, v.deletedCursor) : undefined;
   const total = (await pool.query<{ total: number }>('SELECT count(*)::int AS total FROM chat_messages WHERE banker_id = $1', [banker.id])).rows[0]!.total;
@@ -117,7 +129,7 @@ export async function chatHistory(pool: Database, banker: Banker, rawQuery: Reco
 }
 
 export async function chatClear(pool: Database, banker: Banker, opts: ChatRuntimeOptions = {}) {
-  assertAskAccess(opts.env ?? process.env, banker);
+  assertAskAccess(opts, banker);
   return transaction(pool, async db => {
     await lockBankerChat(db, banker.id);
     await reapStaleRunningTurns(db, banker.id, opts.now ? new Date(opts.now()).toISOString() : await serverTime(db));
@@ -127,7 +139,7 @@ export async function chatClear(pool: Database, banker: Banker, opts: ChatRuntim
 }
 
 export async function chatStop(pool: Database, banker: Banker, rawBody: unknown, opts: ChatRuntimeOptions = {}) {
-  assertAskAccess(opts.env ?? process.env, banker);
+  assertAskAccess(opts, banker);
   const turnId = stopInputSchema.parse(rawBody).turn_id.toLowerCase();
   return transaction(pool, async db => {
     await lockBankerChat(db, banker.id);
@@ -141,7 +153,7 @@ export async function chatStop(pool: Database, banker: Banker, rawBody: unknown,
 }
 
 export async function* streamChat(pool: Database, banker: Banker, rawBody: unknown, opts: ChatRuntimeOptions & { idempotencyKey?: string; signal?: AbortSignal } = {}): AsyncGenerator<ChatEvent> {
-  const access = assertAskAccess(opts.env ?? process.env, banker), parsed = streamInputSchema.parse(rawBody);
+  const access = assertAskAccess(opts, banker), parsed = streamInputSchema.parse(rawBody);
   if (parsed.turn_id && opts.idempotencyKey && parsed.turn_id.toLowerCase() !== opts.idempotencyKey.toLowerCase()) throw new ApiError(400, 'invalid_request', 'turn_id and Idempotency-Key must match');
   const turnId = (parsed.turn_id ?? opts.idempotencyKey ?? randomUUID()).toLowerCase();
   if (!v.id.safeParse(turnId).success) throw new ApiError(400, 'invalid_request', 'turn_id must be a UUID');

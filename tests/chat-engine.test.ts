@@ -55,11 +55,11 @@ async function signup(app: ReturnType<typeof createApp>, username: string): Prom
 const headersFor = (acc: Account, extra: Record<string, string> = {}) => ({ origin: ORIGIN, 'content-type': 'application/json', cookie: acc.cookie, 'X-PB-Expected-Banker-ID': acc.id, ...extra });
 async function readChatSse(res: Response): Promise<ChatEvent[]> { const out: ChatEvent[] = []; for await (const f of readEvents(res.body!)) out.push(JSON.parse(f.data) as ChatEvent); return out; }
 
-describe('migration 0006, access gates, allowlist, daily cap, stale-turn reaping, and per-banker isolation', () => {
-  it('enforces DB constraints, auth/CSRF/JSON, ASK_ENABLED gate, allowlist, daily cap, stale-turn expiry, and banker isolation', async () => {
-    const disabledApp = makeApp({});
-    const alice = await signup(disabledApp, `alice-${randomUUID().slice(0, 10)}`);
-    const bob = await signup(disabledApp, `bob-${randomUUID().slice(0, 10)}`);
+describe('migration 0006, unconfigured fail-closed gate, allowlist, daily cap, stale-turn reaping, and per-banker isolation', () => {
+  it('enforces DB constraints, auth/CSRF/JSON, unconfigured router hiding, allowlist, daily cap, stale-turn expiry, and banker isolation', async () => {
+    const unconfiguredApp = createApp(database.pool, { origin: ORIGIN, chat: { env: {}, routerState: createRouterState(), stopPollMs: 40, log: () => {} } });
+    const alice = await signup(unconfiguredApp, `alice-${randomUUID().slice(0, 10)}`);
+    const bob = await signup(unconfiguredApp, `bob-${randomUUID().slice(0, 10)}`);
 
     const t1 = randomUUID(), t2 = randomUUID(), hash = Buffer.alloc(32, 1);
     await database.pool.query('INSERT INTO chat_turns(banker_id, id, request_hash, status) VALUES ($1,$2,$3,$4)', [alice.id, t1, hash, 'running']);
@@ -67,18 +67,22 @@ describe('migration 0006, access gates, allowlist, daily cap, stale-turn reaping
     await expect(database.pool.query('INSERT INTO chat_messages(id, banker_id, turn_id, role, content) VALUES ($1,$2,$3,$4,$5)', [randomUUID(), bob.id, t1, 'user', 'cross'])).rejects.toMatchObject({ code: '23503' });
     await database.pool.query('DELETE FROM chat_turns WHERE banker_id = $1 AND id = $2', [alice.id, t1]);
 
-    expect((await disabledApp.request(`${ORIGIN}/api/chat/status`)).status).toBe(401);
-    expect((await disabledApp.request(`${ORIGIN}/api/chat/stream`, { method: 'POST', headers: { origin: 'https://evil.test', 'content-type': 'application/json', cookie: alice.cookie }, body: '{"message":"hi"}' })).status).toBe(403);
-    expect((await disabledApp.request(`${ORIGIN}/api/chat/stream`, { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'text/plain', cookie: alice.cookie }, body: '{"message":"hi"}' })).status).toBe(415);
-    expect((await disabledApp.request(`${ORIGIN}/api/chat/status`, { headers: { cookie: alice.cookie, 'X-PB-Expected-Banker-ID': bob.id } })).status).toBe(409);
+    expect((await unconfiguredApp.request(`${ORIGIN}/api/chat/status`)).status).toBe(401);
+    expect((await unconfiguredApp.request(`${ORIGIN}/api/chat/stream`, { method: 'POST', headers: { origin: 'https://evil.test', 'content-type': 'application/json', cookie: alice.cookie }, body: '{"message":"hi"}' })).status).toBe(403);
+    expect((await unconfiguredApp.request(`${ORIGIN}/api/chat/stream`, { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'text/plain', cookie: alice.cookie }, body: '{"message":"hi"}' })).status).toBe(415);
+    expect((await unconfiguredApp.request(`${ORIGIN}/api/chat/status`, { headers: { cookie: alice.cookie, 'X-PB-Expected-Banker-ID': bob.id } })).status).toBe(409);
 
     routerRequests = [];
-    expect(await (await disabledApp.request(`${ORIGIN}/api/chat/status`, { headers: { cookie: alice.cookie, 'X-PB-Expected-Banker-ID': alice.id } })).json()).toMatchObject({ enabled: false, allowed: false, online: false });
-    expect((await disabledApp.request(`${ORIGIN}/api/chat/stream`, { method: 'POST', headers: headersFor(alice), body: '{"message":"hi"}' })).status).toBe(403);
+    for (const env of [{}, { ASK_ALLOWED_BANKERS: alice.username }]) {
+      const noRouter = createApp(database.pool, { origin: ORIGIN, chat: { env, routerState: createRouterState(), stopPollMs: 40, log: () => {} } });
+      expect(await (await noRouter.request(`${ORIGIN}/api/chat/status`, { headers: { cookie: alice.cookie, 'X-PB-Expected-Banker-ID': alice.id } })).json()).toMatchObject({ enabled: false, allowed: false, online: false, reason: 'not_configured' });
+      expect((await noRouter.request(`${ORIGIN}/api/chat/stream`, { method: 'POST', headers: headersFor(alice), body: '{"message":"hi"}' })).status).toBe(503);
+      expect((await noRouter.request(`${ORIGIN}/api/chat/history`, { headers: { cookie: alice.cookie, 'X-PB-Expected-Banker-ID': alice.id } })).status).toBe(503);
+    }
     expect(routerRequests).toHaveLength(0);
 
-    const app = makeApp({ ASK_ENABLED: 'true', ASK_ALLOWED_BANKERS: alice.username, ASK_DAILY_CAP: '2' });
-    expect(await (await app.request(`${ORIGIN}/api/chat/status`, { headers: { cookie: bob.cookie, 'X-PB-Expected-Banker-ID': bob.id } })).json()).toMatchObject({ enabled: true, allowed: false, online: false });
+    const app = makeApp({ ASK_ALLOWED_BANKERS: alice.username, ASK_DAILY_CAP: '2' });
+    expect(await (await app.request(`${ORIGIN}/api/chat/status`, { headers: { cookie: bob.cookie, 'X-PB-Expected-Banker-ID': bob.id } })).json()).toMatchObject({ enabled: true, allowed: false, online: false, reason: 'not_allowed' });
     expect((await app.request(`${ORIGIN}/api/chat/stream`, { method: 'POST', headers: headersFor(bob), body: '{"message":"hi"}' })).status).toBe(403);
     expect(routerRequests).toHaveLength(0);
 
@@ -101,7 +105,7 @@ describe('migration 0006, access gates, allowlist, daily cap, stale-turn reaping
     expect(routerRequests.length).toBe(callsBeforeReplay);
     expect((await app.request(`${ORIGIN}/api/chat/stream`, { method: 'POST', headers: headersFor(alice), body: JSON.stringify({ message: 'different', turn_id: turnA }) })).status).toBe(409);
 
-    const bothApp = makeApp({ ASK_ENABLED: 'true', ASK_ALLOWED_BANKERS: `${alice.username},${bob.username}` });
+    const bothApp = makeApp({ ASK_ALLOWED_BANKERS: `${alice.username},${bob.username}` });
     expect((await (await bothApp.request(`${ORIGIN}/api/chat/history`, { headers: { cookie: bob.cookie, 'X-PB-Expected-Banker-ID': bob.id } })).json()).messages).toEqual([]);
     expect((await (await bothApp.request(`${ORIGIN}/api/chat/history`, { headers: { cookie: alice.cookie, 'X-PB-Expected-Banker-ID': alice.id } })).json()).total).toBe(4);
     await database.pool.query(`INSERT INTO chat_turns(banker_id, id, request_hash, status, created_at) VALUES ($1,$2,$3,'running', now() - interval '6 minutes')`, [bob.id, randomUUID(), hash]);
@@ -113,7 +117,7 @@ describe('migration 0006, access gates, allowlist, daily cap, stale-turn reaping
 describe('3-tool engine over real Postgres: paging, self-correction, hostile text, token strip, canary, Stop, and write refusal', () => {
   it('pages >100 players, self-corrects, escapes hostile <outside>, strips share_token, refuses writes, tolerates transient stop-poll errors, and protects canary secret', async () => {
     const logs: string[] = [];
-    const app = makeApp({ ASK_ENABLED: 'true', ASK_ALLOWED_BANKERS: 'engine-banker', ASK_DAILY_CAP: '20' }, { log: l => logs.push(l) });
+    const app = makeApp({ ASK_ALLOWED_BANKERS: 'engine-banker', ASK_DAILY_CAP: '20' }, { log: l => logs.push(l) });
     const acc = await signup(app, 'engine-banker');
 
     for (let i = 0; i < 105; i++) {
@@ -180,7 +184,7 @@ describe('3-tool engine over real Postgres: paging, self-correction, hostile tex
     } finally { inRouter = false; querySpy.mockRestore(); }
 
     const other = await signup(app, 'other-banker');
-    const otherApp = makeApp({ ASK_ENABLED: 'true', ASK_ALLOWED_BANKERS: `engine-banker,${other.username}`, ASK_DAILY_CAP: '20' });
+    const otherApp = makeApp({ ASK_ALLOWED_BANKERS: `engine-banker,${other.username}`, ASK_DAILY_CAP: '20' });
     const stopTurnId = randomUUID();
     const proposalsBefore = (await database.pool.query('SELECT count(*)::int AS n FROM proposals WHERE banker_id = $1', [acc.id])).rows[0]!.n;
     routerHandler = () => ({ delayMs: 300, calls: [{ id: 'late', name: 'propose', args: { title: 'Should not save', answer: '', steps: [{ command: 'players create', args: { display_name: 'Late' } }] } }] });
@@ -199,7 +203,7 @@ describe('3-tool engine over real Postgres: paging, self-correction, hostile tex
   // Intent (POB-37): assistant exposes sessions create player_ids/new_player_names via shared ops,
   // stages atomic multi-player game creation in one step, and escapes hostile new_player_names.
   it('supports atomic multi-player sessions create via help and propose while escaping hostile new_player_names', async () => {
-    const app = makeApp({ ASK_ENABLED: 'true', ASK_ALLOWED_BANKERS: 'seat-chat-banker', ASK_DAILY_CAP: '10' });
+    const app = makeApp({ ASK_ALLOWED_BANKERS: 'seat-chat-banker', ASK_DAILY_CAP: '10' });
     const acc = await signup(app, 'seat-chat-banker');
     const maya = (await runOp({ pool: database.pool, bankerId: acc.id, source: 'http' }, 'players.create', { display_name: 'Maya' })).player.id;
     const directProposal = (await runOp({ pool: database.pool, bankerId: acc.id, source: 'http' }, 'proposals.create', {

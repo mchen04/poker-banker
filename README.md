@@ -1,6 +1,6 @@
 # Justin's poker banker
 
-A phone-first banking PWA for home cash games: reusable players, exact buy-ins/cash-outs and payments, traceable corrections, reports, login-free viewers and durable offline work. It records money; it does not transfer funds.
+A phone-first banking PWA for home cash games: reusable players, exact buy-ins/cash-outs and payments, traceable corrections, reports, login-free viewers, durable offline work, a full `poker` CLI, and an approval-gated Ask assistant. It records money; it does not transfer funds.
 
 ## Local development
 
@@ -39,7 +39,9 @@ The runner checks capacity, syncs source without credentials/local data, install
 - Timer bounds apply to known-time chip entries, not late payments or expenses. Unknown times stay unknown. Reports use each player's participation intervals, exact rational inputs and display-only half-even rounding.
 - Guarded clients discover updates on launch, foreground/online and visible idle checks. Activation/reload waits for safe input/request/storage/outbox state. Legacy clients without request guards must close or navigate before adoption; they cannot be upgraded safely in place.
 
-[APPROVED-SPEC](docs/APPROVED-SPEC.md) defines the product; [ARCHITECTURE](docs/ARCHITECTURE.md) defines schema, API and safety contracts; [UX](docs/UX.md) contains the screen inventory and measured taps. [PERFORMANCE](docs/PERFORMANCE.md) documents the current harness, baselines and kept/rejected attempts.
+- The `poker` CLI (`bin/poker.mjs`, `pnpm poker`) covers every banker operation in direct local Postgres (`--db`) and remote HTTP (`--api-url`) modes, guarded by `pnpm check:coverage`. Ask prepares 1–100 step proposals for explicit one-tap approval and 7-day append-only whole-job Undo, with zero direct assistant writes and zero local browser cache.
+
+[APPROVED-SPEC](docs/APPROVED-SPEC.md) defines the product; [ARCHITECTURE](docs/ARCHITECTURE.md) defines schema, API and safety contracts; [PROPOSALS](docs/proposals.md) defines multi-step approval and append-only Undo; [CHAT](docs/chat.md) and [SECURITY](docs/security.md) cover the Ask assistant, Michael Router integration, and eval harness; [CLI](docs/cli.md) and [CAPABILITIES](docs/capabilities.md) document every command; [UX](docs/UX.md) contains the screen inventory and measured taps; [PERFORMANCE](docs/PERFORMANCE.md) documents the benchmark harness and baselines.
 
 ## Migrations and deployment
 
@@ -49,4 +51,4 @@ pnpm db:migrate
 
 Supply `DATABASE_URL_UNPOOLED` in the calling environment, with `DATABASE_URL` as fallback. Each numbered SQL file runs in its own transaction and is recorded in `schema_migrations`; an advisory lock serializes runners. Never amend an applied migration. Deploy compatible schema before code that needs it.
 
-Vercel serves the static build and Web Request handlers at `/api/*` in `cle1`; production uses the dedicated Neon pooled URL. `APP_ORIGIN` can set the canonical HTTPS origin. Authenticated mutations require equal Origin and JSON content type. For local HTTPS, explicitly supply both `LOCAL_TLS_KEY` and `LOCAL_TLS_CERT`; tests create and remove their own certificates. These commands do not provision, push or deploy anything.
+Vercel serves the static build and Web Request handlers at `/api/*` (`maxDuration: 30`) plus dedicated `/api/chat/stream` (`maxDuration: 300`) in `cle1`; production uses the dedicated Neon pooled URL. `APP_ORIGIN` can set the canonical HTTPS origin. To turn Ask on for named bankers, set `MROUTER_URL`, encrypted `MROUTER_PASSWORD`, `ASK_ALLOWED_BANKERS`, and optional `ASK_DAILY_CAP` (default `50`) in Vercel project env; while `MROUTER_URL` or `MROUTER_PASSWORD` is unset, Ask stays hidden and returns `503 not_configured`. Authenticated mutations require equal Origin and JSON content type. For local HTTPS, explicitly supply both `LOCAL_TLS_KEY` and `LOCAL_TLS_CERT`; tests create and remove their own certificates. These commands do not provision, push or deploy anything.

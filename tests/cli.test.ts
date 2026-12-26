@@ -67,7 +67,7 @@ beforeAll(async () => {
   await new Promise<void>(resolve => redirectServer.listen(0, '127.0.0.1', resolve));
   redirectUrl = `http://127.0.0.1:${(redirectServer.address() as { port: number }).port}`;
 
-  const chatEnv = { ASK_ENABLED: 'true', ASK_ALLOWED_BANKERS: 'local-banker,http-banker', ASK_DAILY_CAP: '50', MROUTER_URL: routerUrl, MROUTER_PASSWORD: 'FAKE-cli-test-password' };
+  const chatEnv = { ASK_ALLOWED_BANKERS: 'local-banker,http-banker', ASK_DAILY_CAP: '50', MROUTER_URL: routerUrl, MROUTER_PASSWORD: 'FAKE-cli-test-password' };
   const app = createApp(database.pool, { chat: { env: chatEnv, routerState: createRouterState(), stopPollMs: 25, log: () => {} } });
   await new Promise<void>(resolve => { apiServer = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' }, info => { apiUrl = `http://127.0.0.1:${info.port}`; resolve(); }); });
 });
@@ -96,7 +96,7 @@ describe('poker CLI local --db mode', () => {
     } finally { await database.pool.query('DROP DATABASE IF EXISTS cli_migrate_test'); }
 
     const sessFile = join(tempDir, 'local-session.json');
-    const chatEnv = { ASK_ENABLED: 'true', ASK_ALLOWED_BANKERS: 'local-banker', ASK_DAILY_CAP: '50', MROUTER_URL: routerUrl, MROUTER_PASSWORD: 'FAKE-cli-test-password' };
+    const chatEnv = { ASK_ALLOWED_BANKERS: 'local-banker', ASK_DAILY_CAP: '50', MROUTER_URL: routerUrl, MROUTER_PASSWORD: 'FAKE-cli-test-password' };
     const localChat = { env: chatEnv, routerState: createRouterState(), stopPollMs: 25, log: () => {} };
     const run = (args: string[], extra: Partial<CliIo> & { stdin?: string } = {}) =>
       cli(['--db', dbUrl, '--session-file', sessFile, '--json', ...args], { env: chatEnv, chatOptions: localChat, ...extra });
