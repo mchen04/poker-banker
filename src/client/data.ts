@@ -4,18 +4,21 @@ import { MAX_MINOR, parseMoney } from '../domain/money';
 import type { SessionState } from '../domain/session';
 import {
   applyReadCacheBroadcast, clearBankerReadCache, clearReadCacheMemory, configureReadCache,
-  hydrateReadCache, type ReadCacheBroadcast,
+  hydrateReadCache, patchPlayersCacheOnRename, type MinimalPlayer, type ReadCacheBroadcast,
 } from './cache';
 
 export {
   beginReadCacheFetch, byNewestSession, byPlayerNameKey, clearBankerReadCache, commitReadCacheFetch,
-  evictSessionFromCache, hydrateReadCache, isReadCacheHydrated, normalizeMinimalPlayers,
-  normalizeSessionSummary, OPEN_SESSIONS_CACHE_KEY, patchMinimalRosterPlayer, patchReadCache,
-  peekReadCache, playerNameKey, playerReportCacheKey, PLAYERS_ROSTER_CACHE_KEY, prefetchBankerCaches,
-  readCacheKey, ROSTER_MINIMAL_CACHE_KEY, seedSessionsFromBootstrap, SESSIONS_CACHE_KEY,
-  SUGGESTIONS_CACHE_KEY, syncSessionStateToCache, writeReadCache,
-  type CachedSessionSummary, type CachedSessionsPage, type MinimalPlayer, type ReadCacheFetchToken,
-  type SessionSuggestions,
+  deleteReadCache, evictSessionFromCache, hydrateReadCache, isReadCacheHydrated,
+  normalizeMinimalPlayers, normalizeRosterPlayers, normalizeSessionSummary, OPEN_SESSIONS_CACHE_KEY,
+  patchMinimalRosterPlayer, patchPlayersCacheOnDelete, patchPlayersCacheOnRename,
+  patchPlayersCacheOnRestore, patchReadCache, peekReadCache, playerNameKey, playerReportCacheKey,
+  PLAYERS_ROSTER_CACHE_KEY, prefetchBankerCaches, readCacheKey, ROSTER_MINIMAL_CACHE_KEY,
+  seedSessionsFromBootstrap, SESSIONS_CACHE_KEY, SUGGESTIONS_CACHE_KEY, syncSessionStateToCache,
+  writeReadCache,
+  type CachedCurrencyResult, type CachedOutstanding, type CachedPlayerHistory,
+  type CachedRosterPlayer, type CachedSessionSummary, type CachedSessionsPage, type MinimalPlayer,
+  type ReadCacheFetchToken, type SessionSuggestions,
 } from './cache';
 
 export type Banker = { id: string; username: string };
@@ -105,6 +108,7 @@ type ChannelMessage =
   | 'changed'
   | { scope: ChangeScope; delta?: MirrorDelta }
   | { scope: 'snapshot'; snapshot: { banker: string; state: SessionState } }
+  | { scope: 'player-rename'; banker: string; player: MinimalPlayer }
   | { scope: 'cache'; cache: ReadCacheBroadcast };
 type PendingDraftEntry = {
   intent: DraftIntent;
@@ -120,6 +124,7 @@ const mirrors = new Map<string, BankerMirror>();
 const hydratingMirrors = new Map<string, Promise<void>>();
 const mirrorMutations = new Map<string, number>();
 const activeDraftSubmissions = new Map<string, number>();
+const playerRenameSeq = new Map<string, number>();
 const externalDataWindows = new WeakSet<object>();
 type DraftIntent = { value: unknown; revision: number; cursor: DraftCursor; expectedVersion?: string | null; error?: unknown; observations?: Set<DraftCursor> };
 type DraftConflictNotice = { key: string; value: unknown; error: DraftConflictError; cursor: DraftCursor };
@@ -259,6 +264,65 @@ function recordSnapshotInMemory(banker: string, state: SessionState): SessionSta
   mirror.snapshots.set(state.session.id, next);
   return next;
 }
+export function renamePlayerInSessionState(state: SessionState, player: MinimalPlayer): SessionState | null {
+  let changed = false;
+  const players = state.players.map(item => {
+    if (item.id !== player.id || item.display_name === player.display_name) return item;
+    changed = true;
+    return { ...item, display_name: player.display_name };
+  });
+  const removed = state.removed_players?.map(item => {
+    if (item.id !== player.id || item.display_name === player.display_name) return item;
+    changed = true;
+    return { ...item, display_name: player.display_name };
+  });
+  if (!changed) return null;
+  return { ...state, players, ...(removed ? { removed_players: removed } : {}) };
+}
+function patchSnapshotsInMemoryForRename(banker: string, player: MinimalPlayer): void {
+  if (!banker || blockedOwners.has(banker)) return;
+  const mirror = mirrors.get(banker);
+  if (!mirror) return;
+  for (const [sessionId, snap] of mirror.snapshots.entries()) {
+    const patched = renamePlayerInSessionState(snap, player);
+    if (patched) mirror.snapshots.set(sessionId, patched);
+  }
+}
+function dispatchPlayerRenamed(bankerId: string, player: MinimalPlayer, remote: boolean): void {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+  window.dispatchEvent(typeof CustomEvent === 'function'
+    ? new CustomEvent('pb-player-renamed', { detail: { bankerId, player, remote } })
+    : new Event('pb-player-renamed'));
+}
+export async function patchRenamedPlayer(banker: string, player: MinimalPlayer): Promise<void> {
+  if (!banker || blockedOwners.has(banker)) return;
+  const clean: MinimalPlayer = { id: player.id, display_name: player.display_name };
+  const epoch = generation(banker);
+  const seqKey = `${banker}/${clean.id}`;
+  const seq = (playerRenameSeq.get(seqKey) ?? 0) + 1;
+  playerRenameSeq.set(seqKey, seq);
+  patchPlayersCacheOnRename(banker, clean);
+  patchSnapshotsInMemoryForRename(banker, clean);
+  dispatchPlayerRenamed(banker, clean, false);
+  ensureChannel()?.postMessage({ scope: 'player-rename', banker, player: clean } satisfies ChannelMessage);
+  try {
+    const db = await storage();
+    if (blockedOwners.has(banker) || generation(banker) !== epoch || playerRenameSeq.get(seqKey) !== seq) return;
+    const transaction = db.transaction('snapshots', 'readwrite');
+    const done = complete(transaction);
+    const store = transaction.objectStore('snapshots');
+    const records = await req(store.getAll()) as SnapshotRecord[];
+    if (blockedOwners.has(banker) || generation(banker) !== epoch || playerRenameSeq.get(seqKey) !== seq) { await done; return; }
+    for (const record of records) {
+      if (!record || record.banker_id !== banker) continue;
+      const snap = snapshotState(record);
+      if (!snap) continue;
+      const patched = renamePlayerInSessionState(snap, clean);
+      if (patched) store.put({ ...record, state: patched } satisfies SnapshotRecord);
+    }
+    await done;
+  } catch {}
+}
 export function peekSnapshot(banker: string, session: string): SessionState | undefined {
   if (!banker || blockedOwners.has(banker)) return undefined;
   return mirrors.get(banker)?.snapshots.get(session);
@@ -330,6 +394,13 @@ function ensureChannel(): BroadcastChannel | undefined {
           if (applied) recordSnapshotInMemory(payload.snapshot.banker, payload.snapshot.state);
           const ev = typeof CustomEvent === 'function' ? new CustomEvent('pb-snapshot', { detail: { inMemory: applied } }) : new Event('pb-snapshot');
           window.dispatchEvent(ev);
+          return;
+        }
+        if (payload.scope === 'player-rename') {
+          if (payload.banker && payload.player) {
+            patchSnapshotsInMemoryForRename(payload.banker, payload.player);
+            dispatchPlayerRenamed(payload.banker, payload.player, true);
+          }
           return;
         }
         if (payload.scope === 'cache') {

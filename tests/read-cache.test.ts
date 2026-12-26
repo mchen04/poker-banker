@@ -273,4 +273,114 @@ describe('shared banker-scoped read cache and snapshot mirror', () => {
     await clearing;
     expect(idb.dbs['poker-banker-cache']!.entries!.has('banker-a/suggestions')).toBe(true);
   });
+
+  // Intent: Players roster and Player Report reuse the shared banker cache, renames patch cached rosters,
+  // reports, and session snapshots immediately across tabs without faking revision, and stale fetches never roll back.
+  it('patches Players roster, Player Report, and session snapshots immediately on rename/delete/restore and prefetches players-roster', async () => {
+    vi.resetModules();
+    const seatedSnap = deriveSession({
+      id: 's-open', name: 'Saturday game', played_on: '2026-11-10', currency: 'USD', status: 'open', location: null, game: null,
+      big_blind_minor: null, started_at: null, ended_at: null, closed_balanced: null, closed_at: null,
+      share_token: null, deleted_at: null, created_at: '', updated_at: '',
+    }, '5', [{ id: 'p1', display_name: 'Maya' }, { id: 'p2', display_name: 'Leo' }], [], [], '2026-11-10T02:00:00.000Z');
+    const removedSnap = deriveSession({
+      id: 's-other', name: 'Friday game', played_on: '2026-11-09', currency: 'USD', status: 'open', location: null, game: null,
+      big_blind_minor: null, started_at: null, ended_at: null, closed_balanced: null, closed_at: null,
+      share_token: null, deleted_at: null, created_at: '', updated_at: '',
+    }, '2', [{ id: 'p2', display_name: 'Leo' }], [], [], '2026-11-09T02:00:00.000Z', [{ id: 'p1', display_name: 'Maya', removed_at: '2026-11-09T01:30:00.000Z' }]);
+    const reportP1 = {
+      player: { id: 'p1', display_name: 'Maya' },
+      cumulative: [{ currency: 'USD', result_minor: '4000' }],
+      outstanding: [{ currency: 'USD', owed_to_banker_minor: '10000', owed_by_banker_minor: '0' }],
+      sessions: [],
+    };
+    const idb = dualIndexedDb({
+      snapshots: [
+        { key: 'banker-a/s-open', banker_id: 'banker-a', state: seatedSnap },
+        { key: 'banker-a/s-other', banker_id: 'banker-a', state: removedSnap },
+      ],
+      entries: [
+        { key: 'banker-a/roster-minimal', banker_id: 'banker-a', resource: 'roster-minimal', value: [{ id: 'p2', display_name: 'Leo' }, { id: 'p1', display_name: 'Maya' }], updated_at: 100 },
+        { key: 'banker-a/players-roster', banker_id: 'banker-a', resource: 'players-roster', value: [
+          { id: 'p2', display_name: 'Leo', cumulative: [], outstanding: [] },
+          { id: 'p1', display_name: 'Maya', cumulative: reportP1.cumulative, outstanding: reportP1.outstanding },
+        ], updated_at: 100 },
+        { key: 'banker-a/player-report:p1', banker_id: 'banker-a', resource: 'player-report:p1', value: reportP1, updated_at: 100 },
+      ],
+    });
+    const Channel = broadcastHub();
+    const win1 = eventWindow(Channel);
+    const renamedEvents: { bankerId: string; player: { id: string; display_name: string }; remote: boolean }[] = [];
+    win1.addEventListener('pb-player-renamed', event => {
+      renamedEvents.push((event as CustomEvent).detail);
+    });
+    vi.stubGlobal('indexedDB', idb.factory);
+    vi.stubGlobal('BroadcastChannel', Channel);
+    vi.stubGlobal('window', win1);
+    const tab1 = await import('../src/client/data');
+    vi.resetModules();
+    const tab2 = await import('../src/client/data');
+
+    await tab1.hydrateBankerMirror('banker-a');
+    await tab2.hydrateBankerMirror('banker-a');
+
+    const staleRosterFetch = tab1.beginReadCacheFetch('banker-a', tab1.PLAYERS_ROSTER_CACHE_KEY);
+    const staleReportFetch = tab1.beginReadCacheFetch('banker-a', tab1.playerReportCacheKey('p1'));
+
+    await tab1.patchRenamedPlayer('banker-a', { id: 'p1', display_name: 'Avery' });
+
+    // Preserve the original session revision so the next ?since= poll adopts the server's bumped revision and event.
+    expect(renamedEvents).toEqual([
+      { bankerId: 'banker-a', player: { id: 'p1', display_name: 'Avery' }, remote: false },
+      { bankerId: 'banker-a', player: { id: 'p1', display_name: 'Avery' }, remote: true },
+    ]);
+    expect(tab1.peekReadCache<{ display_name: string }[]>('banker-a', tab1.PLAYERS_ROSTER_CACHE_KEY)?.map(p => p.display_name)).toEqual(['Avery', 'Leo']);
+    expect(tab2.peekReadCache<{ display_name: string }[]>('banker-a', tab1.PLAYERS_ROSTER_CACHE_KEY)?.map(p => p.display_name)).toEqual(['Avery', 'Leo']);
+    expect(tab1.peekReadCache<{ player: { display_name: string } }>('banker-a', tab1.playerReportCacheKey('p1'))?.player.display_name).toBe('Avery');
+    expect(tab2.peekReadCache<{ player: { display_name: string } }>('banker-a', tab1.playerReportCacheKey('p1'))?.player.display_name).toBe('Avery');
+    expect(tab1.peekSnapshot('banker-a', 's-open')?.players.find(p => p.id === 'p1')?.display_name).toBe('Avery');
+    expect(tab1.peekSnapshot('banker-a', 's-open')?.revision).toBe('5');
+    expect(tab1.peekSnapshot('banker-a', 's-other')?.removed_players?.find(p => p.id === 'p1')?.display_name).toBe('Avery');
+    expect(tab2.peekSnapshot('banker-a', 's-open')?.players.find(p => p.id === 'p1')?.display_name).toBe('Avery');
+    const persistedOpen = idb.dbs['poker-banker']!.snapshots!.get('banker-a/s-open')?.state as { players: { id: string; display_name: string }[]; revision: string };
+    expect(persistedOpen.players.find(p => p.id === 'p1')?.display_name).toBe('Avery');
+    expect(persistedOpen.revision).toBe('5');
+
+    expect(tab1.commitReadCacheFetch(staleRosterFetch, [{ id: 'p1', display_name: 'Maya', cumulative: [], outstanding: [] }])).toBe(false);
+    expect(tab1.commitReadCacheFetch(staleReportFetch, reportP1)).toBe(false);
+
+    const preMutationRoster = tab1.beginReadCacheFetch('banker-a', tab1.PLAYERS_ROSTER_CACHE_KEY);
+    const preMutationReport = tab1.beginReadCacheFetch('banker-a', tab1.playerReportCacheKey('p1'));
+    const nextSnap = deriveSession(seatedSnap.session, '6', [{ id: 'p1', display_name: 'Avery' }, { id: 'p2', display_name: 'Leo' }, { id: 'p3', display_name: 'Nora' }], [], [], '2026-11-10T02:05:00.000Z');
+    tab1.syncSessionStateToCache('banker-a', nextSnap, { fromMutation: true });
+    expect(tab1.peekReadCache<{ display_name: string }[]>('banker-a', tab1.PLAYERS_ROSTER_CACHE_KEY)?.map(p => p.display_name)).toEqual(['Avery', 'Leo', 'Nora']);
+    expect(tab1.commitReadCacheFetch(preMutationRoster, [{ id: 'p1', display_name: 'Avery', cumulative: [], outstanding: [] }])).toBe(false);
+    expect(tab1.commitReadCacheFetch(preMutationReport, { ...reportP1, player: { id: 'p1', display_name: 'Avery' } })).toBe(false);
+
+    tab1.patchPlayersCacheOnDelete('banker-a', 'p1');
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(tab1.peekReadCache<{ id: string }[]>('banker-a', tab1.PLAYERS_ROSTER_CACHE_KEY)?.map(p => p.id)).toEqual(['p2', 'p3']);
+    expect(tab1.peekReadCache('banker-a', tab1.playerReportCacheKey('p1'))).toBeUndefined();
+    expect(tab2.peekReadCache('banker-a', tab1.playerReportCacheKey('p1'))).toBeUndefined();
+    expect(idb.dbs['poker-banker-cache']!.entries!.has('banker-a/player-report:p1')).toBe(false);
+
+    tab1.patchPlayersCacheOnRestore('banker-a', { id: 'p1', display_name: 'Avery' });
+    expect(tab1.peekReadCache<{ display_name: string }[]>('banker-a', tab1.PLAYERS_ROSTER_CACHE_KEY)?.map(p => p.display_name)).toEqual(['Avery', 'Leo', 'Nora']);
+
+    await tab1.prefetchBankerCaches('banker-a', {
+      bankerId: 'banker-a',
+      isCurrent: () => true,
+      async api<T>(path: string): Promise<T> {
+        if (path === '/api/sessions?q=') return { sessions: [], next: null } as T;
+        if (path === '/api/sessions?status=open') return { sessions: [], next: null } as T;
+        if (path === '/api/players?minimal=1') return { players: [{ id: 'p2', display_name: 'Leo' }] } as T;
+        if (path === '/api/players?q=') return { players: [{ id: 'p2', display_name: 'Leo', cumulative: [{ currency: 'USD', result_minor: '500' }], outstanding: [] }] } as T;
+        if (path === '/api/suggestions') return { locations: [], games: [] } as T;
+        throw new Error(`Unexpected path ${path}`);
+      },
+    }, { force: true });
+    expect(tab1.peekReadCache<{ id: string; cumulative: { result_minor: string }[] }[]>('banker-a', tab1.PLAYERS_ROSTER_CACHE_KEY)).toEqual([
+      { id: 'p2', display_name: 'Leo', cumulative: [{ currency: 'USD', result_minor: '500' }], outstanding: [] },
+    ]);
+  });
 });
