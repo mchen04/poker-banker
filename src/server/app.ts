@@ -29,7 +29,11 @@ async function mutateOp<T extends { op_id: string }, K extends MutationOpName>(
   const input = schema.parse(body);
   const bankerId = c.get('banker').id;
   const result = await runOp(
-    { pool, bankerId, source: 'http', idempotency: { opId: input.op_id, request: { method: c.req.method, path: c.req.path, body } } },
+    {
+      pool, bankerId, source: 'http',
+      idempotency: { opId: input.op_id, request: { method: c.req.method, path: c.req.path, body } },
+      onServerNow: serverNow => c.header('X-PB-Server-Now', serverNow),
+    },
     name,
     mapInput(input),
   );
@@ -97,7 +101,11 @@ export function createApp(pool: Database, config: Config = {}) {
         const opId = v.opId.parse(record.op_id);
         const { op_id: _, ...input } = record;
         const result = await runOp(
-          { pool, bankerId, source: 'http', idempotency: { opId, request: { method: c.req.method, path: c.req.path, body: rawBody } } },
+          {
+            pool, bankerId, source: 'http',
+            idempotency: { opId, request: { method: c.req.method, path: c.req.path, body: rawBody } },
+            onServerNow: serverNow => c.header('X-PB-Server-Now', serverNow),
+          },
           opName,
           input,
         );
@@ -172,7 +180,11 @@ export function createApp(pool: Database, config: Config = {}) {
     const { op_id: opId, ...replacement } = input;
     const replacing = replacement.replacement_amount_minor !== undefined || replacement.replacement_method !== undefined || replacement.replacement_occurred_at !== undefined;
     const bankerId = c.get('banker').id;
-    const ctx = { pool, bankerId, source: 'http' as const, idempotency: { opId, request: { method: c.req.method, path: c.req.path, body } } };
+    const ctx = {
+      pool, bankerId, source: 'http' as const,
+      idempotency: { opId, request: { method: c.req.method, path: c.req.path, body } },
+      onServerNow: (serverNow: string) => c.header('X-PB-Server-Now', serverNow),
+    };
     const target = { session_id: c.req.param('id'), entry_id: c.req.param('entry_id') };
     const result = replacing
       ? await runOp(ctx, 'entries.edit', { ...target, ...replacement })

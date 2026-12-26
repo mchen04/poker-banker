@@ -177,10 +177,14 @@ async function all<T>(name: string): Promise<T[]> {
   const transaction = db.transaction(name, 'readonly');
   return req(transaction.objectStore(name).getAll()) as Promise<T[]>;
 }
-function observedServerTime(path: string, method: string, result: unknown): string | null {
+function observedServerTime(path: string, method: string, result: unknown, response?: Response): string | null {
+  // Idempotent mutations return live clock_timestamp() in X-PB-Server-Now even on cached replays,
+  // while their JSON bodies stay excluded because replays can carry stale server_now.
+  const header = response?.ok ? response.headers.get('X-PB-Server-Now') : null;
+  if (header && Number.isFinite(Date.parse(header))) return header;
   if (result === null || typeof result !== 'object') return null;
   if (method === 'GET' && 'server_now' in result && typeof result.server_now === 'string') return result.server_now;
-  // Bootstrap replies read live clock_timestamp() and skip the initial session GET; idempotent POST/PATCH replies stay excluded because replays can return stale server_now.
+  // Bootstrap replies read live clock_timestamp() and skip the initial session GET.
   if ((method === 'GET' || (method === 'POST' && path === '/api/auth/login')) && 'initial_session' in result) {
     const initial = result.initial_session;
     if (initial !== null && typeof initial === 'object' && 'server_now' in initial && typeof initial.server_now === 'string') return initial.server_now;
@@ -237,7 +241,7 @@ async function http<T>(path: string, method: string, body: unknown, consume: (re
       throw problem;
     }
     ensureCurrent();
-    const serverNow = observedServerTime(path, method, result);
+    const serverNow = observedServerTime(path, method, result, response);
     if (serverNow) observeServerTime(serverNow);
     return result;
   } finally {

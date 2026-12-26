@@ -2,7 +2,7 @@ import { readdir } from 'node:fs/promises';
 import { build } from 'vite';
 import type { SessionState } from '../src/domain/session';
 import { test, expect } from './fixtures';
-import { call, closeSession, createAccount, current, menu, openNewSession, workspaceReady } from './helpers';
+import { call, closeSession, createAccount, current, menu, money, openNewSession, workspaceReady } from './helpers';
 import { typeInput } from './input';
 
 // Session setup spec: creation with and without a roster, Show all, Select all/Clear, new names, and zero money or timer start.
@@ -312,6 +312,90 @@ test.describe('Atomic multi-player creation, failed-seat rollback, and retry ide
     ]);
     const finalPlayers = await call<{ players: { display_name: string }[] }>(page, '/players?minimal=1');
     expect(finalPlayers.players.filter(player => player.display_name === 'Retry New')).toHaveLength(1);
+  });
+
+  test('calibrates the entry clock on first session creation and replay without an extra session GET', async ({ page }) => {
+    await createAccount(page);
+    const firstForm = await openNewSession(page);
+    await typeInput(firstForm.getByLabel('Session name', { exact: true }), 'Immediate clock game');
+    await typeInput(firstForm.getByLabel('Session date', { exact: true }), '2026-11-14');
+    await firstForm.getByTestId('setup-add-player').click();
+    await typeInput(firstForm.getByLabel('New player name', { exact: true }), 'Maya');
+    await firstForm.getByRole('button', { name: 'Add to roster', exact: true }).click();
+
+    const sessionGets: string[] = [];
+    const onRequest = (request: { method: () => string; url: () => string }) => {
+      const url = new URL(request.url());
+      if (request.method() === 'GET' && /^\/api\/sessions\/[^/]+$/.test(url.pathname)) sessionGets.push(`${url.pathname}${url.search}`);
+    };
+    page.on('request', onRequest);
+    await page.getByRole('button', { name: 'Create session', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Immediate clock game', exact: true })).toBeVisible();
+    const seatedId = await page.locator('[data-player]').first().getAttribute('data-player');
+    expect(seatedId).toBeTruthy();
+    await money(page, seatedId!, '100', { paid: true, method: 'cash' });
+    page.off('request', onRequest);
+
+    expect(sessionGets.filter(path => !path.includes('?since='))).toEqual([]);
+    await expect(page.getByTestId('session-timer')).toContainText('Playing time');
+    const saved = await current(page);
+    expect(saved.session.started_at).not.toBeNull();
+    const buyIn = saved.entries.find(entry => entry.kind === 'buy_in');
+    expect(buyIn?.occurred_at).toBe(saved.session.started_at);
+  });
+
+  test('calibrates the entry clock from the live header when first session creation replays after a dropped response', async ({ page }) => {
+    await createAccount(page);
+    const firstForm = await openNewSession(page);
+    await typeInput(firstForm.getByLabel('Session name', { exact: true }), 'Replayed clock game');
+    await typeInput(firstForm.getByLabel('Session date', { exact: true }), '2026-11-14');
+    await firstForm.getByTestId('setup-add-player').click();
+    await typeInput(firstForm.getByLabel('New player name', { exact: true }), 'Leo');
+    await firstForm.getByRole('button', { name: 'Add to roster', exact: true }).click();
+
+    let dropOnce = true;
+    let firstServerNow = '';
+    let replayHeaderNow = '';
+    await page.route('**/api/sessions', async route => {
+      if (route.request().method() !== 'POST') { await route.continue(); return; }
+      if (dropOnce) {
+        dropOnce = false;
+        const fetched = await route.fetch();
+        expect(fetched.status()).toBe(200);
+        firstServerNow = ((await fetched.json()) as SessionState).server_now;
+        await route.abort('failed');
+        return;
+      }
+      const fetched = await route.fetch();
+      replayHeaderNow = fetched.headers()['x-pb-server-now'] ?? '';
+      await route.fulfill({ response: fetched });
+    });
+
+    await page.getByRole('button', { name: 'Create session', exact: true }).click();
+    await expect(firstForm.getByRole('button', { name: 'Check saved result', exact: true })).toBeEnabled();
+    await page.waitForTimeout(50);
+
+    const unguardedGets: string[] = [];
+    const onRequest = (request: { method: () => string; url: () => string }) => {
+      const url = new URL(request.url());
+      if (request.method() === 'GET' && /^\/api\/sessions\/[^/]+$/.test(url.pathname) && !url.searchParams.has('since')) {
+        unguardedGets.push(url.pathname);
+      }
+    };
+    page.on('request', onRequest);
+    await firstForm.getByRole('button', { name: 'Check saved result', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Replayed clock game', exact: true })).toBeVisible();
+    const seatedId = await page.locator('[data-player]').first().getAttribute('data-player');
+    expect(seatedId).toBeTruthy();
+    await money(page, seatedId!, '50', { paid: false });
+    page.off('request', onRequest);
+
+    expect(unguardedGets).toEqual([]);
+    expect(Date.parse(replayHeaderNow)).toBeGreaterThan(Date.parse(firstServerNow));
+    await expect(page.getByTestId('session-timer')).toContainText('Playing time');
+    const saved = await current(page);
+    expect(saved.session.started_at).not.toBeNull();
+    expect(Date.parse(saved.session.started_at!)).toBeGreaterThanOrEqual(Date.parse(replayHeaderNow));
   });
 });
 
