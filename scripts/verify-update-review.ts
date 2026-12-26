@@ -171,16 +171,16 @@ export async function verifyUpdateReviewCases(options: UpdateJourneyOptions & { 
           try {
         let signals = 0;
         await state.page.exposeFunction('__pbProofLifecycleSignal', () => { signals++; });
+        // Avoid named inner functions here: tsx keepNames injects __name into serialized page.evaluate callbacks.
         await state.page.evaluate(() => {
-          const emit = () => {
+          void (window as unknown as { __pbProofLifecycleSignal: () => Promise<void> }).__pbProofLifecycleSignal().catch(() => {});
+          document.dispatchEvent(new Event('visibilitychange'));
+          for (const type of ['focus', 'pageshow', 'online']) window.dispatchEvent(new Event(type));
+          const timer = window.setInterval(() => {
             void (window as unknown as { __pbProofLifecycleSignal: () => Promise<void> }).__pbProofLifecycleSignal().catch(() => {});
             document.dispatchEvent(new Event('visibilitychange'));
-            window.dispatchEvent(new Event('focus'));
-            window.dispatchEvent(new Event('pageshow'));
-            window.dispatchEvent(new Event('online'));
-          };
-          emit();
-          const timer = window.setInterval(emit, 100);
+            for (const type of ['focus', 'pageshow', 'online']) window.dispatchEvent(new Event(type));
+          }, 100);
           window.setTimeout(() => clearInterval(timer), 6000);
         });
         await lifecycle(state.page);

@@ -71,12 +71,14 @@ test.describe("Money precision and reachable fields", () => {
     await typeInput(amount, '.75');
     await page.getByTestId('money-submit').click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByTestId('saved-confirmation')).toContainText('$0.75');
     await expect(page.getByText('Not saved yet', { exact: true })).toHaveCount(0);
     await openMoney(page, player.id, 'Cash out');
     await expect(amount).toHaveValue('');
     await page.getByRole('button', { name: 'No chips left · $0.00', exact: true }).click();
     await page.getByTestId('money-submit').click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByTestId('saved-confirmation')).toContainText('$0.00');
     await expect(page.getByText('Not saved yet', { exact: true })).toHaveCount(0);
     state = await current(page);
     expect(state.players[0]).toMatchObject({ state: 'cashed_out', result_minor: '-1250' });
@@ -127,6 +129,7 @@ test.describe("Money precision and reachable fields", () => {
     await screen(page, info, 'ux-keyboard-sheet');
     await page.getByTestId('money-submit').click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByTestId('saved-confirmation')).toContainText('$12.50');
     await expect(page.getByText('Not saved yet', { exact: true })).toHaveCount(0);
     await page.setViewportSize(viewport);
     await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
@@ -318,8 +321,9 @@ test.describe("Draft cancellation and remembered buy-ins", () => {
     const amount = page.getByTestId('money-amount');
     const submit = page.getByTestId('money-submit');
     const methods = page.getByRole('group', { name: 'Payment method', exact: true });
-    const saved = async () => {
+    const saved = async (amountText: string) => {
       await expect(page.getByRole('dialog')).toHaveCount(0);
+      await expect(page.getByTestId('saved-confirmation')).toContainText(amountText);
       await expect(page.getByText('Not saved yet', { exact: true })).toHaveCount(0);
     };
 
@@ -338,7 +342,7 @@ test.describe("Draft cancellation and remembered buy-ins", () => {
     await expect(amount).toHaveValue('100.00');
     await expect(submit).toHaveText('Record $100.00 buy-in · Maya · Unpaid');
     await submit.click();
-    await saved();
+    await saved('$100.00');
     let state = await current(page);
     expect(state.players.find(p => p.id === maya.id)).toMatchObject({ bought_in_minor: '10000', payment_in_minor: '0', balance_minor: '10000' });
 
@@ -357,7 +361,7 @@ test.describe("Draft cancellation and remembered buy-ins", () => {
     await expect(submit).toHaveText('Record $200.00 rebuy · Maya · Unpaid');
     await methods.getByRole('button', { name: 'Venmo', exact: true }).click();
     await submit.click();
-    await saved();
+    await saved('$200.00');
     state = await current(page);
     expect(state.players.find(p => p.id === maya.id)).toMatchObject({ bought_in_minor: '30000', payment_in_minor: '20000', balance_minor: '10000' });
     expect(state.entries.filter(e => e.kind === 'buy_in' && e.amount_minor === '20000')).toHaveLength(1);
@@ -373,7 +377,7 @@ test.describe("Draft cancellation and remembered buy-ins", () => {
     await methods.getByRole('button', { name: 'Zelle', exact: true }).click();
     await expect(submit).toHaveText('Collect $40.00 from Maya · Zelle');
     await submit.click();
-    await saved();
+    await saved('$40.00');
     state = await current(page);
     expect(state.players.find(p => p.id === maya.id)).toMatchObject({ payment_in_minor: '24000', balance_minor: '6000' });
     await money(page, maya.id, '60', { kind: 'Record payment', method: 'cash' });
@@ -392,7 +396,7 @@ test.describe("Draft cancellation and remembered buy-ins", () => {
     await typeInput(expenseDialog.getByLabel('Expense detail', { exact: true }), 'Dealer tip');
     await expect(submit).toHaveText('Record $15.25 expense · Maya');
     await submit.click();
-    await saved();
+    await saved('$15.25');
     state = await current(page);
     expect(state.entries.some(e => e.kind === 'expense' && e.amount_minor === '1525' && e.note === 'Dealer tip')).toBe(true);
 
@@ -405,7 +409,7 @@ test.describe("Draft cancellation and remembered buy-ins", () => {
     await cashDialog.getByRole('button', { name: 'No chips left · $0.00', exact: true }).click();
     await expect(submit).toHaveText('Record $0.00 cash-out · Maya · No chips');
     await submit.click();
-    await saved();
+    await saved('$0.00');
     state = await current(page);
     expect(state.players.find(p => p.id === maya.id)).toMatchObject({ state: 'cashed_out', cashed_out_minor: '0', result_minor: '-30000' });
     expect(state.entries.filter(e => e.kind === 'payment_out')).toHaveLength(0);

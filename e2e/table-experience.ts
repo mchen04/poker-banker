@@ -41,7 +41,11 @@ export async function uxApproval({ page, browser, baseURL, evidence, runId }: Ux
     taps.push({ label, taps: controls.length, controls });
     await writeFile(join(evidence, 'tap-counts.json'), JSON.stringify(taps, null, 2));
   }
-  async function saved() { await expect(page.getByRole('dialog')).toHaveCount(0); await expect(page.getByText('Not saved yet', { exact: true })).toHaveCount(0); }
+  async function saved(confirmation?: string) {
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    if (confirmation) await expect(page.getByTestId('saved-confirmation')).toContainText(confirmation);
+    await expect(page.getByText('Not saved yet', { exact: true })).toHaveCount(0);
+  }
   async function sheets(name: string) {
     for (const scheme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme: scheme });
@@ -91,13 +95,13 @@ export async function uxApproval({ page, browser, baseURL, evidence, runId }: Ux
     await expect(page.getByTestId('money-player')).toHaveText(playerName);
     await typeInput(page.getByTestId('money-amount'), '12,50');
     await tap(page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: 'Venmo', exact: true }));
-    await tap(page.getByTestId('money-submit')); await saved();
+    await tap(page.getByTestId('money-submit')); await saved('$12.50');
     const value = await current(page); expect(value.totals.total_in_minor).toBe('1250'); expect(value.players[0]!.payment_in_minor).toBe('1250');
   });
   await measure('Repeat last buy-in with player’s remembered method', async tap => {
     await tap(page.getByTestId(`repeat-buy-in-${playerId}`));
     await expect(page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: 'Venmo', exact: true })).toHaveAttribute('aria-pressed', 'true');
-    await tap(page.getByTestId('money-submit')); await saved();
+    await tap(page.getByTestId('money-submit')); await saved('$12.50');
   });
   const beforeUndo = await current(page);
   const buys = beforeUndo.entries.filter(entry => entry.kind === 'buy_in').sort((left, right) => BigInt(left.revision) < BigInt(right.revision) ? -1 : 1);
@@ -116,7 +120,7 @@ export async function uxApproval({ page, browser, baseURL, evidence, runId }: Ux
     await typeInput(page.getByTestId('money-amount'), '12.50');
     await tap(page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: 'Venmo', exact: true }));
     await sheets('cash-out');
-    await tap(page.getByTestId('money-submit')); await saved();
+    await tap(page.getByTestId('money-submit')); await saved('cash-out');
   });
   await money(page, playerId, '10', { paid: false });
   await money(page, playerId, '0', { kind: 'Cash out' });
@@ -125,7 +129,7 @@ export async function uxApproval({ page, browser, baseURL, evidence, runId }: Ux
     await expect(page.getByTestId('money-amount')).toHaveValue('10.00');
     await tap(page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: 'Zelle', exact: true }));
     await sheets('record-payment');
-    await tap(page.getByTestId('money-submit')); await saved();
+    await tap(page.getByTestId('money-submit')); await saved('$10.00');
   });
   const payment = (await current(page)).entries.find(entry => entry.kind === 'payment_in' && entry.method === 'zelle')!;
   await measure('Correct a payment method', async tap => {
@@ -219,7 +223,7 @@ export async function uxApproval({ page, browser, baseURL, evidence, runId }: Ux
     await expect(page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: 'Cash', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await typeInput(page.getByTestId('money-amount'), '25');
     await tap(page.getByRole('group', { name: 'Payment method', exact: true }).getByRole('button', { name: 'Venmo', exact: true }));
-    await tap(page.getByTestId('money-submit')); await saved();
+    await tap(page.getByTestId('money-submit')); await saved('$25.00');
   });
   await page.getByRole('navigation', { name: 'Table navigation', exact: true }).getByRole('button', { name: 'Players', exact: true }).click();
   await page.getByRole('navigation', { name: 'Table navigation', exact: true }).getByRole('button', { name: 'Table', exact: true }).click();

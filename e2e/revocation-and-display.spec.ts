@@ -272,8 +272,10 @@ test.describe('fault-injected startup and in-session revocation boundaries', () 
     await revokeSessionRemotely(browser, origin, cookies);
     let outbox401 = false;
     const sessionPattern = new RegExp(`/api/sessions/${sessionA.session.id}(?:[/?]|$)`);
-    await page.route(sessionPattern, async route => {
+    // Isolate the reconnect 401 to the outbox write by suppressing background GET polls, chat status, and prefetches.
+    await page.route('**/api/**', async route => {
       if (route.request().method() === 'GET') return route.abort();
+      if (!sessionPattern.test(new URL(route.request().url()).pathname)) return route.continue();
       const response = await route.fetch();
       if (response.status() === 401) outbox401 = true;
       await route.fulfill({ response });
@@ -282,7 +284,7 @@ test.describe('fault-injected startup and in-session revocation boundaries', () 
 
     await expect(page.getByRole('button', { name: 'Sign in to table', exact: true })).toBeVisible();
     expect(outbox401).toBe(true);
-    await page.unroute(sessionPattern);
+    await page.unroute('**/api/**');
     await expect.poll(async () => (await inspectStorage(page)).snapshots.filter(row => row.banker_id === bankerA.banker.id).length).toBe(0);
     const after401 = await inspectStorage(page);
     expect(after401.localKeys).not.toContain('pb-banker');
@@ -298,18 +300,23 @@ test.describe('fault-injected startup and in-session revocation boundaries', () 
 
     const cookies2 = await context.cookies();
     let players401 = false;
-    await page.route(sessionPattern, route => route.request().method() === 'GET' ? route.abort() : route.continue());
-    await page.route('**/api/players*', async route => {
-      const response = await route.fetch();
-      if (response.status() === 401) players401 = true;
-      await route.fulfill({ response });
+    // Isolate the Players-tab 401 by blocking background GETs outside /api/players*.
+    await page.route('**/api/**', async route => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname.startsWith('/api/players')) {
+        const response = await route.fetch();
+        if (response.status() === 401) players401 = true;
+        await route.fulfill({ response });
+        return;
+      }
+      if (route.request().method() === 'GET') return route.abort();
+      await route.continue();
     });
     await revokeSessionRemotely(browser, origin, cookies2);
     await page.getByRole('button', { name: 'Players', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Sign in to table', exact: true })).toBeVisible();
     expect(players401).toBe(true);
-    await page.unroute(sessionPattern);
-    await page.unroute('**/api/players*');
+    await page.unroute('**/api/**');
     await expect.poll(async () => (await inspectStorage(page)).snapshots.filter(row => row.banker_id === bankerA.banker.id).length).toBe(0);
     expect((await inspectStorage(page)).localKeys).not.toContain('pb-banker');
   });
