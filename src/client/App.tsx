@@ -534,7 +534,7 @@ export function App() {
     }
     if (initial) {
       syncSessionStateToCache(account.id, initial);
-      void storeSnapshot(account.id, initial).catch(storageFailure);
+      void storeSnapshot(account.id, initial, { skipSameRevisionWithinMs: 60_000 }).catch(storageFailure);
       if (chosen.current === initial.session.id) {
         setState(initial); current.current = initial; setLastUpdated(new Date().toISOString()); hydrated.current = initial.session.id;
       }
@@ -606,7 +606,7 @@ export function App() {
           && initialBoot.current?.kind === 'banker' && initialBoot.current.sessionId === chosen.current;
         if (initial) {
           syncSessionStateToCache(result.banker.id, initial);
-          void storeSnapshot(result.banker.id, initial).catch(storageFailure);
+          void storeSnapshot(result.banker.id, initial, { skipSameRevisionWithinMs: 60_000 }).catch(storageFailure);
           if (chosen.current === initial.session.id || autoGuessed) {
             if (chosen.current !== initial.session.id) {
               chosen.current = initial.session.id;

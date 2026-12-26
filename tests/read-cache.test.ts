@@ -453,4 +453,48 @@ describe('shared banker-scoped read cache and snapshot mirror', () => {
 
     expect(idb.transactions.slice(txBeforePrefetch)).toEqual([]);
   });
+
+  // Intent: warm-reload bootstrap storeSnapshot skips redundant poker-banker snapshots readwrite transactions
+  // when the hydrated snapshot already has the same revision and any running timer is still fresh, while still
+  // persisting revision advances, stale running timers, deletion changes, and unpersisted snapshots.
+  it('skips redundant same-revision bootstrap storeSnapshot writes while still persisting real changes', async () => {
+    vi.resetModules();
+    const base = sessionState('s1', 'Friday night', '3', '2026-11-10T01:00:00.000Z', { started_at: '2026-11-10T00:30:00.000Z' });
+    const idb = dualIndexedDb({
+      snapshots: [{ key: 'banker-a/s1', banker_id: 'banker-a', state: base }],
+    });
+    vi.stubGlobal('indexedDB', idb.factory);
+    vi.stubGlobal('window', eventWindow());
+    const data = await import('../src/client/data');
+    await data.hydrateBankerMirror('banker-a');
+    idb.transactions.length = 0;
+
+    const sameRevFresh = sessionState('s1', 'Friday night', '3', '2026-11-10T01:00:10.000Z', { started_at: '2026-11-10T00:30:00.000Z' });
+    await data.storeSnapshot('banker-a', sameRevFresh, { skipSameRevisionWithinMs: 60_000 });
+    expect(idb.transactions).toEqual([]);
+    expect(data.peekSnapshot('banker-a', 's1')?.server_now).toBe('2026-11-10T01:00:10.000Z');
+
+    const olderRev = sessionState('s1', 'Friday night', '2', '2026-11-10T00:50:00.000Z', { started_at: '2026-11-10T00:30:00.000Z' });
+    await data.storeSnapshot('banker-a', olderRev, { skipSameRevisionWithinMs: 60_000 });
+    expect(idb.transactions).toEqual([]);
+
+    const staleTimer = sessionState('s1', 'Friday night', '3', '2026-11-10T01:01:05.000Z', { started_at: '2026-11-10T00:30:00.000Z' });
+    await data.storeSnapshot('banker-a', staleTimer, { skipSameRevisionWithinMs: 60_000 });
+    expect(idb.transactions).toEqual([{ db: 'poker-banker', stores: ['snapshots'], mode: 'readwrite' }]);
+    idb.transactions.length = 0;
+
+    const newerRev = sessionState('s1', 'Friday night', '4', '2026-11-10T01:01:06.000Z', { started_at: '2026-11-10T00:30:00.000Z' });
+    await data.storeSnapshot('banker-a', newerRev, { skipSameRevisionWithinMs: 60_000 });
+    expect(idb.transactions).toEqual([{ db: 'poker-banker', stores: ['snapshots'], mode: 'readwrite' }]);
+    expect((idb.dbs['poker-banker']!.snapshots!.get('banker-a/s1')?.state as { revision: string }).revision).toBe('4');
+    idb.transactions.length = 0;
+
+    const closed = sessionState('s2', 'Closed night', '5', '2026-11-10T01:00:00.000Z', { status: 'closed', ended_at: '2026-11-10T00:55:00.000Z' });
+    await data.storeSnapshot('banker-a', closed, { skipSameRevisionWithinMs: 60_000 });
+    expect(idb.transactions).toEqual([{ db: 'poker-banker', stores: ['snapshots'], mode: 'readwrite' }]);
+    idb.transactions.length = 0;
+    const closedLater = sessionState('s2', 'Closed night', '5', '2026-11-10T05:00:00.000Z', { status: 'closed', ended_at: '2026-11-10T00:55:00.000Z' });
+    await data.storeSnapshot('banker-a', closedLater, { skipSameRevisionWithinMs: 60_000 });
+    expect(idb.transactions).toEqual([]);
+  });
 });
