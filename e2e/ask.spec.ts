@@ -411,6 +411,125 @@ test('handles stale conflict, failed step, expiry, Stop/Continue, lost signal, v
   expect(trace.dump.outbox).toEqual([]);
   expect(trace.dump.snapshots).toEqual([]);
 });
+
+// Intent (instant Ask and stable navigation): first tap on Ask opens without loading-row flash, server revocations correct saved hints,
+// and cold 401 + explicit sign-out wipe pb-ask-<bankerId> without leaking to another banker.
+test('opens Ask on first tap without loading rows, corrects revoked hints from server, and wipes pb-ask on cold 401 and sign-out', async ({ page, context, browser, askEnv }) => {
+  test.setTimeout(120000);
+  const banker = await signUpNamed(page, askEnv.baseURL, askEnv.allowedUser);
+  await newSession(page, 'Friday Ask Speed');
+  const nav = page.getByRole('navigation', { name: 'Table navigation', exact: true });
+  await expect(nav.getByRole('button')).toHaveText(['Table', 'Sessions', 'Ask', 'Players']);
+  await expect.poll(() => page.evaluate(id => localStorage.getItem(`pb-ask-${id}`), banker.id)).toBe('1');
+
+  await nav.getByRole('button', { name: 'Ask', exact: true }).click();
+  await expect(page.getByTestId('ask-screen')).toBeVisible();
+  await sendAsk(page, 'Quick table check');
+  await expect(page.getByText('Ready to help.', { exact: true })).toBeVisible();
+  await nav.getByRole('button', { name: 'Table', exact: true }).click();
+  await workspaceReady(page);
+
+  await page.addInitScript({
+    content: `(() => {
+      window.__askObs = { slotCounts: [], rowsSkel: 0, watchingTap: false };
+      const vis = el => !!el && el.getClientRects().length > 0 && getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden';
+      const sample = () => {
+        const n = document.querySelector('nav[aria-label="Table navigation"]');
+        const act = document.querySelector('[data-testid="session-bottom-bar"] button');
+        if (n) {
+          const count = n.querySelectorAll('button').length + (act ? 1 : 0);
+          if (window.__askObs.slotCounts.at(-1) !== count) window.__askObs.slotCounts.push(count);
+        }
+        if (window.__askObs.watchingTap && [...document.querySelectorAll('.roster-list.skeleton')].some(vis)) window.__askObs.rowsSkel++;
+      };
+      const mo = new MutationObserver(sample);
+      const attach = () => { if (document.documentElement) mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true }); sample(); };
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', attach, { once: true });
+      else attach();
+      const loop = () => { sample(); requestAnimationFrame(loop); };
+      requestAnimationFrame(loop);
+    })();`,
+  });
+
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await workspaceReady(page);
+  await expect(nav.getByRole('button')).toHaveText(['Table', 'Sessions', 'Ask', 'Players']);
+  await page.evaluate(() => { (window as unknown as { __askObs: { watchingTap: boolean } }).__askObs.watchingTap = true; });
+  await nav.getByRole('button', { name: 'Ask', exact: true }).click();
+  await expect(page.getByText('Ready to help.', { exact: true })).toBeVisible();
+  const tapObs = await page.evaluate(() => (window as unknown as { __askObs: { slotCounts: number[]; rowsSkel: number } }).__askObs);
+  expect(tapObs.slotCounts).toEqual([5]);
+  expect(tapObs.rowsSkel).toBe(0);
+
+  // Server stays the sole authority: revoking Ask server-side removes the saved hint and leaves /ask cleanly.
+  await page.route('**/api/auth/me*', async route => {
+    const upstream = await route.fetch();
+    const json = await upstream.json() as Record<string, unknown>;
+    delete json.ask_history;
+    await route.fulfill({ status: 200, contentType: 'application/json', headers: { 'X-PB-Banker-ID': upstream.headers()['x-pb-banker-id'] ?? '' }, body: JSON.stringify({ ...json, ask_allowed: false }) });
+  });
+  await page.route('**/api/chat/status', async route => {
+    const upstream = await route.fetch();
+    const json = await upstream.json() as Record<string, unknown>;
+    await route.fulfill({ status: 200, contentType: 'application/json', headers: { 'X-PB-Banker-ID': upstream.headers()['x-pb-banker-id'] ?? '' }, body: JSON.stringify({ ...json, enabled: true, allowed: false, online: false, reason: 'not_allowed' }) });
+  });
+  await page.goto(`${askEnv.baseURL}/ask`);
+  await workspaceReady(page);
+  await expect(nav.getByRole('button')).toHaveText(['Table', 'Sessions', 'Players']);
+  await expect(page.getByTestId('ask-screen')).toHaveCount(0);
+  await expect.poll(() => new URL(page.url()).pathname).toBe('/');
+  await expect.poll(() => page.evaluate(id => localStorage.getItem(`pb-ask-${id}`), banker.id)).toBeNull();
+  await page.unroute('**/api/auth/me*');
+  await page.unroute('**/api/chat/status');
+
+  // Re-establish saved hint, then prove cold-start 401 wipes pb-ask-<bankerId> with other banker keys.
+  await page.reload();
+  await expect(nav.getByRole('button')).toHaveText(['Table', 'Sessions', 'Ask', 'Players']);
+  await expect.poll(() => page.evaluate(id => localStorage.getItem(`pb-ask-${id}`), banker.id)).toBe('1');
+  const cookies = await context.cookies();
+  const remote = await browser.newContext({ baseURL: askEnv.baseURL, ignoreHTTPSErrors: true });
+  try {
+    await remote.addCookies(cookies);
+    const res = await remote.request.post(`${askEnv.baseURL}/api/auth/logout`, { headers: { origin: askEnv.baseURL, 'content-type': 'application/json' }, data: {} });
+    expect(res.status()).toBe(200);
+  } finally { await remote.close(); }
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Sign in to table', exact: true })).toBeVisible();
+  const keysAfter401 = await page.evaluate(() => Object.keys(localStorage).sort());
+  expect(keysAfter401).not.toContain(`pb-ask-${banker.id}`);
+  expect(keysAfter401).not.toContain('pb-banker');
+
+  // Sign in again, verify sign-out wipes pb-ask-<bankerId> with zero Ask trace, and another banker never sees Ask.
+  await typeInput(page.getByLabel('Username', { exact: true }), askEnv.allowedUser);
+  await typeInput(page.getByLabel('Password', { exact: true }), password);
+  await page.getByRole('button', { name: 'Sign in to table', exact: true }).click();
+  await workspaceReady(page);
+  await expect(nav.getByRole('button')).toHaveText(['Table', 'Sessions', 'Ask', 'Players']);
+  await expect.poll(() => page.evaluate(id => localStorage.getItem(`pb-ask-${id}`), banker.id)).toBe('1');
+  await signOut(page);
+  const afterSignOut = await page.evaluate(async () => {
+    const ls = Object.entries(localStorage).map(([k, v]) => `${k}=${v}`).join('\n');
+    const cacheKeys = await new Promise<string[]>(resolve => {
+      const opening = indexedDB.open('poker-banker-cache');
+      opening.onerror = () => resolve([]);
+      opening.onsuccess = () => {
+        const db = opening.result;
+        if (!db.objectStoreNames.contains('entries')) { db.close(); resolve([]); return; }
+        const req = db.transaction('entries', 'readonly').objectStore('entries').getAllKeys();
+        req.onsuccess = () => { db.close(); resolve(req.result.map(String)); };
+        req.onerror = () => { db.close(); resolve([]); };
+      };
+    });
+    return { ls, keys: Object.keys(localStorage), cacheKeys };
+  });
+  expect(afterSignOut.keys).not.toContain(`pb-ask-${banker.id}`);
+  expect(afterSignOut.ls).not.toContain('Quick table check');
+  expect(afterSignOut.ls).not.toContain('Ready to help.');
+  expect(afterSignOut.cacheKeys).toEqual([]);
+
+  await signUpNamed(page, askEnv.baseURL, `other-iso-${randomUUID().slice(0, 8)}`);
+  await expect(nav.getByRole('button')).toHaveText(['Table', 'Sessions', 'Players']);
+});
 });
 
 test('keeps Ask hidden and harmless in the browser when MROUTER_URL and MROUTER_PASSWORD are unset', async ({ browser }) => {
@@ -500,5 +619,61 @@ test('keeps Ask in its slot offline without queueing outbox items and holds PWA 
     await expect(page.getByTestId('ask-screen')).toBeVisible();
   } finally {
     releaseStream();
+  }
+});
+
+// Intent (instant Ask and stable navigation): warm-SW returning Ask-enabled bankers keep all five bottom tabs from frame 1 online and offline
+// and open Ask offline without loading rows.
+test('keeps all five bottom tabs from frame 1 on warm SW online and offline cold reloads', async ({ page, context, askEnv }) => {
+  test.setTimeout(120000);
+  const banker = await signUpNamed(page, askEnv.baseURL, askEnv.allowedUser);
+  await newSession(page, 'Offline Five Tabs');
+  const nav = page.getByRole('navigation', { name: 'Table navigation', exact: true });
+  await expect(nav.getByRole('button')).toHaveText(['Table', 'Sessions', 'Ask', 'Players']);
+  await expect.poll(() => page.evaluate(id => localStorage.getItem(`pb-ask-${id}`), banker.id)).toBe('1');
+  await workerReady(page);
+  await page.reload();
+  await workspaceReady(page);
+  await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+
+  await page.addInitScript({
+    content: `(() => {
+      window.__swAskObs = { slotCounts: [], rowsSkel: 0, watchingTap: false };
+      const vis = el => !!el && el.getClientRects().length > 0 && getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden';
+      const sample = () => {
+        const n = document.querySelector('nav[aria-label="Table navigation"]');
+        const act = document.querySelector('[data-testid="session-bottom-bar"] button');
+        if (n) {
+          const count = n.querySelectorAll('button').length + (act ? 1 : 0);
+          if (window.__swAskObs.slotCounts.at(-1) !== count) window.__swAskObs.slotCounts.push(count);
+        }
+        if (window.__swAskObs.watchingTap && [...document.querySelectorAll('.roster-list.skeleton')].some(vis)) window.__swAskObs.rowsSkel++;
+      };
+      const mo = new MutationObserver(sample);
+      const attach = () => { if (document.documentElement) mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true }); sample(); };
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', attach, { once: true });
+      else attach();
+      const loop = () => { sample(); requestAnimationFrame(loop); };
+      requestAnimationFrame(loop);
+    })();`,
+  });
+
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(page.getByRole('heading', { name: 'Offline Five Tabs', exact: true })).toBeVisible();
+  await expect(nav.getByRole('button')).toHaveText(['Table', 'Sessions', 'Ask', 'Players']);
+  expect(await page.evaluate(() => (window as unknown as { __swAskObs: { slotCounts: number[] } }).__swAskObs.slotCounts)).toEqual([5]);
+
+  await context.setOffline(true);
+  try {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(page.getByRole('heading', { name: 'Offline Five Tabs', exact: true })).toBeVisible();
+    await expect(nav.getByRole('button')).toHaveText(['Table', 'Sessions', 'Ask', 'Players']);
+    expect(await page.evaluate(() => (window as unknown as { __swAskObs: { slotCounts: number[] } }).__swAskObs.slotCounts)).toEqual([5]);
+    await page.evaluate(() => { (window as unknown as { __swAskObs: { watchingTap: boolean } }).__swAskObs.watchingTap = true; });
+    await nav.getByRole('button', { name: 'Ask', exact: true }).click();
+    await expect(page.locator('.ask-offline-notice')).toBeVisible();
+    expect((await page.evaluate(() => (window as unknown as { __swAskObs: { rowsSkel: number } }).__swAskObs)).rowsSkel).toBe(0);
+  } finally {
+    await context.setOffline(false);
   }
 });

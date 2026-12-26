@@ -378,18 +378,70 @@ describe('revocation storage cleanup', () => {
       'pb-banker': JSON.stringify({ id: 'banker-a', username: 'alice' }),
       'pb-session-banker-a': 'sess-a',
       'pb-display-banker-a': 'hourly',
+      'pb-ask-banker-a': '1',
       'pb-display': 'hourly',
       'pb-pending-codes': 'banker-a/account/recovery-codes/',
       'pb-session-banker-b': 'sess-b',
       'pb-display-banker-b': 'blinds',
+      'pb-ask-banker-b': '1',
     });
     vi.stubGlobal('localStorage', storage);
     const data = await import('../src/client/data');
     expect(data.storedBankerId()).toBe('banker-a');
+    expect(data.storedAskAllowed('banker-a')).toBe(true);
+    expect(data.storedAskAllowed('banker-b')).toBe(true);
+    expect(data.storedAskAllowed('banker-c')).toBe(false);
 
     data.clearStoredBanker('banker-a');
-    expect([...map.keys()].sort()).toEqual(['pb-display-banker-b', 'pb-session-banker-b']);
+    expect([...map.keys()].sort()).toEqual(['pb-ask-banker-b', 'pb-display-banker-b', 'pb-session-banker-b']);
     expect(data.storedBankerId()).toBeUndefined();
+    expect(data.storedAskAllowed('banker-a')).toBe(false);
+    expect(data.storedAskAllowed('banker-b')).toBe(true);
+
+    data.saveAskAllowed('banker-b', false);
+    expect(map.has('pb-ask-banker-b')).toBe(false);
+    data.saveAskAllowed('banker-b', true);
+    expect(map.get('pb-ask-banker-b')).toBe('1');
+  });
+
+  // Intent (instant Ask and stable navigation): Ask history stays strictly in memory per banker epoch (never localStorage) and clears on reset or account block.
+  it('keeps Ask history in RAM per banker epoch, deduplicates prefetch, and clears on mirror reset or block', async () => {
+    vi.resetModules();
+    const { map, storage } = memoryLocalStorage();
+    const dispatched: string[] = [];
+    vi.stubGlobal('localStorage', storage);
+    vi.stubGlobal('window', {
+      setTimeout, clearTimeout,
+      addEventListener() {}, removeEventListener() {},
+      dispatchEvent(event: Event) { dispatched.push(event.type); return true; },
+    });
+    let resolveFetch!: (res: Response) => void;
+    const fetchSpy = vi.fn(() => new Promise<Response>(resolve => { resolveFetch = resolve; }));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const data = await import('../src/client/data');
+    const sample = [{ id: 'm1', role: 'user' as const, content: 'Who owes?', meta: {}, created_at: '2026-12-26T00:00:00.000Z' }];
+    data.seedAskHistory('banker-a', sample);
+    expect(data.peekAskHistory('banker-a')?.messages).toEqual(sample);
+    expect(data.peekAskHistory('banker-b')).toBeUndefined();
+    expect([...map.keys()]).toEqual([]);
+    expect(dispatched).toContain('pb-ask-history');
+
+    data.clearBankerMirror('banker-a');
+    expect(data.peekAskHistory('banker-a')).toBeUndefined();
+
+    const clientA = data.bankerClient('banker-a');
+    const first = data.prefetchAskHistory(clientA);
+    const second = data.prefetchAskHistory(clientA);
+    expect(first).toBe(second);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    resolveFetch(Response.json({ messages: sample }, { headers: { 'X-PB-Banker-ID': 'banker-a' } }));
+    expect(await first).toEqual(sample);
+    expect(data.peekAskHistory('banker-a')?.messages).toEqual(sample);
+
+    data.blockBankerWork('banker-a');
+    expect(data.peekAskHistory('banker-a')).toBeUndefined();
+    expect([...map.keys()]).toEqual([]);
   });
 
   it('preserves a newer banker identity when a stale tab clears an older revoked banker, and removes corrupt pb-banker JSON', async () => {

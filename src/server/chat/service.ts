@@ -118,6 +118,15 @@ export async function chatStatus(pool: Database, banker: Banker, opts: ChatRunti
   return { enabled: true, allowed: true, ...await providerFor(opts).status(), daily_usage: { date: usageDate, used, limit: access.dailyCap, remaining: Math.max(0, access.dailyCap - used) }, note: chatNote() };
 }
 
+export async function recentChatMessages(db: Database | Transaction, bankerId: string, limit = DEFAULT_HISTORY_LIMIT): Promise<ChatMessageRecord[]> {
+  // Break same-microsecond ties so an assistant reply always sorts after its user prompt once reversed into chronological order.
+  const rows = (await db.query<MessageRow>(
+    `SELECT id, role, content, meta, ${isoTime('created_at')} AS created_at FROM chat_messages WHERE banker_id = $1 ORDER BY created_at DESC, (role = 'assistant') DESC, id DESC LIMIT $2`,
+    [bankerId, limit],
+  )).rows;
+  return rows.reverse().map(formatMessage);
+}
+
 export async function chatHistory(pool: Database, banker: Banker, rawQuery: Record<string, string | undefined>, opts: ChatRuntimeOptions = {}) {
   assertAskAccess(opts, banker);
   const query = historyQuerySchema.parse(rawQuery), limit = query.limit ?? DEFAULT_HISTORY_LIMIT;

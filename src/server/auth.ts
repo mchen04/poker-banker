@@ -9,6 +9,7 @@ import { ApiError } from './errors.js';
 import type { AppContext, AppEnv, Banker } from './context.js';
 import { username, password, loginPassword, login } from './validation.js';
 import { loadSession, readSnapshot, sessionRow } from './store.js';
+import { readAskAccess, recentChatMessages, type ChatRuntimeOptions } from './chat/service.js';
 
 const lifetime = 180 * 24 * 60 * 60;
 const options = { algorithm: Algorithm.Argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 };
@@ -39,9 +40,13 @@ async function checkPassword(stored: string | undefined, input: string) {
   return !!stored && valid;
 }
 
-async function accountBootstrap(pool: Database, banker: Banker, requested: string | null | undefined) {
+// Cap inline bootstrap chat history so large conversations fall back to the background fetch instead of slowing Table launch.
+const BOOTSTRAP_CHAT_HISTORY_MAX_BYTES = 65_536;
+
+async function accountBootstrap(pool: Database, banker: Banker, requested: string | null | undefined, chat?: ChatRuntimeOptions) {
   const parsed = requested ? z.uuid().safeParse(requested) : null;
   const session = parsed?.success ? parsed.data : null;
+  const ask_allowed = readAskAccess(chat?.env ?? process.env, banker.username, Boolean(chat?.provider)).allowed;
   return readSnapshot(pool, async db => {
     const rows = await db.query<{ id: string; name: string; played_on: string; currency: string; status: string; revision: string }>(
       `SELECT id, name, to_char(played_on,'YYYY-MM-DD') AS played_on, currency, status, revision::text FROM game_sessions
@@ -57,14 +62,19 @@ async function accountBootstrap(pool: Database, banker: Banker, requested: strin
         if (!(problem instanceof ApiError) || problem.status !== 404) throw problem;
       }
     }
+    let ask_history: Awaited<ReturnType<typeof recentChatMessages>> | undefined;
+    if (ask_allowed) {
+      const recent = await recentChatMessages(db, banker.id);
+      if (Buffer.byteLength(JSON.stringify(recent)) <= BOOTSTRAP_CHAT_HISTORY_MAX_BYTES) ask_history = recent;
+    }
     if (sessions.length === 0) {
       const deleted = await db.query<{ has_deleted: boolean }>(
         'SELECT EXISTS(SELECT 1 FROM game_sessions WHERE banker_id = $1 AND deleted_at IS NOT NULL) AS has_deleted',
         [banker.id],
       );
-      return { sessions, initial_session, has_deleted_sessions: deleted.rows[0]!.has_deleted };
+      return { sessions, initial_session, has_deleted_sessions: deleted.rows[0]!.has_deleted, ask_allowed, ...(ask_history !== undefined ? { ask_history } : {}) };
     }
-    return { sessions, initial_session };
+    return { sessions, initial_session, ask_allowed, ...(ask_history !== undefined ? { ask_history } : {}) };
   });
 }
 
@@ -122,7 +132,7 @@ export async function authenticate(pool: Database, c: AppContext): Promise<Banke
   return banker;
 }
 
-export function authRoutes(pool: Database, ip: (c: AppContext) => string) {
+export function authRoutes(pool: Database, ip: (c: AppContext) => string, chat?: ChatRuntimeOptions) {
   const router = new Hono<AppEnv>();
   router.post('/signup', async c => {
     const input = z.strictObject({ username, password }).parse(await c.req.json());
@@ -146,7 +156,7 @@ export function authRoutes(pool: Database, ip: (c: AppContext) => string) {
     });
     cookie(c, result.token);
     if (!input.bootstrap) return c.json({ banker: result.banker });
-    return c.json({ banker: result.banker, ...await accountBootstrap(pool, result.banker, input.session) });
+    return c.json({ banker: result.banker, ...await accountBootstrap(pool, result.banker, input.session, chat) });
   });
   router.post('/recover', async c => {
     const input = z.strictObject({ username, recovery_code: z.string().min(1).max(100), new_password: password }).parse(await c.req.json());
@@ -165,7 +175,7 @@ export function authRoutes(pool: Database, ip: (c: AppContext) => string) {
   router.get('/me', async c => {
     const banker = c.get('banker');
     if (c.req.query('bootstrap') !== '1') return c.json({ banker });
-    return c.json({ banker, ...await accountBootstrap(pool, banker, c.req.query('session')) });
+    return c.json({ banker, ...await accountBootstrap(pool, banker, c.req.query('session'), chat) });
   });
   router.post('/logout', async c => {
     const body = await c.req.text();
