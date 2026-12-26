@@ -85,14 +85,17 @@ export function useShellClearance(background: RefObject<HTMLElement | null>, act
     const bar = shell.querySelector('.bottom-navigation');
     const strip = shell.querySelector('.notice');
     const statusElement = shell.querySelector('.shell-status');
+    function setRootVar(name: string, value: string) {
+      if (root.style.getPropertyValue(name) !== value) root.style.setProperty(name, value);
+    }
     function measure() {
       const keyboard = !editing && viewport && viewport.scale === 1
         ? Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) : 0;
       const heights = [bar, strip, statusElement].map(element => element?.getBoundingClientRect().height ?? 0);
-      root.style.setProperty('--bar-height', `${heights[0]}px`);
-      root.style.setProperty('--notice-height', `${heights[1]}px`);
-      root.style.setProperty('--status-height', `${heights[2]}px`);
-      root.style.setProperty('--keyboard-height', `${keyboard}px`);
+      setRootVar('--bar-height', `${heights[0]}px`);
+      setRootVar('--notice-height', `${heights[1]}px`);
+      setRootVar('--status-height', `${heights[2]}px`);
+      setRootVar('--keyboard-height', `${keyboard}px`);
     }
     const observer = new ResizeObserver(measure);
     for (const element of [bar, strip, statusElement]) if (element) observer.observe(element, { box: 'border-box' });

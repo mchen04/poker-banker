@@ -1,5 +1,5 @@
 import { Activity, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
-import { currentTableScroll, rememberTableScroll, setAppSheetOpen } from './scroll';
+import { captureVisibleTableAnchor, currentTableScroll, prepareReloadScrollRestoration, readReloadScroll, rememberTableScroll, saveReloadScroll, setAppSheetOpen, sheetSessionActive } from './scroll';
 import type { SessionState } from '../domain/session';
 import { bankerClient, beginReadCacheFetch, blockBankerWork, clearBankerData, clearBankerMirror, clearBankerSnapshots, clearColdBoot, clearStoredBanker, commitReadCacheFetch, deleteSnapshot, deleteViewerSnapshot, discoverAccount, discardItem, draftKey, draftSaveFailed, enqueuedAt, evictSessionFromCache, hydrateBankerMirror, isDraftSubmissionInFlight, isMirrorHydrated, isProvenNotApplied, newerSnapshot, normalizeSessionSummary, outboxUncertain, invalidateBankerWork, listDeletedSessions, listOutbox, listRecoveredDrafts, listSubmittedDrafts, listSnapshots, patchPlayersCacheOnRestore, patchRenamedPlayer, peekBankerWork, peekColdBoot, peekOutbox, peekRecoveredDrafts, peekSnapshot, peekSubmittedDrafts, pendingNoticeDelay, pollSession, prefetchBankerCaches, readBankerWork, readDraft, readSnapshot, readViewerSnapshot, renamePlayerInSessionState, replaySubmittedDraft, requestPersistence, resumeBankerWork, retryItem, seedSessionsFromBootstrap, SESSIONS_CACHE_KEY, storeSnapshot, storedBanker, storedBankerId, storedSessionId, storeViewerSnapshot, syncOutbox, syncSessionStateToCache, verifyBankerWork, warmStorage, type AccountSessions, type Banker, type BankerWork, type ColdBootState, type DraftCursor, type MinimalPlayer, type OutboxItem, type SubmittedDraft } from './data';
 import { TableNavigation, useShellClearance } from './views/Navigation';
@@ -15,7 +15,7 @@ import { CorrectionSheet, MoneySheet, PlayerSheet, RestoreEntrySheet, SessionVie
 import { DeletedSessions, SessionsScreen, type SessionSummary } from './views/Sessions';
 import { SessionFormBody, type SessionFormStatus } from './views/SessionForm';
 import { CloseSheet, MenuSheet, ReopenSheet, SessionForm, ShareSheet, TimingSheet } from './views/Settings';
-import { cancelSheetCloseRestore, ClientContext, DraftSaveStatus, entryLabels, entryNouns, ErrorText, isPointerPressed, money, Sheet, StatusPanel, storageFailure, useHoldOutsidePress, type RestoreUndo, type SheetState } from './views/common';
+import { cancelSheetCloseRestore, ClientActionsContext, ClientContext, ClientOnlineContext, ClientPendingVoidsContext, DraftSaveStatus, EMPTY_VOID_SET, entryLabels, entryNouns, ErrorText, isPointerPressed, money, Sheet, StatusPanel, storageFailure, useHoldOutsidePress, type RestoreUndo, type SheetState } from './views/common';
 import { clearBankerDirectOpIds, clearDirectOpPrefix, recoverFocusNow, type FocusRequest } from './views/Destructive';
 import { PBChip, RowsSkeleton, StatusText, TableSkeleton } from './views/ui';
 
@@ -103,6 +103,8 @@ export function App() {
   const sheetOpen = useRef(false);
   const backgroundRef = useRef<HTMLDivElement | null>(null);
   const tabScroll = useRef({ workspace: 0, sessions: 0, ask: 0, players: 0 });
+  const reloadScrollDone = useRef(false);
+  const restoringReloadScroll = useRef(false);
   const [visitedSessions, setVisitedSessions] = useState(false);
   const [visitedAsk, setVisitedAsk] = useState(false);
   const [visitedPlayers, setVisitedPlayers] = useState(false);
@@ -133,6 +135,120 @@ export function App() {
   useLayoutEffect(() => {
     window.scrollTo(0, tabScroll.current[screen]);
   }, [screen]);
+  const reloadScrollScope = viewerToken ? `viewer:${viewerToken}` : banker && sessionId ? `${banker.id}:${sessionId}` : null;
+  const reloadTableReady = Boolean(reloadScrollScope && state && (viewerToken || state.session.id === sessionId) && screen === 'workspace');
+  useLayoutEffect(() => {
+    if (reloadScrollDone.current || !reloadTableReady || !reloadScrollScope || sheet || childDialog) return;
+    reloadScrollDone.current = true;
+    const saved = readReloadScroll(reloadScrollScope);
+    if (!saved || saved.y <= 0) return;
+    prepareReloadScrollRestoration();
+    restoringReloadScroll.current = true;
+    let cancelled = false;
+    let frameId = 0;
+    let settleId = 0;
+    let finalId = 0;
+    let lastAppliedY = -1;
+    const align = (initial: boolean) => {
+      if (cancelled || sheetOpen.current || document.querySelector('[role="dialog"]')) return;
+      if (!initial && lastAppliedY >= 0) {
+        const currentY = window.scrollY;
+        if (currentY > 1 && Math.abs(currentY - lastAppliedY) > 2) {
+          finish();
+          return;
+        }
+      }
+      if (initial || window.scrollY <= 1 || !saved.anchor) window.scrollTo(0, saved.y);
+      if (saved.anchor) {
+        const element = document.querySelector<HTMLElement>(saved.anchor.selector);
+        if (element) {
+          const delta = Math.round(element.getBoundingClientRect().top - saved.anchor.offset);
+          if (Math.abs(delta) > 1) window.scrollBy(0, delta);
+        }
+      }
+      lastAppliedY = window.scrollY;
+      rememberTableScroll(lastAppliedY);
+      tabScroll.current.workspace = lastAppliedY;
+    };
+    const finish = () => {
+      if (cancelled) return;
+      cancelled = true;
+      cancelAnimationFrame(frameId);
+      window.clearTimeout(settleId);
+      window.clearTimeout(finalId);
+      for (const type of ['pointerdown', 'touchstart', 'wheel', 'keydown']) {
+        window.removeEventListener(type, finish, true);
+      }
+      restoringReloadScroll.current = false;
+      const y = window.scrollY;
+      rememberTableScroll(y);
+      tabScroll.current.workspace = y;
+      saveReloadScroll(reloadScrollScope, y, y > 1 ? captureVisibleTableAnchor() : null);
+    };
+    for (const type of ['pointerdown', 'touchstart', 'wheel', 'keydown']) {
+      window.addEventListener(type, finish, { capture: true, passive: true });
+    }
+    align(true);
+    frameId = requestAnimationFrame(() => {
+      align(false);
+      // Re-check past WebKit's delayed ~0.3 s native scroll restoration window while yielding to any user gesture or deliberate scroll.
+      settleId = window.setTimeout(() => {
+        align(false);
+        finalId = window.setTimeout(() => {
+          align(false);
+          finish();
+        }, 200);
+      }, 120);
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frameId);
+      window.clearTimeout(settleId);
+      window.clearTimeout(finalId);
+      for (const type of ['pointerdown', 'touchstart', 'wheel', 'keydown']) {
+        window.removeEventListener(type, finish, true);
+      }
+      restoringReloadScroll.current = false;
+    };
+  }, [reloadTableReady, reloadScrollScope, sheet, childDialog]);
+  useEffect(() => {
+    if (!reloadTableReady || !reloadScrollScope) return;
+    let frame = 0;
+    let settleTimer = 0;
+    const canPersist = () => !restoringReloadScroll.current && !sheetOpen.current && !sheetSessionActive() && !document.querySelector('[role="dialog"]');
+    const persistWithAnchor = () => {
+      if (!canPersist()) return;
+      const y = window.scrollY;
+      saveReloadScroll(reloadScrollScope, y, y > 1 ? captureVisibleTableAnchor() : null);
+    };
+    const onScroll = () => {
+      if (!canPersist()) return;
+      if (!frame) {
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          if (!canPersist()) return;
+          saveReloadScroll(reloadScrollScope, window.scrollY);
+        });
+      }
+      window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(persistWithAnchor, 120);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') persistWithAnchor();
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('pagehide', persistWithAnchor);
+    window.addEventListener('beforeunload', persistWithAnchor);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(settleTimer);
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('pagehide', persistWithAnchor);
+      window.removeEventListener('beforeunload', persistWithAnchor);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [reloadTableReady, reloadScrollScope]);
   useLayoutEffect(() => {
     const element = backgroundRef.current;
     if (!element) return;
@@ -1338,7 +1454,45 @@ export function App() {
     if (shouldNotify) notify('Not saved yet');
   }, [visiblePending, sessionId, notify]);
   const submittedFormLabels: Record<string, string> = { 'new-session': 'New session', settings: 'Session settings', reopen: 'Reopen session', timing: 'Correct times', correction: 'Entry correction', 'add-player': 'Add player', rename: 'Rename player' };
-  const provider = useMemo(() => ({ banker: viewerToken ? null : banker, client, state, online, pending, open: boundOpen, openSessions: boundOpenSessions, update: boundUpdate, notify: boundNotify, mutate: boundMutate, offerUndo: boundOfferUndo, choose: boundChoose, recoverFocus: boundRecoverFocus, updateBanner, formBusy: formBusy || undoBusy || loggingOut, setFormBusy, isCurrent: guarded }), [banker, viewerToken, client, state, online, pending, boundOpen, boundOpenSessions, boundUpdate, boundNotify, boundMutate, boundOfferUndo, boundChoose, boundRecoverFocus, updateBanner, formBusy, undoBusy, loggingOut, setFormBusy, guarded]);
+  const pendingVoidsRef = useRef<{ key: string; set: ReadonlySet<string> }>({ key: '', set: EMPTY_VOID_SET });
+  const pendingVoids = useMemo(() => {
+    if (!pending.length || !sessionId) {
+      if (pendingVoidsRef.current.key !== '') pendingVoidsRef.current = { key: '', set: EMPTY_VOID_SET };
+      return EMPTY_VOID_SET;
+    }
+    const ids: string[] = [];
+    for (let i = 0; i < pending.length; i++) {
+      const item = pending[i]!;
+      if (item.session_id !== sessionId) continue;
+      const match = /\/entries\/([^/]+)\/void$/.exec(item.path);
+      if (match) ids.push(match[1]!);
+    }
+    if (!ids.length) {
+      if (pendingVoidsRef.current.key !== '') pendingVoidsRef.current = { key: '', set: EMPTY_VOID_SET };
+      return EMPTY_VOID_SET;
+    }
+    ids.sort();
+    const key = ids.join('\0');
+    if (pendingVoidsRef.current.key === key) return pendingVoidsRef.current.set;
+    const next = new Set(ids);
+    pendingVoidsRef.current = { key, set: next };
+    return next;
+  }, [pending, sessionId]);
+  const actionsProvider = useMemo(() => ({
+    banker: viewerToken ? null : banker,
+    client,
+    open: boundOpen,
+    openSessions: boundOpenSessions,
+    update: boundUpdate,
+    notify: boundNotify,
+    mutate: boundMutate,
+    offerUndo: boundOfferUndo,
+    choose: boundChoose,
+    recoverFocus: boundRecoverFocus,
+    setFormBusy,
+    isCurrent: guarded,
+  }), [banker, viewerToken, client, boundOpen, boundOpenSessions, boundUpdate, boundNotify, boundMutate, boundOfferUndo, boundChoose, boundRecoverFocus, setFormBusy, guarded]);
+  const provider = useMemo(() => ({ ...actionsProvider, state, online, pending, updateBanner, formBusy: formBusy || undoBusy || loggingOut }), [actionsProvider, state, online, pending, updateBanner, formBusy, undoBusy, loggingOut]);
   useShellClearance(backgroundRef, !!banker && !viewerToken && !booting && !accountChanged && recovery?.kind !== 'unresolved', !!notice, !!sheet || childDialog, `${screen}/${sessionId}`, `${shellStatus.online ? 1 : 0}/${shellStatus.updateBanner ? 1 : 0}/${shellStatus.updateError}/${shellStatus.syncNotice}`);
   if (booting) {
     let known = false;
@@ -1349,7 +1503,7 @@ export function App() {
   if (recovery?.kind === 'unresolved' && !viewerToken) return <main className="auth auth-guard"><AuthBrand /><header className="auth-intro"><h1>Restore your recovery codes</h1><p className="auth-lede">Could not check this device for {recovery.banker.username}'s unacknowledged recovery codes. Retry before opening the table.</p></header><ErrorText text={recovery.error} /><ErrorText text={error} /><button className="primary wide" disabled={reloadingAccount} onClick={() => { void reloadAccount(); }}>{reloadingAccount ? 'Restoring…' : 'Retry restoring recovery codes'}</button></main>;
   if (!banker && !viewerToken) return <div className="auth-page"><div className="auth-status" data-status-surface="auth">{authStatus.updateBanner}</div><Suspense fallback={<main className="auth" aria-busy="true" />}><Auth signedIn={(account, bootstrap) => { const generation = epoch.current; void restoreAccount(account, () => epoch.current === generation, bootstrap, { verified: true }); }} pendingCodes={recovery?.kind === 'codes' ? recovery.value : undefined} pendingCursor={recovery?.kind === 'codes' ? recovery.cursor : undefined} codesVisible={setAuthCodesVisible} busyChanged={setFormBusy} initialSession={initialSession.current} externalError={authStatus.error} status={!authCodesVisible && recovery?.kind !== 'codes' ? <div className="auth-draft-status" data-status-surface="auth"><DraftSaveStatus surface="auth" /></div> : undefined} /></Suspense></div>;
   const viewerStatusText = viewerSyncError || (viewerStalled ? 'Could not reach the server yet. Showing the last saved update.' : '');
-  return <ClientContext.Provider value={provider}><div className={`app-shell${!viewerToken ? ' banker-shell' : ''}`}><div className="app-background" ref={backgroundRef}>
+  return <ClientActionsContext.Provider value={actionsProvider}><ClientOnlineContext.Provider value={online}><ClientPendingVoidsContext.Provider value={pendingVoids}><ClientContext.Provider value={provider}><div className={`app-shell${!viewerToken ? ' banker-shell' : ''}`}><div className="app-background" ref={backgroundRef}>
     {!viewerToken && <header className="app-bar">
       <a className="wordmark" href="/" onClick={event => { event.preventDefault(); showTab('workspace'); }}>Poker banker</a>
       <TableNavigation current={screen} workspace={() => showTab('workspace')} sessions={() => showTab('sessions')} ask={askAllowed ? () => showTab('ask') : undefined} players={() => showTab('players')} action={navigationAction} />
@@ -1406,12 +1560,12 @@ export function App() {
         <main className="workspace"><Suspense fallback={<RowsSkeleton rows={3} />}><LazyAsk status={askStatus} onRefreshStatus={refreshAskStatus} onBusyChange={setAskBusy} onDataChanged={handleAskDataChanged} dialogChange={dialogChange} /></Suspense></main>
       </Activity>}
       {visitedPlayers && <Activity mode={screen === 'players' ? 'visible' : 'hidden'}>
-        <main className="workspace"><Suspense fallback={<RowsSkeleton />}><PlayersScreen key={formsRevision} chooseSession={choose} dialogChange={dialogChange} /></Suspense><section className="account-section" aria-label="Account"><span className="account-name"><span className="account-label">Signed in as</span> <strong>{banker?.username}</strong></span><button type="button" className="text-button" onClick={() => setSheet({ kind: 'signout' })}>Sign out</button></section></main>
+        <main className="workspace"><Suspense fallback={<RowsSkeleton />}><PlayersScreen key={formsRevision} chooseSession={boundChoose} dialogChange={dialogChange} /></Suspense><section className="account-section" aria-label="Account"><span className="account-name"><span className="account-label">Signed in as</span> <strong>{banker?.username}</strong></span><button type="button" className="text-button" onClick={() => setSheet({ kind: 'signout' })}>Sign out</button></section></main>
       </Activity>}
     </>}
     </div>
     {!viewerToken && sheet && content && (moneySheet ? content : <Sheet key={`${sheet.kind}/${sheet.player ?? ''}/${sheet.entry ?? ''}`} title={title} close={() => setSheet(null)}>{content}</Sheet>)}
-  </div></ClientContext.Provider>;
+  </div></ClientContext.Provider></ClientPendingVoidsContext.Provider></ClientOnlineContext.Provider></ClientActionsContext.Provider>;
 }
 function SignoutSheet({ banker, busy, signOut }: { banker: Banker; busy: boolean; signOut: (consent?: BankerWork) => Promise<void> }) {
   const [work, setWork] = useState<BankerWork | null>(() => peekBankerWork(banker.id));

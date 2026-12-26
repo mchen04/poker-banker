@@ -385,8 +385,9 @@ button.player-row:active { background: var(--pressed); }
 .activity-order { margin: 0; color: var(--muted); font-size: var(--text-footnote); line-height: var(--leading-footnote); }
 .entry-list, .roster-list, .status-list { list-style: none; padding: 0; margin: 0; }
 .entry-list:empty { display: none; }
-.entry-list > li { border-top: var(--rule) solid var(--line); }
+.entry-list > li { border-top: var(--rule) solid var(--line); content-visibility: auto; contain-intrinsic-block-size: auto var(--row-detail-min); }
 .entry-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap-label) var(--gap-fields); width: 100%; min-width: 0; min-height: var(--row-detail-min); padding: var(--gap-controls) 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); text-align: start; font-weight: var(--weight-regular); overflow-wrap: normal; transition: background-color var(--motion-press) var(--ease-standard); }
+button.entry-row:focus-visible { outline-offset: var(--focus-inset); }
 button.entry-row:active:not(:disabled) { background: var(--pressed); }
 .entry-main { display: flex; flex: 1 1 0; flex-direction: column; gap: var(--gap-label); min-width: 0; }
 .entry-title { display: block; min-width: 0; overflow-wrap: break-word; font-size: var(--text-callout); line-height: var(--leading-callout); }
@@ -939,11 +940,20 @@ button.report-action.danger { color: var(--danger); }
 }
 .report-bucket {
   container: report-bucket / inline-size;
+  contain: layout style;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: baseline;
   gap: var(--gap-heading) var(--gap-controls);
   margin: var(--gap-controls) 0 0;
+}
+/* Keep the first bucket eager so WebKit preserves scroll height across React Activity tab switches. */
+.report-bucket ~ .report-bucket {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto var(--report-bucket-min);
+}
+.player-report .flat-list > li {
+  contain: layout style;
 }
 .report-bucket > h3 {
   margin: 0;

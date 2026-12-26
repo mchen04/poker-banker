@@ -1,5 +1,5 @@
 import { observeServerTime } from './clock';
-import { currentTableScroll } from './scroll';
+import { clearReloadScroll, currentTableScroll } from './scroll';
 import { MAX_MINOR, parseMoney } from '../domain/money';
 import type { SessionState } from '../domain/session';
 import {
@@ -1825,6 +1825,7 @@ export function clearStoredBanker(bankerId?: string): void {
     }
     if (corrupt || (bankerId && (!storedId || storedId === bankerId))) localStorage.removeItem('pb-display');
   } catch {}
+  clearReloadScroll(corrupt ? undefined : bankerId ? `${bankerId}:` : undefined);
 }
 export type DeletedSession = { id: string; name: string; played_on: string; currency: string; status: 'open' | 'closed'; revision: string; deleted_at: string };
 export type DeletedPlayer = { id: string; display_name: string; deleted_at: string };

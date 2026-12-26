@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { playerReport, type ReportGrouping, type ReportFilters } from '../../domain/report';
 import {
   beginReadCacheFetch, commitReadCacheFetch, draftKey, isProvenNotApplied, listDeletedPlayers,
@@ -6,7 +6,7 @@ import {
   peekReadCache, playerReportCacheKey, PLAYERS_ROSTER_CACHE_KEY, type CachedRosterPlayer, type DeletedPlayer,
 } from '../data';
 import { useDebouncedSearch } from '../search';
-import { cancelSheetCloseRestore, DraftRecovery, ErrorText, money, resultMoney, Sheet, useClient, useDraft, useFocusRefresh, useFormBusy, useRevealError } from './common';
+import { cancelSheetCloseRestore, DraftRecovery, ErrorText, money, resultMoney, Sheet, useClient, useClientActions, useClientOnline, useDraft, useFocusRefresh, useFormBusy, useRevealError } from './common';
 import { clearDirectOpId, clearDirectOpPrefix, DestructiveBlocked, DestructiveConfirm, directFailureMessage, directOpId, recoverFocusNow, RecoveryDisclosure, unsettledSumNodes } from './Destructive';
 import { PlayerReport, ReportFilterForm, type CurrencyResult, type Outstanding, type PlayerHistory as History } from './PlayerReport';
 import { playerLabels } from './Seats';
@@ -15,8 +15,9 @@ import { Amount, ChevronRightIcon, EmptyState, FieldGroup, FitText, PlayerAvatar
 type Roster = CachedRosterPlayer;
 const nameKey = (value: string) => value.normalize('NFKC').toLowerCase();
 const byNameKey = (left: Roster, right: Roster) => nameKey(left.display_name).localeCompare(nameKey(right.display_name)) || left.id.localeCompare(right.id);
-export function PlayersScreen({ chooseSession, dialogChange }: { chooseSession: (id: string) => void; dialogChange: (open: boolean) => void }) {
-  const { notify, client, banker, offerUndo, online } = useClient();
+export const PlayersScreen = memo(function PlayersScreen({ chooseSession, dialogChange }: { chooseSession: (id: string) => void; dialogChange: (open: boolean) => void }) {
+  const { notify, client, banker, offerUndo } = useClientActions();
+  const online = useClientOnline();
   const api = client!.api;
   const bankerId = banker!.id;
   const [refresh, setRefresh] = useState(0);
@@ -77,13 +78,14 @@ export function PlayersScreen({ chooseSession, dialogChange }: { chooseSession: 
   useFocusRefresh(online && Boolean(selected), () => setRefresh(value => value + 1));
   const [group, setGroup] = useState<ReportGrouping>('overall');
   const [filters, setFilters] = useState<ReportFilters>({});
-  const report = useMemo(() => history ? playerReport(history.sessions.map(item => ({
+  const reportRows = useMemo(() => history ? history.sessions.map(item => ({
     ...item.session,
     result_minor: String(BigInt(item.player.cashed_out_minor) - BigInt(item.player.bought_in_minor)),
     expense_minor: item.player.expense_minor,
     duration_ms: item.player.duration_ms,
     has_entries: item.has_entries,
-  })), { ...filters, group }) : null, [history, group, filters]);
+  })) : null, [history]);
+  const report = useMemo(() => reportRows ? playerReport(reportRows, { ...filters, group }) : null, [reportRows, group, filters]);
   const [error, setError] = useState('');
   const [rosterError, setRosterError] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -335,7 +337,7 @@ export function PlayersScreen({ chooseSession, dialogChange }: { chooseSession: 
     onChooseSession={chooseSession}
     onRetry={() => setHistoryAttempt(value => value + 1)}
   />{dialog === 'rename' && history && <Sheet title="Rename player" close={() => showDialog(null)}><RenameForm player={history.player} saved={player => { const renamed = (item: Roster) => item.id === player.id ? { ...item, display_name: player.display_name } : item; void patchRenamedPlayer(bankerId, player); setHistory(current => current && current.player.id === player.id ? { ...current, player: { ...current.player, ...player } } : current); setSelectedName(player.display_name); setKnownPlayers(current => current.map(renamed).sort(byNameKey)); setPlayers(current => current.map(renamed).filter(item => item.id !== player.id || nameKey(player.display_name).includes(nameKey(settledSearch))).sort(byNameKey)); showDialog(null); notify('Player renamed. History stays with the same player.'); }} /></Sheet>}{dialog === 'delete' && history && <Sheet title="Delete player" close={() => showDialog(null)}><DeletePlayer history={history} cancel={() => showDialog(null)} onStaleSeated={() => setRefresh(value => value + 1)} onAlreadyDeleted={() => { staleDeletedPlayer.current = history.player.id; }} deleted={() => { const player = history.player; staleDeletedPlayer.current = null; patchPlayersCacheOnDelete(bankerId, player.id); showDialog(null); setReturnToSearch(true); setSelected(null); setHistory(null); setKnownPlayers(current => current.filter(item => item.id !== player.id)); setPlayers(current => current.filter(item => item.id !== player.id)); setRefresh(value => value + 1); offerUndo(`Deleted ${player.display_name}`, { path: `/api/players/${player.id}/restore`, done: `Restored ${player.display_name}`, sessionId: null }); }} /></Sheet>}{dialog === 'filter' && history && <Sheet title="Report filters" close={() => showDialog(null)}><ReportFilterForm value={filters} apply={value => { setFilters(value); showDialog(null); }} /></Sheet>}</>;
-}
+});
 function DeletePlayer({ history, deleted, cancel, onStaleSeated, onAlreadyDeleted }: { history: History; deleted: () => void; cancel: () => void; onStaleSeated: () => void; onAlreadyDeleted: () => void }) {
   const { client, online } = useClient();
   const [busy, setBusy] = useState(false);

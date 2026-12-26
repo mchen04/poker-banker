@@ -208,73 +208,96 @@ export async function playerRosterSummaries(db: Queryable, banker: string, playe
   const summaries = await db.query<{
     player_id: string; currency: string; result_minor: string | null;
     owed_to_banker_minor: string; owed_by_banker_minor: string;
-  }>(`WITH RECURSIVE entries AS MATERIALIZED (
-    SELECT e.id, e.session_id, e.player_id, e.kind, e.amount_minor::numeric AS amount_minor,
-      e.occurred_at, e.voids_entry_id, e.restores_entry_id, e.revision, e.created_at, s.status AS session_status
+  }>(`WITH RECURSIVE flagged AS MATERIALIZED (
+    SELECT e.id, e.session_id, e.player_id, e.kind, e.voids_entry_id, e.restores_entry_id, e.revision, e.created_at
+    FROM ledger_entries e
+    WHERE e.banker_id = $1 AND e.player_id = ANY($2::uuid[]) AND e.kind <> 'expense'
+      AND (e.voids_entry_id IS NOT NULL OR e.restores_entry_id IS NOT NULL)
+  ), voided_ids AS MATERIALIZED (
+    SELECT voids_entry_id AS id FROM flagged WHERE voids_entry_id IS NOT NULL
+  ), special_pairs AS MATERIALIZED (
+    SELECT DISTINCT session_id, player_id
+    FROM flagged
+    WHERE kind IN ('buy_in', 'cash_out')
+  ), special_chip AS MATERIALIZED (
+    SELECT e.id, e.session_id, e.player_id, e.kind, e.voids_entry_id, e.restores_entry_id, e.revision, e.created_at
+    FROM special_pairs sp
+    JOIN game_sessions s ON s.id = sp.session_id AND s.banker_id = $1 AND s.deleted_at IS NULL AND s.status = 'closed'
+    JOIN ledger_entries e ON e.banker_id = $1 AND e.session_id = sp.session_id AND e.player_id = sp.player_id
+    WHERE e.kind IN ('buy_in', 'cash_out')
+  ), parents AS MATERIALIZED (
+    SELECT id, restores_entry_id AS parent_id FROM special_chip WHERE restores_entry_id IS NOT NULL
+    UNION ALL
+    SELECT id, parent_id FROM (
+      SELECT DISTINCT ON (e.id) e.id, c.voids_entry_id AS parent_id
+      FROM special_chip e
+      JOIN special_chip c ON c.session_id = e.session_id
+        AND c.player_id = e.player_id AND c.kind = e.kind
+        AND c.revision = e.revision AND c.voids_entry_id IS NOT NULL
+      WHERE e.voids_entry_id IS NULL AND e.restores_entry_id IS NULL
+      ORDER BY e.id, c.created_at DESC, c.id DESC
+    ) cp
+  ), ancestry AS (
+    SELECT e.id, e.id AS current_id, e.session_id, e.player_id, e.kind, e.revision AS original_revision
+    FROM parents p
+    JOIN special_chip e ON e.id = p.id
+    WHERE e.voids_entry_id IS NULL AND NOT EXISTS (SELECT 1 FROM voided_ids v WHERE v.id = e.id)
+    UNION ALL
+    SELECT a.id, parent.id, a.session_id, a.player_id, a.kind, parent.revision
+    FROM ancestry a
+    JOIN parents p ON p.id = a.current_id
+    JOIN special_chip parent ON parent.id = p.parent_id AND parent.session_id = a.session_id
+      AND parent.player_id = a.player_id AND parent.kind = a.kind
+      AND parent.revision < a.original_revision
+  ), ancestry_min AS MATERIALIZED (
+    SELECT id, min(original_revision) AS original_revision FROM ancestry GROUP BY id
+  ), per_seat AS MATERIALIZED (
+    SELECT e.session_id, e.player_id,
+      coalesce(sum(CASE WHEN e.kind = 'cash_out' THEN e.amount_minor ELSE -e.amount_minor END)
+        FILTER (WHERE e.kind IN ('buy_in', 'cash_out')), 0) AS result_minor,
+      sum(CASE WHEN e.kind IN ('buy_in', 'payment_out') THEN e.amount_minor
+        WHEN e.kind IN ('cash_out', 'payment_in') THEN -e.amount_minor ELSE 0 END) AS balance_minor,
+      bool_or(e.occurred_at IS NULL) FILTER (WHERE s.status = 'closed' AND e.kind IN ('buy_in', 'cash_out')) AS unknown_time,
+      max(date_trunc('milliseconds', e.occurred_at)) FILTER (WHERE s.status = 'closed' AND e.kind = 'cash_out') AS co_time,
+      max(date_trunc('milliseconds', e.occurred_at)) FILTER (WHERE s.status = 'closed' AND e.kind = 'buy_in') AS bi_time,
+      max(coalesce(m.original_revision, e.revision)) FILTER (WHERE s.status = 'closed' AND e.kind = 'cash_out') AS co_rev,
+      max(coalesce(m.original_revision, e.revision)) FILTER (WHERE s.status = 'closed' AND e.kind = 'buy_in') AS bi_rev
     FROM ledger_entries e
     JOIN session_players sp ON sp.session_id = e.session_id AND sp.player_id = e.player_id AND sp.banker_id = e.banker_id
     JOIN game_sessions s ON s.id = e.session_id AND s.banker_id = e.banker_id
+    LEFT JOIN ancestry_min m ON m.id = e.id
     WHERE e.banker_id = $1 AND e.player_id = ANY($2::uuid[]) AND sp.removed_at IS NULL AND s.deleted_at IS NULL
-  ), voided_ids AS MATERIALIZED (
-    SELECT DISTINCT voids_entry_id AS id FROM entries WHERE voids_entry_id IS NOT NULL
-  ), live AS (
-    SELECT e.* FROM entries e WHERE e.voids_entry_id IS NULL AND e.kind <> 'expense'
+      AND e.kind <> 'expense' AND e.voids_entry_id IS NULL
       AND NOT EXISTS (SELECT 1 FROM voided_ids v WHERE v.id = e.id)
-  ), closed_chip AS MATERIALIZED (
-    SELECT e.* FROM entries e WHERE e.session_status = 'closed' AND e.kind IN ('buy_in', 'cash_out')
-  ), live_chip AS MATERIALIZED (
-    SELECT e.* FROM live e WHERE e.session_status = 'closed' AND e.kind IN ('buy_in', 'cash_out')
-  ), restore_parent AS (
-    SELECT id, restores_entry_id AS parent_id FROM closed_chip WHERE restores_entry_id IS NOT NULL
-  ), correction_parent AS (
-    SELECT DISTINCT ON (e.id) e.id, correction.voids_entry_id AS parent_id
-    FROM closed_chip e JOIN closed_chip correction ON correction.session_id = e.session_id
-      AND correction.player_id = e.player_id AND correction.kind = e.kind
-      AND correction.revision = e.revision AND correction.voids_entry_id IS NOT NULL
-    WHERE e.voids_entry_id IS NULL AND e.restores_entry_id IS NULL
-    ORDER BY e.id, correction.created_at DESC, correction.id DESC
-  ), parents AS (
-    SELECT id, parent_id FROM restore_parent
-    UNION ALL
-    SELECT id, parent_id FROM correction_parent
-  ), ancestry AS (
-    SELECT e.id, e.id AS current_id, e.session_id, e.player_id, e.kind, e.revision AS original_revision
-    FROM parents p JOIN live_chip e ON e.id = p.id
-    UNION ALL
-    SELECT a.id, parent.id, a.session_id, a.player_id, a.kind, parent.revision
-    FROM ancestry a JOIN parents p ON p.id = a.current_id
-    JOIN closed_chip parent ON parent.id = p.parent_id AND parent.session_id = a.session_id
-      AND parent.player_id = a.player_id AND parent.kind = a.kind
-      AND parent.revision < a.original_revision
-  ), ancestry_min AS (
-    SELECT id, min(original_revision) AS original_revision FROM ancestry GROUP BY id
-  ), unknown_times AS (
-    SELECT session_id, player_id, bool_or(occurred_at IS NULL) AS unknown_time FROM live_chip GROUP BY session_id, player_id
-  ), chip_order AS (
-    SELECT e.id, e.session_id, e.player_id, e.kind, e.occurred_at, e.revision,
-      coalesce(m.original_revision, e.revision) AS original_revision, u.unknown_time
-    FROM live_chip e LEFT JOIN ancestry_min m ON m.id = e.id
-      JOIN unknown_times u ON u.session_id = e.session_id AND u.player_id = e.player_id
-  ), last_chip AS (
-    SELECT DISTINCT ON (session_id, player_id) session_id, player_id, kind
-    FROM chip_order ORDER BY session_id, player_id,
-      CASE WHEN NOT unknown_time THEN date_trunc('milliseconds', occurred_at) END DESC NULLS LAST,
-      original_revision DESC, id DESC
-  ), amounts AS (
-    SELECT session_id, player_id,
-      coalesce(sum(CASE WHEN kind = 'cash_out' THEN amount_minor ELSE -amount_minor END)
-        FILTER (WHERE kind IN ('buy_in', 'cash_out')), 0) AS result_minor,
-      sum(CASE WHEN kind IN ('buy_in', 'payment_out') THEN amount_minor
-        WHEN kind IN ('cash_out', 'payment_in') THEN -amount_minor ELSE 0 END) AS balance_minor
-    FROM live GROUP BY session_id, player_id
+    GROUP BY e.session_id, e.player_id
+  ), tied_seats AS (
+    SELECT session_id, player_id, unknown_time
+    FROM per_seat
+    WHERE (NOT coalesce(unknown_time, false) AND co_time IS NOT NULL AND bi_time IS NOT NULL AND co_time = bi_time)
+       OR (coalesce(unknown_time, false) AND co_rev IS NOT NULL AND bi_rev IS NOT NULL AND co_rev = bi_rev)
+  ), tied_winner AS (
+    SELECT DISTINCT ON (e.session_id, e.player_id) e.session_id, e.player_id, e.kind
+    FROM tied_seats t
+    JOIN ledger_entries e ON e.banker_id = $1 AND e.player_id = t.player_id AND e.session_id = t.session_id
+    LEFT JOIN ancestry_min m ON m.id = e.id
+    WHERE e.kind IN ('buy_in', 'cash_out') AND e.voids_entry_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM voided_ids v WHERE v.id = e.id)
+    ORDER BY e.session_id, e.player_id,
+      CASE WHEN NOT t.unknown_time THEN date_trunc('milliseconds', e.occurred_at) END DESC NULLS LAST,
+      coalesce(m.original_revision, e.revision) DESC, e.id DESC
   )
   SELECT sp.player_id, s.currency,
-    sum(a.result_minor) FILTER (WHERE s.status = 'closed' AND chip.kind = 'cash_out')::text AS result_minor,
+    sum(a.result_minor) FILTER (WHERE s.status = 'closed' AND CASE
+      WHEN tw.kind IS NOT NULL THEN tw.kind = 'cash_out'
+      WHEN a.unknown_time THEN a.co_rev IS NOT NULL AND (a.bi_rev IS NULL OR a.co_rev > a.bi_rev)
+      ELSE a.co_time IS NOT NULL AND (a.bi_time IS NULL OR a.co_time > a.bi_time)
+    END)::text AS result_minor,
     sum(greatest(coalesce(a.balance_minor, 0), 0))::text AS owed_to_banker_minor,
     sum(greatest(-coalesce(a.balance_minor, 0), 0))::text AS owed_by_banker_minor
-  FROM session_players sp JOIN game_sessions s ON s.id = sp.session_id AND s.banker_id = sp.banker_id
-    LEFT JOIN amounts a ON a.session_id = sp.session_id AND a.player_id = sp.player_id
-    LEFT JOIN last_chip chip ON chip.session_id = sp.session_id AND chip.player_id = sp.player_id
+  FROM session_players sp
+  JOIN game_sessions s ON s.id = sp.session_id AND s.banker_id = sp.banker_id
+  LEFT JOIN per_seat a ON a.session_id = sp.session_id AND a.player_id = sp.player_id
+  LEFT JOIN tied_winner tw ON tw.session_id = sp.session_id AND tw.player_id = sp.player_id
   WHERE sp.banker_id = $1 AND sp.player_id = ANY($2::uuid[]) AND sp.removed_at IS NULL AND s.deleted_at IS NULL
   GROUP BY sp.player_id, s.currency`, [banker, players.map(player => player.id)]);
   const byPlayer = new Map(players.map(player => [player.id, [] as typeof summaries.rows]));

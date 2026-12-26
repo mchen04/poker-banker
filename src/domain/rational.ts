@@ -1,6 +1,6 @@
 export type Rational = { numerator: string; denominator: string };
 
-function gcd(a: bigint, b: bigint): bigint {
+export function gcd(a: bigint, b: bigint): bigint {
   let left = a < 0n ? -a : a;
   let right = b < 0n ? -b : b;
   while (right !== 0n) [left, right] = [right, left % right];
@@ -43,10 +43,11 @@ function fixed(value: bigint, places: number): string {
 }
 
 export function formatRational(value: Rational, places = 2): string {
-  const normalized = rational(BigInt(value.numerator), BigInt(value.denominator));
-  const numerator = BigInt(normalized.numerator);
+  let numerator = BigInt(value.numerator);
+  let denominator = BigInt(value.denominator);
+  if (denominator === 0n) throw new Error('A rational needs a nonzero denominator');
+  if (denominator < 0n) { numerator = -numerator; denominator = -denominator; }
   const absolute = (numerator < 0n ? -numerator : numerator) * scaleFor(places);
-  const denominator = BigInt(normalized.denominator);
   let rounded = absolute / denominator;
   const remainder = absolute % denominator;
   if (remainder * 2n > denominator || (remainder * 2n === denominator && rounded % 2n !== 0n)) rounded++;
@@ -65,13 +66,15 @@ function integerSquareRoot(value: bigint): bigint {
 }
 
 export function formatSquareRoot(value: Rational, places = 2): string {
-  const normalized = rational(BigInt(value.numerator), BigInt(value.denominator));
-  const scale = scaleFor(places);
-  const numerator = BigInt(normalized.numerator) * scale * scale;
+  let numerator = BigInt(value.numerator);
+  let denominator = BigInt(value.denominator);
+  if (denominator === 0n) throw new Error('A rational needs a nonzero denominator');
+  if (denominator < 0n) { numerator = -numerator; denominator = -denominator; }
   if (numerator < 0n) throw new Error('Cannot take the square root of a negative value');
-  const denominator = BigInt(normalized.denominator);
-  let rounded = integerSquareRoot(numerator / denominator);
-  const comparison = numerator * 4n - denominator * (2n * rounded + 1n) ** 2n;
+  const scale = scaleFor(places);
+  const scaledNumerator = numerator * scale * scale;
+  let rounded = integerSquareRoot(scaledNumerator / denominator);
+  const comparison = scaledNumerator * 4n - denominator * (2n * rounded + 1n) ** 2n;
   if (comparison > 0n || (comparison === 0n && rounded % 2n !== 0n)) rounded++;
   return fixed(rounded, places);
 }

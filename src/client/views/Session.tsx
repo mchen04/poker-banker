@@ -6,7 +6,7 @@ import { MAX_MINOR, currencyExponent, parseMoney } from '../../domain/money';
 import { moneyOptions } from '../money-options';
 import { SessionOverview } from './SessionOverview';
 import { draftKey, enqueue } from '../data';
-import { amountPlaceholder, decimal, duration, entryLabels, entryNouns, DraftRecovery, ErrorText, methodLabel, money, resultCurrencyDecimal, resultMoney, resultNumber, revealField, Sheet, useClient, useDraft, useEntryTime, useFormBusy, useRevealError } from './common';
+import { amountPlaceholder, decimal, duration, entryLabels, entryNouns, DraftRecovery, ErrorText, methodLabel, money, resultCurrencyDecimal, resultMoney, resultNumber, revealField, Sheet, type SheetState, useClient, useClientActions, useClientOnline, useClientPendingVoids, useDraft, useEntryTime, useFormBusy, useRevealError } from './common';
 import { clearDirectOpId, DestructiveBlocked, DestructiveConfirm, directFailureMessage, directOpId, entryDeleteBalanceAfter, RecoveryDisclosure } from './Destructive';
 import { Amount, CameraIcon, ChevronRightIcon, EmptyState, FieldGroup, FitText, FlatList, FlatRow, PlayerAvatar, ReadingField, StatusText } from './ui';
 import { PaymentChoice, PaymentDirection, PaymentMethods } from './PaymentChoice';
@@ -29,10 +29,6 @@ function resultText(player: Extract<PlayerState, { state: 'cashed_out' }>, curre
 function underMinute(player: Extract<PlayerState, { state: 'cashed_out' }>) {
   return player.duration_ms !== null && BigInt(player.duration_ms) < 60000n;
 }
-function balanceText(player: PlayerState, currency: string) {
-  const balance = BigInt(player.balance_minor);
-  return balance === 0n ? 'Paid up' : balance > 0n ? `Owes bank ${money(player.balance_minor, currency)}` : `Bank owes ${money(String(-balance), currency)}`;
-}
 let measureCanvas: CanvasRenderingContext2D | null | undefined;
 function textMeasureContext() {
   if (measureCanvas === undefined) measureCanvas = document.createElement('canvas').getContext('2d');
@@ -48,8 +44,92 @@ function readDisplayMode(bankerId?: string): DisplayMode {
   } catch { return 'total'; }
 }
 
+const digitShape = (text: string) => text.replace(/\d/g, '0');
+
+type PlayerCardProps = {
+  id: string;
+  name: string;
+  status: PlayerState['state'];
+  boughtIn: string;
+  cashedOut: string;
+  balance: string;
+  resultLabel: string;
+  lastBuy: string | undefined;
+  returned: boolean;
+  currency: string;
+  mode: DisplayMode;
+  actions: boolean;
+  viewer: boolean;
+  amountBelow: boolean;
+  actionsBelow: boolean;
+  ledgerFull: boolean;
+  textHeight: number;
+  onOpen: (sheet: SheetState) => void;
+};
+
+const PlayerCard = memo(function PlayerCard({
+  id,
+  name,
+  status,
+  boughtIn,
+  cashedOut,
+  balance: balanceMinor,
+  resultLabel,
+  lastBuy,
+  returned,
+  currency,
+  mode,
+  actions,
+  viewer,
+  amountBelow,
+  actionsBelow,
+  ledgerFull,
+  textHeight,
+  onOpen,
+}: PlayerCardProps) {
+  const balance = BigInt(balanceMinor);
+  const isCashedOut = status === 'cashed_out';
+  const fallback = `${amountBelow ? ' amount-below' : ''}${actionsBelow ? ' actions-below' : ''}`;
+  const refit = `${textHeight}${fallback}${ledgerFull ? ' full' : ''}`;
+  const balanceLabel = balance === 0n ? 'Paid up' : balance > 0n ? `Owes bank ${money(balanceMinor, currency)}` : `Bank owes ${money(String(-balance), currency)}`;
+  const content = <>
+    <span className="player-name">
+      <strong title={name}>{name}</strong>
+      <span className="player-state">
+        <span className="player-status" data-testid={!isCashedOut ? `result-${id}` : undefined}>
+          {status === 'seated' ? 'Not bought in' : status === 'playing' ? 'Playing' : 'Cashed out'}
+        </span>
+        {balance !== 0n ? <FitText className={`player-balance ${balance > 0n ? 'owe' : 'owed'}`} text={balanceLabel} refit={refit} />
+          : status !== 'seated' && <StatusText>Paid up</StatusText>}
+      </span>
+    </span>
+    <span className="ledger-cell ledger-in">{status !== 'seated' && <><span className="sr-only">Bought in </span><span className="money-value">{money(boughtIn, currency)}</span></>}</span>
+    <span className="ledger-cell ledger-out">{returned && <><span className="sr-only">Cashed out </span><span className="money-value">{money(cashedOut, currency)}</span></>}</span>
+    <span className="player-detail">
+      {isCashedOut ? <span className="player-position-wrap">
+        {mode === 'total' && <span className="position-label">Net </span>}
+        <FitText className="money-value player-position" testId={`result-${id}`} text={resultLabel} refit={refit} />
+      </span> : status === 'playing' && <span className="player-position-wrap bought">
+        <span className="position-label" aria-hidden="true">In </span><span className="sr-only">Bought </span>
+        <FitText className="money-value player-position" text={money(boughtIn, currency)} refit={refit} />
+      </span>}
+    </span>
+  </>;
+  const controls = actions && <div className="player-actions flat-row-actions">
+    {status === 'seated' ? <button data-testid={`buy-in-${id}`} aria-label={`Buy-in for ${name}`} onClick={() => onOpen({ kind: 'money', player: id })}>Buy-in</button>
+      : status === 'playing' ? <>
+        <button data-testid={`cash-out-${id}`} aria-label={`Cash out ${name}`} onClick={() => onOpen({ kind: 'cash_out', player: id })}>Cash out</button>
+        {lastBuy && <button data-testid={`repeat-buy-in-${id}`} aria-label={`Repeat last buy-in for ${name}`} title={`Rebuy ${money(lastBuy, currency)}`} onClick={() => onOpen({ kind: 'money', player: id, amount: lastBuy })}>Rebuy</button>}
+      </> : balance !== 0n ? <button data-testid={`settle-${id}`} aria-label={`Settle ${name}`} onClick={() => onOpen({ kind: balance < 0n ? 'payment_out' : 'payment_in', player: id, amount: String(balance < 0n ? -balance : balance) })}>Settle</button>
+      : <button aria-label={`Re-enter ${name}`} onClick={() => onOpen({ kind: 'money', player: id })}>Re-enter</button>}
+  </div>;
+  return viewer
+    ? <div className={`player-card${fallback}`} data-player={id}><div data-testid={`player-${id}`} className="player-row">{content}</div></div>
+    : <div className={`player-card${fallback}`} data-player={id}><button data-testid={`player-${id}`} className="player-row" onClick={() => onOpen({ kind: 'player', player: id })}>{content}</button>{controls}</div>;
+});
+
 export const SessionView = memo(function SessionView({ state, viewer = false, tableVisible = true }: { state: SessionState; viewer?: boolean; tableVisible?: boolean }) {
-  const { banker, open } = useClient();
+  const { banker, open } = useClientActions();
   const displayBanker = viewer ? undefined : banker?.id;
   const [mode, setMode] = useState<DisplayMode>(() => readDisplayMode(displayBanker));
   useEffect(() => { setMode(readDisplayMode(displayBanker)); }, [displayBanker]);
@@ -71,7 +151,27 @@ export const SessionView = memo(function SessionView({ state, viewer = false, ta
   const [stacked, setStacked] = useState('');
   const [ledgerFull, setLedgerFull] = useState(false);
   const [textHeight, setTextHeight] = useState(0);
-  const layoutSignature = state.players.map(player => `${player.id}:${player.display_name}:${player.state}:${player.bought_in_minor}:${player.cashed_out_minor}:${returned.has(player.id)}:${player.balance_minor}:${player.state === 'cashed_out' ? resultText(player, currency, mode) : ''}`).join('|');
+  const crowdedSet = useMemo(() => new Set(crowded ? crowded.split(' ') : []), [crowded]);
+  const actionsBelow = Boolean(stacked);
+  const playerRows = useMemo(() => state.players.map(player => {
+    const { lastBuy } = moneyOptions(state.entries, player.id);
+    const name = label(player);
+    const resultLabel = player.state === 'cashed_out' ? resultText(player, currency, mode) : '';
+    const hasReturned = returned.has(player.id);
+    const actionKind = !actions ? ''
+      : player.state === 'seated' ? 'b'
+        : player.state === 'playing' ? (lastBuy ? 'cr' : 'c')
+          : BigInt(player.balance_minor) !== 0n ? 's' : 'r';
+    // Tabular digits keep same-length amounts at identical width, so only digit-count, sign, name or button changes need re-measurement.
+    const posShape = player.state === 'cashed_out'
+      ? digitShape(resultLabel)
+      : player.state === 'playing' ? digitShape(money(player.bought_in_minor, currency)) : '';
+    const inShape = player.state !== 'seated' ? digitShape(money(player.bought_in_minor, currency)) : '';
+    const outShape = hasReturned ? digitShape(money(player.cashed_out_minor, currency)) : '';
+    const sig = `${player.id}:${name}:${player.state}:${actionKind}:${posShape}:${inShape}:${outShape}`;
+    return { player, name, lastBuy, resultLabel, returned: hasReturned, sig };
+  }), [state.players, state.entries, label, currency, mode, returned, actions]);
+  const layoutSignature = playerRows.map(row => row.sig).join('|');
   useLayoutEffect(() => {
     const section = playersRef.current;
     if (!section) { setCrowded(''); setStacked(''); setLedgerFull(false); return; }
@@ -199,46 +299,29 @@ export const SessionView = memo(function SessionView({ state, viewer = false, ta
         : !actions ? <EmptyState title="No players in this game">Reopen to make changes.</EmptyState>
         : tableVisible && <SavedSeats key={settings.id} /> : <>
       <div className="section-heading reading-heading"><h2>Players <span className="count">{state.players.length}</span></h2>{actions && <button className="text-button" onClick={() => open({ kind: 'add' })}>Add player</button>}<div ref={modesRef} className={`display-modes${hasResults ? '' : ' is-inactive'}`} role="group" aria-label="Result display" aria-hidden={!hasResults}><button tabIndex={hasResults ? 0 : -1} aria-pressed={mode === 'total'} onClick={() => display('total')}>Total</button><button tabIndex={hasResults ? 0 : -1} aria-pressed={mode === 'hourly'} onClick={() => display('hourly')}>Per hour</button><button tabIndex={hasResults ? 0 : -1} aria-pressed={mode === 'blinds'} onClick={() => display('blinds')}>BB</button></div></div>
-      <section ref={playersRef} className={`players${actions ? ' with-actions' : ''}${ledgerFull ? ' ledger-full' : ''}`} aria-label="Session players"><div className="ledger-head" aria-hidden="true"><span>Player</span><span>Bought in</span><span>Cashed out</span><span>{mode === 'hourly' ? 'Per hour' : mode === 'blinds' ? 'BB' : 'Net'}</span>{actions && <span />}</div>{state.players.map(player => {
-        const { lastBuy } = moneyOptions(state.entries, player.id);
-        const balance = BigInt(player.balance_minor);
-        const fallback = `${crowded.split(' ').includes(player.id) ? ' amount-below' : ''}${stacked ? ' actions-below' : ''}`;
-        const cashedOut = player.state === 'cashed_out';
-        const refit = `${textHeight}${fallback}${ledgerFull ? ' full' : ''}`;
-        const name = label(player);
-        const content = <>
-          <span className="player-name">
-            <strong title={name}>{name}</strong>
-            <span className="player-state">
-              <span className="player-status" data-testid={!cashedOut ? `result-${player.id}` : undefined}>
-                {player.state === 'seated' ? 'Not bought in' : player.state === 'playing' ? 'Playing' : 'Cashed out'}
-              </span>
-              {balance !== 0n ? <FitText className={`player-balance ${balance > 0n ? 'owe' : 'owed'}`} text={balanceText(player, currency)} refit={refit} />
-                : player.state !== 'seated' && <StatusText>Paid up</StatusText>}
-            </span>
-          </span>
-          <span className="ledger-cell ledger-in">{player.state !== 'seated' && <><span className="sr-only">Bought in </span><span className="money-value">{money(player.bought_in_minor, currency)}</span></>}</span>
-          <span className="ledger-cell ledger-out">{returned.has(player.id) && <><span className="sr-only">Cashed out </span><span className="money-value">{money(player.cashed_out_minor, currency)}</span></>}</span>
-          <span className="player-detail">
-            {cashedOut ? <span className="player-position-wrap">
-              {mode === 'total' && <span className="position-label">Net </span>}
-              <FitText className="money-value player-position" testId={`result-${player.id}`} text={resultText(player, currency, mode)} refit={refit} />
-            </span> : player.state === 'playing' && <span className="player-position-wrap bought">
-              <span className="position-label" aria-hidden="true">In </span><span className="sr-only">Bought </span>
-              <FitText className="money-value player-position" text={money(player.bought_in_minor, currency)} refit={refit} />
-            </span>}
-          </span>
-        </>;
-        const controls = actions && <div className="player-actions flat-row-actions">
-          {player.state === 'seated' ? <button data-testid={`buy-in-${player.id}`} aria-label={`Buy-in for ${name}`} onClick={() => open({ kind: 'money', player: player.id })}>Buy-in</button>
-            : player.state === 'playing' ? <>
-              <button data-testid={`cash-out-${player.id}`} aria-label={`Cash out ${name}`} onClick={() => open({ kind: 'cash_out', player: player.id })}>Cash out</button>
-              {lastBuy && <button data-testid={`repeat-buy-in-${player.id}`} aria-label={`Repeat last buy-in for ${name}`} title={`Rebuy ${money(lastBuy, currency)}`} onClick={() => open({ kind: 'money', player: player.id, amount: lastBuy })}>Rebuy</button>}
-            </> : balance !== 0n ? <button data-testid={`settle-${player.id}`} aria-label={`Settle ${name}`} onClick={() => open({ kind: balance < 0n ? 'payment_out' : 'payment_in', player: player.id, amount: String(balance < 0n ? -balance : balance) })}>Settle</button>
-            : <button aria-label={`Re-enter ${name}`} onClick={() => open({ kind: 'money', player: player.id })}>Re-enter</button>}
-        </div>;
-        return viewer ? <div className={`player-card${fallback}`} data-player={player.id} key={player.id}><div data-testid={`player-${player.id}`} className="player-row">{content}</div></div> : <div className={`player-card${fallback}`} data-player={player.id} key={player.id}><button data-testid={`player-${player.id}`} className="player-row" onClick={() => open({ kind: 'player', player: player.id })}>{content}</button>{controls}</div>;
-      })}</section>
+      <section ref={playersRef} className={`players${actions ? ' with-actions' : ''}${ledgerFull ? ' ledger-full' : ''}`} aria-label="Session players"><div className="ledger-head" aria-hidden="true"><span>Player</span><span>Bought in</span><span>Cashed out</span><span>{mode === 'hourly' ? 'Per hour' : mode === 'blinds' ? 'BB' : 'Net'}</span>{actions && <span />}</div>{playerRows.map(({ player, name, lastBuy, resultLabel, returned: hasReturned }) => (
+        <PlayerCard
+          key={player.id}
+          id={player.id}
+          name={name}
+          status={player.state}
+          boughtIn={player.bought_in_minor}
+          cashedOut={player.cashed_out_minor}
+          balance={player.balance_minor}
+          resultLabel={resultLabel}
+          lastBuy={lastBuy}
+          returned={hasReturned}
+          currency={currency}
+          mode={mode}
+          actions={actions}
+          viewer={viewer}
+          amountBelow={crowdedSet.has(player.id)}
+          actionsBelow={actionsBelow}
+          ledgerFull={ledgerFull}
+          textHeight={textHeight}
+          onOpen={open}
+        />
+      ))}</section>
       {!state.entries.length && settings.status === 'open' && <p className="first-buy-hint">
         {viewer ? 'Waiting for the first buy-in.' : settings.started_at ? 'Choose a player for the first buy-in.' : 'Tap Buy-in beside a player to start the timer automatically.'}
       </p>}
@@ -250,7 +333,10 @@ export const SessionView = memo(function SessionView({ state, viewer = false, ta
 });
 const entryTimeFormat = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
 type EntryMark = 'live' | 'void' | 'hidden' | 'deleted' | 'removed' | 'voided';
+const entryMarksCache = new WeakMap<LedgerEntry[], (entry: LedgerEntry) => EntryMark>();
 export function entryMarks(entries: LedgerEntry[]) {
+  const cached = entryMarksCache.get(entries);
+  if (cached) return cached;
   const byId = new Map<string, LedgerEntry>();
   const voids = new Map<string, LedgerEntry>();
   const restored = new Set<string>();
@@ -276,7 +362,7 @@ export function entryMarks(entries: LedgerEntry[]) {
     }
     return false;
   };
-  return (entry: LedgerEntry): EntryMark => {
+  const mark = (entry: LedgerEntry): EntryMark => {
     if (entry.voids_entry_id) {
       const original = byId.get(entry.voids_entry_id);
       return original && !entry.removal_id && replaced(original, entry) ? 'void' : 'hidden';
@@ -287,36 +373,106 @@ export function entryMarks(entries: LedgerEntry[]) {
     if (restored.has(entry.id)) return 'hidden';
     return row.removal_id ? 'removed' : 'deleted';
   };
+  entryMarksCache.set(entries, mark);
+  return mark;
 }
 const markLabels: Partial<Record<EntryMark, string>> = { deleted: 'Deleted', removed: 'Removed', voided: 'Voided' };
+type ActivityRowProps = {
+  id: string;
+  playerId: string;
+  kind: LedgerEntry['kind'];
+  amountMinor: string;
+  method: PaymentMethod | null;
+  occurredAt: string | null;
+  note: string | null;
+  status: EntryMark;
+  name: string | undefined;
+  currency: string;
+  onlyPlayer: boolean;
+  writable: boolean;
+  deleting: boolean;
+  seated: boolean;
+  onOpen: (sheet: SheetState) => void;
+};
+const ActivityRow = memo(function ActivityRow({
+  id,
+  playerId,
+  kind,
+  amountMinor,
+  method,
+  occurredAt,
+  note,
+  status,
+  name,
+  currency,
+  onlyPlayer,
+  writable,
+  deleting,
+  seated,
+  onOpen,
+}: ActivityRowProps) {
+  const cancelled = !!markLabels[status];
+  const amount = money(amountMinor, currency);
+  const shownAmount = kind === 'payment_in' ? `+${amount}` : kind === 'payment_out' ? `−${amount}` : amount;
+  const methodText = method ? methodLabel(method) : null;
+  const label = [status === 'void' ? `Void · ${entryLabels[kind]}` : entryLabels[kind], methodText].filter(Boolean).join('\u00a0·\u00a0');
+  const statusText = markLabels[status] ?? (deleting ? 'Delete pending' : null);
+  const time = occurredAt === null ? 'Time unavailable' : entryTimeFormat.format(new Date(occurredAt));
+  const spoken = (verb: string) => [`${verb} ${entryLabels[kind]} ${amount}`, name, methodText, time, note].filter(Boolean).join('\u00a0·\u00a0');
+  const editable = writable && status === 'live' && !deleting;
+  const awaiting = writable && status === 'live' && deleting;
+  const restorable = writable && status === 'deleted' && seated;
+  const cashTone = cancelled || status === 'void' ? '' : kind === 'payment_in' ? ' entry-in entry-cash' : kind === 'payment_out' ? ' entry-out entry-cash' : '';
+  const wideAmount = shownAmount.length > 12;
+  const body = <><span className="entry-main"><span className={`entry-title${cancelled ? ' voided' : ''}`}>{!onlyPlayer && name && <><strong className="entry-player">{name}</strong><span className="entry-separator"> · </span></>}<span className="entry-label">{label}</span></span><small>{time}{note ? ` · ${note}` : ''}</small></span><span className="entry-side" data-full={wideAmount || undefined}><FitText as="strong" className={`money-value entry-amount${cancelled ? ' voided' : cashTone}`} text={shownAmount} />{statusText && <span className={`entry-status${cancelled ? ` entry-tag tag-${status}` : ''}`}>{statusText}{restorable && <span className="entry-restore"> · Restore</span>}</span>}</span></>;
+  // Keep interactive delete/restore states on the same <button> node so closing the sheet returns focus to this row.
+  return <li data-testid={`entry-${id}`} className={cancelled ? 'is-voided' : undefined}>{editable ? <button type="button" className="entry-row" aria-label={spoken('Correct')} onClick={() => onOpen({ kind: 'correction', entry: id, player: playerId })}>{body}</button> : restorable ? <button type="button" className="entry-row" aria-label={spoken('Deleted')} onClick={() => onOpen({ kind: 'restore-entry', entry: id, player: playerId })}>{body}</button> : awaiting ? <button type="button" className="entry-row" aria-disabled="true" aria-label={spoken('Delete pending')} onClick={event => event.preventDefault()}>{body}</button> : <div className="entry-row">{body}</div>}</li>;
+});
 export const Activity = memo(function Activity({ state, onlyPlayer }: { state: SessionState; onlyPlayer?: string }) {
-  const { banker, open, pending } = useClient();
-  const mark = entryMarks(state.entries);
-  const deleting = new Set(pending.filter(item => item.session_id === state.session.id).flatMap(item => { const match = /\/entries\/([^/]+)\/void$/.exec(item.path); return match ? [match[1]!] : []; }));
-  const names = new Map([...state.players, ...(state.removed_players ?? [])].map(player => [player.id, player.display_name]));
-  const seatedIds = new Set(state.players.map(player => player.id));
-  const rows = state.entries.filter(entry => (!onlyPlayer || entry.player_id === onlyPlayer) && mark(entry) !== 'hidden');
+  const { banker, open } = useClientActions();
+  const deleting = useClientPendingVoids(state.session.id);
+  const { rows, names, seatedIds } = useMemo(() => {
+    const mark = entryMarks(state.entries);
+    const names = new Map<string, string>();
+    const seatedIds = new Set<string>();
+    for (const player of state.players) {
+      names.set(player.id, player.display_name);
+      seatedIds.add(player.id);
+    }
+    for (const player of state.removed_players ?? []) names.set(player.id, player.display_name);
+    const rows: { entry: LedgerEntry; status: EntryMark }[] = [];
+    for (let i = 0; i < state.entries.length; i++) {
+      const entry = state.entries[i]!;
+      if (onlyPlayer && entry.player_id !== onlyPlayer) continue;
+      const status = mark(entry);
+      if (status !== 'hidden') rows.push({ entry, status });
+    }
+    return { rows, names, seatedIds };
+  }, [state.entries, state.players, state.removed_players, onlyPlayer]);
   if (!rows.length) return null;
   const writable = !!banker && state.session.status === 'open';
-  return <section className="activity" data-testid="activity"><header className="activity-heading"><h2>{onlyPlayer ? 'Timeline' : 'Activity'}</h2><p className="activity-order" data-testid="activity-order">Newest recorded first</p></header><ul className="entry-list">{rows.map(entry => {
-    const status = mark(entry);
-    const cancelled = !!markLabels[status];
-    const name = names.get(entry.player_id);
-    const amount = money(entry.amount_minor, state.session.currency);
-    const shownAmount = entry.kind === 'payment_in' ? `+${amount}` : entry.kind === 'payment_out' ? `−${amount}` : amount;
-    const label = [status === 'void' ? `Void · ${entryLabels[entry.kind]}` : entryLabels[entry.kind], entry.method ? methodLabel(entry.method) : null].filter(Boolean).join(' · ');
-    const statusText = markLabels[status] ?? (deleting.has(entry.id) ? 'Delete pending' : null);
-    const time = entry.occurred_at === null ? 'Time unavailable' : entryTimeFormat.format(new Date(entry.occurred_at));
-    const spoken = (verb: string) => [`${verb} ${entryLabels[entry.kind]} ${amount}`, name, entry.method ? methodLabel(entry.method) : null, time, entry.note].filter(Boolean).join(' · ');
-    const editable = writable && status === 'live' && !deleting.has(entry.id);
-    const awaiting = writable && status === 'live' && deleting.has(entry.id);
-    const restorable = writable && status === 'deleted' && seatedIds.has(entry.player_id);
-    const cashTone = cancelled || status === 'void' ? '' : entry.kind === 'payment_in' ? ' entry-in entry-cash' : entry.kind === 'payment_out' ? ' entry-out entry-cash' : '';
-    const wideAmount = shownAmount.length > 12;
-    const body = <><span className="entry-main"><span className={`entry-title${cancelled ? ' voided' : ''}`}>{!onlyPlayer && name && <><strong className="entry-player">{name}</strong><span className="entry-separator"> · </span></>}<span className="entry-label">{label}</span></span><small>{time}{entry.note ? ` · ${entry.note}` : ''}</small></span><span className="entry-side" data-full={wideAmount || undefined}><FitText as="strong" className={`money-value entry-amount${cancelled ? ' voided' : cashTone}`} text={shownAmount} />{statusText && <span className={`entry-status${cancelled ? ` entry-tag tag-${status}` : ''}`}>{statusText}{restorable && <span className="entry-restore"> · Restore</span>}</span>}</span></>;
-    // Keep interactive delete/restore states on the same <button> node so closing the sheet returns focus to this row.
-    return <li key={entry.id} data-testid={`entry-${entry.id}`} className={cancelled ? 'is-voided' : undefined}>{editable ? <button type="button" className="entry-row" aria-label={spoken('Correct')} onClick={() => open({ kind: 'correction', entry: entry.id, player: entry.player_id })}>{body}</button> : restorable ? <button type="button" className="entry-row" aria-label={spoken('Deleted')} onClick={() => open({ kind: 'restore-entry', entry: entry.id, player: entry.player_id })}>{body}</button> : awaiting ? <button type="button" className="entry-row" aria-disabled="true" aria-label={spoken('Delete pending')} onClick={event => event.preventDefault()}>{body}</button> : <div className="entry-row">{body}</div>}</li>;
-  })}</ul></section>;
+  const currency = state.session.currency;
+  const isFiltered = Boolean(onlyPlayer);
+  return <section className="activity" data-testid="activity"><header className="activity-heading"><h2>{onlyPlayer ? 'Timeline' : 'Activity'}</h2><p className="activity-order" data-testid="activity-order">Newest recorded first</p></header><ul className="entry-list">{rows.map(({ entry, status }) => (
+    <ActivityRow
+      key={entry.id}
+      id={entry.id}
+      playerId={entry.player_id}
+      kind={entry.kind}
+      amountMinor={entry.amount_minor}
+      method={entry.method}
+      occurredAt={entry.occurred_at}
+      note={entry.note}
+      status={status}
+      name={names.get(entry.player_id)}
+      currency={currency}
+      onlyPlayer={isFiltered}
+      writable={writable}
+      deleting={deleting.has(entry.id)}
+      seated={seatedIds.has(entry.player_id)}
+      onOpen={open}
+    />
+  ))}</ul></section>;
 });
 export function PlayerSheet({ playerId }: { playerId: string }) {
   const { state, open } = useClient();
@@ -434,8 +590,9 @@ function RemovePlayer({ playerId }: { playerId: string }) {
     onConfirm={() => { void remove(); }}
   /> : <button ref={trigger} type="button" className="quiet-danger" onClick={() => setConfirming(true)}>Remove from game</button>;
 }
-export function RemovedPlayers({ state }: { state: SessionState }) {
-  const { banker, mutate, notify, online, recoverFocus } = useClient();
+export const RemovedPlayers = memo(function RemovedPlayers({ state }: { state: SessionState }) {
+  const { banker, mutate, notify, recoverFocus } = useClientActions();
+  const online = useClientOnline();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState('');
   useFormBusy(busy !== null);
@@ -476,7 +633,7 @@ export function RemovedPlayers({ state }: { state: SessionState }) {
     disabledReason={disabledReason}
     error={error}
   />;
-}
+});
 type MoneyDraft = { op_id: string; amount: string; paid_now: boolean; method: PaymentMethod; occurred_at: string; note: string; kind: EntryKind; __recovered_occurred_at?: string | null };
 function usePrefilledTap(input: RefObject<HTMLInputElement | null>, initial: string, replace: (value: string) => void) {
   const stage = useRef<'fresh' | 'tapped' | 'edited'>(initial !== '' ? 'fresh' : 'edited');
