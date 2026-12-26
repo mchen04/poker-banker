@@ -1,7 +1,7 @@
 import { Activity, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { currentTableScroll, rememberTableScroll, setAppSheetOpen } from './scroll';
 import type { SessionState } from '../domain/session';
-import { bankerClient, beginReadCacheFetch, blockBankerWork, clearBankerData, clearBankerMirror, clearBankerSnapshots, clearStoredBanker, commitReadCacheFetch, deleteSnapshot, discoverAccount, discardItem, draftKey, draftSaveFailed, enqueuedAt, evictSessionFromCache, hydrateBankerMirror, isDraftSubmissionInFlight, isMirrorHydrated, isProvenNotApplied, normalizeSessionSummary, outboxUncertain, invalidateBankerWork, listDeletedSessions, listOutbox, listRecoveredDrafts, listSubmittedDrafts, listSnapshots, peekBankerWork, peekOutbox, peekRecoveredDrafts, peekSnapshot, peekSubmittedDrafts, pendingNoticeDelay, pollSession, prefetchBankerCaches, readBankerWork, readDraft, readSnapshot, replaySubmittedDraft, requestPersistence, resumeBankerWork, retryItem, seedSessionsFromBootstrap, SESSIONS_CACHE_KEY, storeSnapshot, storedBankerId, syncOutbox, syncSessionStateToCache, verifyBankerWork, warmStorage, type AccountSessions, type Banker, type BankerWork, type DraftCursor, type OutboxItem, type SubmittedDraft } from './data';
+import { bankerClient, beginReadCacheFetch, blockBankerWork, clearBankerData, clearBankerMirror, clearBankerSnapshots, clearStoredBanker, commitReadCacheFetch, deleteSnapshot, discoverAccount, discardItem, draftKey, draftSaveFailed, enqueuedAt, evictSessionFromCache, hydrateBankerMirror, isDraftSubmissionInFlight, isMirrorHydrated, isProvenNotApplied, normalizeSessionSummary, outboxUncertain, invalidateBankerWork, listDeletedSessions, listOutbox, listRecoveredDrafts, listSubmittedDrafts, listSnapshots, patchPlayersCacheOnRestore, patchRenamedPlayer, peekBankerWork, peekOutbox, peekRecoveredDrafts, peekSnapshot, peekSubmittedDrafts, pendingNoticeDelay, pollSession, prefetchBankerCaches, readBankerWork, readDraft, readSnapshot, renamePlayerInSessionState, replaySubmittedDraft, requestPersistence, resumeBankerWork, retryItem, seedSessionsFromBootstrap, SESSIONS_CACHE_KEY, storeSnapshot, storedBankerId, syncOutbox, syncSessionStateToCache, verifyBankerWork, warmStorage, type AccountSessions, type Banker, type BankerWork, type DraftCursor, type MinimalPlayer, type OutboxItem, type SubmittedDraft } from './data';
 import { TableNavigation, useShellClearance } from './views/Navigation';
 import { usePwaUpdate } from './pwa';
 import { createSessionRefresh } from './session-refresh';
@@ -94,10 +94,14 @@ export function App() {
   const [visitedAsk, setVisitedAsk] = useState(false);
   const [visitedPlayers, setVisitedPlayers] = useState(false);
   const initialAskRoute = useRef(!viewerToken && /^\/ask\/?$/.test(location.pathname));
+  const tableVisibleRef = useRef(Boolean(viewerToken) || screen === 'workspace');
+  tableVisibleRef.current = Boolean(viewerToken) || screen === 'workspace';
+  const sessionRefresher = useRef<ReturnType<typeof createSessionRefresh> | null>(null);
   function showTab(next: typeof screen) {
     if (next === 'ask' && !askAllowed) return;
     if (next === screen) return;
     initialAskRoute.current = false;
+    tableVisibleRef.current = Boolean(viewerToken) || next === 'workspace';
     cancelSheetCloseRestore();
     tabScroll.current[screen] = currentTableScroll();
     if (next === 'sessions') {
@@ -633,7 +637,7 @@ export function App() {
   useEffect(() => {
     if (loggingOut || accountChanged || (!viewerToken && (!banker || !sessionId || !client))) return;
     let active = true;
-    const visible = () => document.visibilityState !== 'hidden';
+    const visible = () => document.visibilityState !== 'hidden' && (Boolean(viewerToken) || tableVisibleRef.current);
     const generation = epoch.current;
     const isCurrent = () => active && epoch.current === generation && (!!viewerToken || activeBanker.current?.id === banker?.id);
     const path = viewerToken ? `/api/view/${viewerToken}` : `/api/sessions/${sessionId}`;
@@ -695,6 +699,7 @@ export function App() {
         }
       },
     });
+    sessionRefresher.current = refresher;
     sessionRetry.current = () => {
       if (!isCurrent()) return;
       setSessionError(''); setSessionErrorKind('');
@@ -719,8 +724,33 @@ export function App() {
     window.addEventListener('pb-session-stale', onStale);
     window.addEventListener('pb-snapshot', syncSnapshot);
     document.addEventListener('visibilitychange', onLifecycle);
-    return () => { active = false; sessionRetry.current = null; clearInterval(timer); for (const event of ['pageshow', 'focus', 'online']) window.removeEventListener(event, onLifecycle); window.removeEventListener('offline', onOffline); window.removeEventListener('pb-session-stale', onStale); window.removeEventListener('pb-snapshot', syncSnapshot); document.removeEventListener('visibilitychange', onLifecycle); };
+    return () => { active = false; if (sessionRefresher.current === refresher) sessionRefresher.current = null; sessionRetry.current = null; clearInterval(timer); for (const event of ['pageshow', 'focus', 'online']) window.removeEventListener(event, onLifecycle); window.removeEventListener('offline', onOffline); window.removeEventListener('pb-session-stale', onStale); window.removeEventListener('pb-snapshot', syncSnapshot); document.removeEventListener('visibilitychange', onLifecycle); };
   }, [banker, client, sessionId, loggingOut, accountChanged, update, resetAuth]);
+  const wasTableVisible = useRef(Boolean(viewerToken) || screen === 'workspace');
+  useEffect(() => {
+    const active = Boolean(viewerToken) || screen === 'workspace';
+    tableVisibleRef.current = active;
+    if (!active) {
+      sessionRefresher.current?.resetLifecycle();
+    } else if (!wasTableVisible.current) {
+      sessionRefresher.current?.poll();
+    }
+    wasTableVisible.current = active;
+  }, [screen]);
+  useEffect(() => {
+    if (viewerToken) return;
+    const onRenamed = (event: Event) => {
+      const detail = (event as CustomEvent<{ bankerId?: string; player?: MinimalPlayer }> | undefined)?.detail;
+      if (!detail?.player || !detail.bankerId || detail.bankerId !== activeBanker.current?.id) return;
+      const renamed = current.current ? renamePlayerInSessionState(current.current, detail.player) : null;
+      if (renamed) {
+        current.current = renamed;
+        setState(renamed);
+      }
+    };
+    window.addEventListener('pb-player-renamed', onRenamed);
+    return () => window.removeEventListener('pb-player-renamed', onRenamed);
+  }, []);
   function choose(id: string | null, carried?: string) {
     if (carried && (id !== chosen.current || screen !== 'workspace')) carryNotice.current = true;
     if (id !== chosen.current) tabScroll.current.workspace = 0;
@@ -791,6 +821,10 @@ export function App() {
       } else if (undo.reopen) {
         requestFocus({ selectors: ['button[aria-label="Switch session"]', 'main'], waitSession: undo.reopen, waitScreen: 'workspace', fromNotice: true });
       } else if (rosterMatch) {
+        const restoredPlayer = result && typeof result === 'object' && 'player' in result
+          ? (result as { player?: MinimalPlayer }).player
+          : undefined;
+        if (restoredPlayer?.id && restoredPlayer.display_name) patchPlayersCacheOnRestore(undo.bankerId, restoredPlayer);
         clearDirectOpPrefix(`${undo.bankerId}:player-restore:${rosterMatch[1]}:`);
         requestFocus({ selectors: [`[data-testid="roster-player-${rosterMatch[1]}"]`, '.players-search input', 'main'], fromNotice: true });
       }
@@ -858,6 +892,9 @@ export function App() {
         } else {
           update(saved, true, true);
         }
+      } else if (form.form === 'rename' && result && typeof result === 'object' && 'player' in result) {
+        const renamed = (result as { player?: MinimalPlayer }).player;
+        if (renamed?.id && renamed.display_name) void patchRenamedPlayer(account, renamed);
       }
       setFormsRevision(value => value + 1);
       notify('Saved form confirmed');

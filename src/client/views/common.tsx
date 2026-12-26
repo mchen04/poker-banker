@@ -61,14 +61,17 @@ export function useFocusRefresh(enabled: boolean, onRefresh: () => void, cooldow
       lastTrigger = now;
       callback.current();
     };
+    const resetCooldown = () => { lastTrigger = -Infinity; };
     const onVisibility = () => {
-      if (document.visibilityState === 'hidden') lastTrigger = -Infinity;
+      if (document.visibilityState === 'hidden') resetCooldown();
       else trigger();
     };
     for (const type of ['focus', 'pageshow', 'online']) window.addEventListener(type, trigger);
+    window.addEventListener('blur', resetCooldown);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       for (const type of ['focus', 'pageshow', 'online']) window.removeEventListener(type, trigger);
+      window.removeEventListener('blur', resetCooldown);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [enabled, cooldownMs]);

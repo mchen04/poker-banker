@@ -1,8 +1,17 @@
-import type { SessionState } from '../domain/session';
+import type { PlayerState, SessionSettings, SessionState } from '../domain/session';
 
 export type CachedSessionSummary = { id: string; name: string; played_on: string; currency: string; status: string; revision: string };
 export type CachedSessionsPage = { sessions: CachedSessionSummary[]; next: string | null; nextKnown?: boolean };
 export type MinimalPlayer = { id: string; display_name: string };
+export type CachedCurrencyResult = { currency: string; result_minor: string };
+export type CachedOutstanding = { currency: string; owed_to_banker_minor: string; owed_by_banker_minor: string };
+export type CachedRosterPlayer = { id: string; display_name: string; cumulative: CachedCurrencyResult[]; outstanding: CachedOutstanding[] };
+export type CachedPlayerHistory = {
+  player: { id: string; display_name: string };
+  cumulative: CachedCurrencyResult[];
+  outstanding: CachedOutstanding[];
+  sessions: { session: SessionSettings; player: PlayerState; has_entries: boolean }[];
+};
 export type SessionSuggestions = { locations: string[]; games: string[] };
 
 export const SESSIONS_CACHE_KEY = 'sessions';
@@ -13,7 +22,7 @@ export const PLAYERS_ROSTER_CACHE_KEY = 'players-roster';
 export const playerReportCacheKey = (playerId: string) => `player-report:${playerId}`;
 
 export type ReadCacheFetchToken = { readonly bankerId: string; readonly resource: string; readonly epoch: number; readonly seq: number };
-export type ReadCacheBroadcast = { banker: string; cleared?: boolean; resource?: string; value?: unknown; updatedAt?: number };
+export type ReadCacheBroadcast = { banker: string; cleared?: boolean; deleted?: boolean; resource?: string; value?: unknown; updatedAt?: number };
 
 type CacheRecord = { key: string; banker_id: string; resource: string; value: unknown; updated_at: number };
 type MemoryEntry = { value: unknown; serialized: string; updatedAt: number; commitSeq: number; fromNetwork: boolean; persisted: boolean };
@@ -47,6 +56,17 @@ export const normalizeSessionSummary = (item: CachedSessionSummary): CachedSessi
 });
 export const normalizeMinimalPlayers = (players: readonly MinimalPlayer[]): MinimalPlayer[] =>
   players.map(player => ({ id: player.id, display_name: player.display_name }));
+export const normalizeRosterPlayers = (players: readonly CachedRosterPlayer[]): CachedRosterPlayer[] =>
+  players.map(player => ({
+    id: player.id,
+    display_name: player.display_name,
+    cumulative: player.cumulative.map(item => ({ currency: item.currency, result_minor: item.result_minor })),
+    outstanding: player.outstanding.map(item => ({
+      currency: item.currency,
+      owed_to_banker_minor: item.owed_to_banker_minor,
+      owed_by_banker_minor: item.owed_by_banker_minor,
+    })),
+  }));
 
 function mergeSessionSummary(existing: CachedSessionSummary | undefined, incoming: CachedSessionSummary): CachedSessionSummary {
   const clean = normalizeSessionSummary(incoming);
@@ -64,7 +84,7 @@ function getOrCreateCache(bankerId: string): BankerReadCache {
   return cache;
 }
 
-function dispatchCacheEvent(detail: { banker: string; resource?: string; cleared?: boolean; hydrated?: boolean; remote?: boolean }): void {
+function dispatchCacheEvent(detail: { banker: string; resource?: string; cleared?: boolean; deleted?: boolean; hydrated?: boolean; remote?: boolean }): void {
   if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
   window.dispatchEvent(typeof CustomEvent === 'function' ? new CustomEvent('pb-cache', { detail }) : new Event('pb-cache'));
 }
@@ -242,6 +262,38 @@ export function patchReadCache<T>(
   return writeReadCache(bankerId, resource, next, { bumpWatermark: options?.bumpWatermark });
 }
 
+async function deletePersistedCacheEntry(bankerId: string, epoch: number, resource: string, deletedAt: number): Promise<void> {
+  const db = await openCacheDb();
+  const activeEntry = caches.get(bankerId)?.entries.get(resource);
+  if (!db || host.epoch(bankerId) !== epoch || host.isBlocked(bankerId) || (activeEntry && activeEntry.updatedAt >= deletedAt)) return;
+  try {
+    const tx = db.transaction(CACHE_STORE, 'readwrite');
+    const done = idbComplete(tx);
+    const store = tx.objectStore(CACHE_STORE);
+    const key = readCacheKey(bankerId, resource);
+    const existing = await idbReq(store.get(key)) as CacheRecord | undefined;
+    const latestEntry = caches.get(bankerId)?.entries.get(resource);
+    if (host.epoch(bankerId) !== epoch || host.isBlocked(bankerId) || (latestEntry && latestEntry.updatedAt >= deletedAt) || (existing && typeof existing.updated_at === 'number' && existing.updated_at > deletedAt)) {
+      await done;
+      return;
+    }
+    store.delete(key);
+    await done;
+  } catch {}
+}
+
+export function deleteReadCache(bankerId: string, resource: string, options?: { broadcast?: boolean }): void {
+  if (!bankerId || host.isBlocked(bankerId)) return;
+  const cache = getOrCreateCache(bankerId);
+  const seq = ++globalSeq;
+  const updatedAt = nextTimestamp();
+  cache.watermarks.set(resource, seq);
+  const existed = cache.entries.delete(resource);
+  void deletePersistedCacheEntry(bankerId, host.epoch(bankerId), resource, updatedAt);
+  if (options?.broadcast !== false) host.broadcast({ banker: bankerId, resource, deleted: true, updatedAt });
+  if (existed) dispatchCacheEvent({ banker: bankerId, resource, deleted: true });
+}
+
 export function applyReadCacheBroadcast(message: ReadCacheBroadcast): void {
   if (!message?.banker) return;
   if (message.cleared) {
@@ -255,6 +307,12 @@ export function applyReadCacheBroadcast(message: ReadCacheBroadcast): void {
   const incomingAt = typeof message.updatedAt === 'number' ? message.updatedAt : 0;
   const existing = cache.entries.get(message.resource);
   if (existing && existing.updatedAt >= incomingAt) return;
+  if (message.deleted) {
+    cache.watermarks.set(message.resource, ++globalSeq);
+    cache.entries.delete(message.resource);
+    dispatchCacheEvent({ banker: message.banker, resource: message.resource, deleted: true, remote: true });
+    return;
+  }
   let serialized: string;
   try { serialized = JSON.stringify(message.value); }
   catch { return; }
@@ -349,6 +407,36 @@ export function syncSessionStateToCache(bankerId: string, state: SessionState, o
       }
       return changed ? [...byId.values()].sort(byPlayerNameKey) : existing;
     }, patchOptions);
+    patchReadCache<CachedRosterPlayer[]>(bankerId, PLAYERS_ROSTER_CACHE_KEY, existing => {
+      if (!existing) return undefined;
+      const byId = new Map(existing.map(player => [player.id, player]));
+      let changed = false;
+      for (const player of state.players) {
+        const prior = byId.get(player.id);
+        if (!prior) {
+          byId.set(player.id, { id: player.id, display_name: player.display_name, cumulative: [], outstanding: [] });
+          changed = true;
+        } else if (prior.display_name !== player.display_name) {
+          byId.set(player.id, { ...prior, display_name: player.display_name });
+          changed = true;
+        }
+      }
+      return changed ? [...byId.values()].sort(byPlayerNameKey) : existing;
+    }, patchOptions);
+    for (const player of state.players) {
+      patchReadCache<CachedPlayerHistory>(bankerId, playerReportCacheKey(player.id), existing => {
+        if (!existing || existing.player.display_name === player.display_name) return existing;
+        return { ...existing, player: { ...existing.player, display_name: player.display_name } };
+      }, patchOptions);
+    }
+  }
+  if (options?.fromMutation) {
+    // Reject in-flight pre-mutation roster/report reads so older balances cannot overwrite post-mutation refreshes.
+    const cache = getOrCreateCache(bankerId);
+    cache.watermarks.set(PLAYERS_ROSTER_CACHE_KEY, ++globalSeq);
+    for (const player of [...state.players, ...(state.removed_players ?? [])]) {
+      cache.watermarks.set(playerReportCacheKey(player.id), ++globalSeq);
+    }
   }
   if (!deleted && (state.session.location || state.session.game)) {
     patchReadCache<SessionSuggestions>(bankerId, SUGGESTIONS_CACHE_KEY, existing => {
@@ -389,6 +477,51 @@ export function patchMinimalRosterPlayer(bankerId: string, action: { kind: 'upse
   }, { invalidateIfMissing: true });
 }
 
+export function patchPlayersCacheOnRename(bankerId: string, player: MinimalPlayer): void {
+  if (!bankerId || host.isBlocked(bankerId)) return;
+  patchMinimalRosterPlayer(bankerId, { kind: 'upsert', player });
+  patchReadCache<CachedRosterPlayer[]>(bankerId, PLAYERS_ROSTER_CACHE_KEY, existing => {
+    if (!existing) return undefined;
+    let changed = false;
+    const next = existing.map(item => {
+      if (item.id !== player.id || item.display_name === player.display_name) return item;
+      changed = true;
+      return { ...item, display_name: player.display_name };
+    });
+    return changed ? next.sort(byPlayerNameKey) : existing;
+  }, { invalidateIfMissing: true });
+  patchReadCache<CachedPlayerHistory>(bankerId, playerReportCacheKey(player.id), existing => {
+    if (!existing || existing.player.display_name === player.display_name) return existing;
+    return { ...existing, player: { ...existing.player, display_name: player.display_name } };
+  }, { invalidateIfMissing: true });
+}
+
+export function patchPlayersCacheOnDelete(bankerId: string, playerId: string): void {
+  if (!bankerId || host.isBlocked(bankerId)) return;
+  patchMinimalRosterPlayer(bankerId, { kind: 'delete', id: playerId });
+  patchReadCache<CachedRosterPlayer[]>(bankerId, PLAYERS_ROSTER_CACHE_KEY, existing => {
+    if (!existing) return undefined;
+    const filtered = existing.filter(item => item.id !== playerId);
+    return filtered.length === existing.length ? existing : filtered;
+  }, { invalidateIfMissing: true });
+  deleteReadCache(bankerId, playerReportCacheKey(playerId));
+}
+
+export function patchPlayersCacheOnRestore(bankerId: string, player: MinimalPlayer): void {
+  if (!bankerId || host.isBlocked(bankerId)) return;
+  patchMinimalRosterPlayer(bankerId, { kind: 'upsert', player });
+  patchReadCache<CachedRosterPlayer[]>(bankerId, PLAYERS_ROSTER_CACHE_KEY, existing => {
+    if (!existing) return undefined;
+    const current = existing.find(item => item.id === player.id);
+    if (current) {
+      if (current.display_name === player.display_name) return existing;
+      return existing.map(item => item.id === player.id ? { ...item, display_name: player.display_name } : item).sort(byPlayerNameKey);
+    }
+    return [...existing, { id: player.id, display_name: player.display_name, cumulative: [], outstanding: [] }].sort(byPlayerNameKey);
+  }, { invalidateIfMissing: true });
+  getOrCreateCache(bankerId).watermarks.set(playerReportCacheKey(player.id), ++globalSeq);
+}
+
 export async function prefetchBankerCaches(bankerId: string, client: PrefetchClient, options?: { signal?: AbortSignal; force?: boolean }): Promise<void> {
   const signal = options?.signal;
   if (!bankerId || client.bankerId !== bankerId || !client.isCurrent() || host.isBlocked(bankerId)) return;
@@ -399,6 +532,7 @@ export async function prefetchBankerCaches(bankerId: string, client: PrefetchCli
   const sessionsToken = beginReadCacheFetch(bankerId, SESSIONS_CACHE_KEY);
   const openToken = beginReadCacheFetch(bankerId, OPEN_SESSIONS_CACHE_KEY);
   const rosterToken = beginReadCacheFetch(bankerId, ROSTER_MINIMAL_CACHE_KEY);
+  const playersToken = beginReadCacheFetch(bankerId, PLAYERS_ROSTER_CACHE_KEY);
   const suggestionsToken = beginReadCacheFetch(bankerId, SUGGESTIONS_CACHE_KEY);
 
   const loadSessions = client.api<{ sessions: CachedSessionSummary[]; next: string | null }>('/api/sessions?q=', 'GET', undefined, signal)
@@ -424,10 +558,14 @@ export async function prefetchBankerCaches(bankerId: string, client: PrefetchCli
     .then(result => { if (client.isCurrent()) commitReadCacheFetch(rosterToken, normalizeMinimalPlayers(result.players)); })
     .catch(() => {});
 
+  const loadPlayers = client.api<{ players: CachedRosterPlayer[] }>('/api/players?q=', 'GET', undefined, signal)
+    .then(result => { if (client.isCurrent()) commitReadCacheFetch(playersToken, normalizeRosterPlayers(result.players)); })
+    .catch(() => {});
+
   const loadSuggestions = client.api<SessionSuggestions>('/api/suggestions', 'GET', undefined, signal)
     .then(result => { if (client.isCurrent()) commitReadCacheFetch(suggestionsToken, { locations: [...result.locations], games: [...result.games] }); })
     .catch(() => {});
 
-  await Promise.allSettled([loadSessions, loadOpen, loadRoster, loadSuggestions]);
+  await Promise.allSettled([loadSessions, loadOpen, loadRoster, loadPlayers, loadSuggestions]);
   if (signal?.aborted && prefetchedEpochs.get(bankerId) === epoch) prefetchedEpochs.delete(bankerId);
 }

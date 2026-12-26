@@ -4,7 +4,7 @@ import type { Rational } from '../../domain/rational';
 import { formatRational, formatSquareRoot as formatSquareRootForReport } from '../../domain/rational';
 import type { PlayerState, SessionSettings } from '../../domain/session';
 import { currencyDecimal, duration, ErrorText, money, resultCurrencyDecimal, resultMoney, resultNumber, sessionLabel, useRevealError } from './common';
-import { Amount, ChevronLeftIcon, ChevronRightIcon, FieldGroup, FitText, FlatList, FlatRow, PlayerAvatar, ReadingField, ReadingSection, ReadingSurface, RowsSkeleton, StatusText, TrashIcon } from './ui';
+import { Amount, ChevronLeftIcon, ChevronRightIcon, EmptyState, FieldGroup, FitText, FlatList, FlatRow, PlayerAvatar, ReadingField, ReadingSection, ReadingSurface, RowsSkeleton, StatusText, TrashIcon } from './ui';
 
 export type CurrencyResult = { currency: string; result_minor: string };
 export type Outstanding = { currency: string; owed_to_banker_minor: string; owed_by_banker_minor: string };
@@ -147,6 +147,7 @@ export function PlayerReport({
   group,
   filters,
   error,
+  online = true,
   renameButtonRef,
   onBack,
   onRename,
@@ -163,6 +164,7 @@ export function PlayerReport({
   group: ReportGrouping;
   filters: ReportFilters;
   error: string;
+  online?: boolean;
   renameButtonRef?: RefObject<HTMLButtonElement | null>;
   onBack: () => void;
   onRename: () => void;
@@ -181,7 +183,7 @@ export function PlayerReport({
 
   return <div className="player-report">
     <ReadingSurface>
-      <header className="report-heading" data-testid="player-report" aria-busy={!history && !error}>
+      <header className="report-heading" data-testid="player-report" aria-busy={online && !history && !error}>
         <button type="button" className="icon-button" aria-label="Back to players" title="Back to players" onClick={onBack}><ChevronLeftIcon /></button>
         <div className="report-title">
           <PlayerAvatar name={shownName} />
@@ -192,11 +194,14 @@ export function PlayerReport({
           <button type="button" className="icon-button report-action danger" aria-label="Delete player" title="Delete player" disabled={!history} onClick={onDelete}><TrashIcon /></button>
         </div>
       </header>
+      {!online && history && <StatusText tone="warning" role="status">Offline · saved report on this device</StatusText>}
       {error && <div className="report-error">
         <ErrorText text={error} />
         {!history && <button type="button" className="text-button" onClick={onRetry}>Retry</button>}
       </div>}
-      {!history && !error && <RowsSkeleton rows={3} />}
+      {!history && !error && (online
+        ? <RowsSkeleton rows={3} />
+        : <EmptyState title="No saved copy on this device">Reconnect to load this player’s report.</EmptyState>)}
       {history && <>
         {(finalized || owing.length > 0) && <ReportTotals cumulative={history.cumulative} owing={owing} />}
         <ReadingSection

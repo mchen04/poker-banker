@@ -1,19 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { playerReport, type ReportGrouping, type ReportFilters } from '../../domain/report';
-import { draftKey, isProvenNotApplied, listDeletedPlayers, patchMinimalRosterPlayer, type DeletedPlayer } from '../data';
+import {
+  beginReadCacheFetch, commitReadCacheFetch, draftKey, isProvenNotApplied, listDeletedPlayers,
+  normalizeRosterPlayers, patchPlayersCacheOnDelete, patchPlayersCacheOnRestore, patchRenamedPlayer,
+  peekReadCache, playerReportCacheKey, PLAYERS_ROSTER_CACHE_KEY, type CachedRosterPlayer, type DeletedPlayer,
+} from '../data';
 import { useDebouncedSearch } from '../search';
-import { cancelSheetCloseRestore, DraftRecovery, ErrorText, money, resultMoney, Sheet, useClient, useDraft, useFormBusy, useRevealError } from './common';
+import { cancelSheetCloseRestore, DraftRecovery, ErrorText, money, resultMoney, Sheet, useClient, useDraft, useFocusRefresh, useFormBusy, useRevealError } from './common';
 import { clearDirectOpId, clearDirectOpPrefix, DestructiveBlocked, DestructiveConfirm, directFailureMessage, directOpId, recoverFocusNow, RecoveryDisclosure, unsettledSumNodes } from './Destructive';
 import { PlayerReport, ReportFilterForm, type CurrencyResult, type Outstanding, type PlayerHistory as History } from './PlayerReport';
 import { playerLabels } from './Seats';
 import { Amount, ChevronRightIcon, EmptyState, FieldGroup, FitText, PlayerAvatar, ReadingField, ReadingSurface, RowsSkeleton, SearchIcon, StatusText } from './ui';
 
-type Roster = { id: string; display_name: string; cumulative: CurrencyResult[]; outstanding: Outstanding[] };
+type Roster = CachedRosterPlayer;
 const nameKey = (value: string) => value.normalize('NFKC').toLowerCase();
 const byNameKey = (left: Roster, right: Roster) => nameKey(left.display_name).localeCompare(nameKey(right.display_name)) || left.id.localeCompare(right.id);
 export function PlayersScreen({ chooseSession, dialogChange }: { chooseSession: (id: string) => void; dialogChange: (open: boolean) => void }) {
   const { notify, client, banker, offerUndo, online } = useClient();
   const api = client!.api;
+  const bankerId = banker!.id;
   const [refresh, setRefresh] = useState(0);
   const [deleted, setDeleted] = useState<DeletedPlayer[]>([]);
   const [deletedNext, setDeletedNext] = useState<string | null>(null);
@@ -42,7 +47,7 @@ export function PlayersScreen({ chooseSession, dialogChange }: { chooseSession: 
     try {
       await api(`/api/players/${player.id}/restore`, 'POST', { op_id: opId });
       clearDirectOpId(opScope);
-      if (banker) patchMinimalRosterPlayer(banker.id, { kind: 'upsert', player: { id: player.id, display_name: player.display_name } });
+      patchPlayersCacheOnRestore(bankerId, { id: player.id, display_name: player.display_name });
       setDeleted(current => current.filter(item => item.id !== player.id));
       setRestoreFocus(player.id);
       setRefresh(value => value + 1);
@@ -53,20 +58,23 @@ export function PlayersScreen({ chooseSession, dialogChange }: { chooseSession: 
     }
     finally { setRestoring(null); }
   }
-  const [players, setPlayers] = useState<Roster[]>([]);
-  const [knownPlayers, setKnownPlayers] = useState<Roster[]>([]);
-  const [answeredSearch, setAnsweredSearch] = useState<string | null>(null);
-  const [loaded, setLoaded] = useState(false);
+  const initialRoster = peekReadCache<Roster[]>(bankerId, PLAYERS_ROSTER_CACHE_KEY);
+  const [players, setPlayers] = useState<Roster[]>(() => initialRoster ?? []);
+  const [knownPlayers, setKnownPlayers] = useState<Roster[]>(() => initialRoster ?? []);
+  const [answeredSearch, setAnsweredSearch] = useState<string | null>(() => initialRoster !== undefined ? '' : null);
+  const [loaded, setLoaded] = useState(() => initialRoster !== undefined);
   const [search, setSearch] = useState('');
   const settledSearch = useDebouncedSearch(search);
   const visiblePlayers = useMemo(() => {
-    if (search === settledSearch && answeredSearch === search) return players;
+    if (online && search === settledSearch && answeredSearch === search) return players;
     const needle = nameKey(search);
     return knownPlayers.filter(player => nameKey(player.display_name).includes(needle));
-  }, [answeredSearch, players, search, settledSearch, knownPlayers]);
+  }, [online, answeredSearch, players, search, settledSearch, knownPlayers]);
   const [selected, setSelected] = useState<string | null>(null);
   const [selectedName, setSelectedName] = useState('');
   const [history, setHistory] = useState<History | null>(null);
+  useFocusRefresh(online && !selected, () => setRefresh(value => value + 1));
+  useFocusRefresh(online && Boolean(selected), () => setRefresh(value => value + 1));
   const [group, setGroup] = useState<ReportGrouping>('overall');
   const [filters, setFilters] = useState<ReportFilters>({});
   const report = useMemo(() => history ? playerReport(history.sessions.map(item => ({
@@ -80,6 +88,7 @@ export function PlayersScreen({ chooseSession, dialogChange }: { chooseSession: 
   const [rosterError, setRosterError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const rosterGeneration = useRef(0);
+  const historyGeneration = useRef(0);
   const [historyError, setHistoryError] = useState('');
   const [historyAttempt, setHistoryAttempt] = useState(0);
   const [dialog, setDialog] = useState<'rename' | 'filter' | 'delete' | null>(null);
@@ -130,6 +139,7 @@ export function PlayersScreen({ chooseSession, dialogChange }: { chooseSession: 
       const goneId = staleDeletedPlayer.current;
       staleDeletedPlayer.current = null;
       returnFocus.current = null;
+      patchPlayersCacheOnDelete(bankerId, goneId);
       setDialog(null); dialogChange(false);
       setReturnToSearch(true); setSelected(null); setHistory(null); setError('');
       setKnownPlayers(current => current.filter(item => item.id !== goneId));
@@ -145,22 +155,73 @@ export function PlayersScreen({ chooseSession, dialogChange }: { chooseSession: 
   }
   useEffect(() => () => dialogChange(false), [dialogChange]);
   useEffect(() => {
+    const syncRosterFromCache = () => {
+      const cached = peekReadCache<Roster[]>(bankerId, PLAYERS_ROSTER_CACHE_KEY);
+      if (cached === undefined) return;
+      setKnownPlayers(cached);
+      if (search === '' && settledSearch === '') {
+        setPlayers(cached);
+        setAnsweredSearch('');
+      } else if (answeredSearch === settledSearch) {
+        const needle = nameKey(settledSearch);
+        setPlayers(cached.filter(player => nameKey(player.display_name).includes(needle)));
+      }
+      setLoaded(true);
+    };
+    const syncReportFromCache = () => {
+      if (!selected) return;
+      const cached = peekReadCache<History>(bankerId, playerReportCacheKey(selected));
+      if (cached) {
+        setHistory(cached);
+        setSelectedName(cached.player.display_name);
+        setHistoryError('');
+      }
+    };
+    syncRosterFromCache();
+    syncReportFromCache();
+    const onCache = (event: Event) => {
+      const detail = (event as CustomEvent<{ banker?: string; resource?: string; hydrated?: boolean; cleared?: boolean; deleted?: boolean }> | undefined)?.detail;
+      if (detail?.banker && detail.banker !== bankerId) return;
+      if (detail?.cleared) {
+        setPlayers([]);
+        setKnownPlayers([]);
+        setAnsweredSearch(null);
+        setLoaded(false);
+        setHistory(null);
+        return;
+      }
+      if (detail?.hydrated || detail?.resource === PLAYERS_ROSTER_CACHE_KEY) syncRosterFromCache();
+      if (selected && (detail?.hydrated || detail?.resource === playerReportCacheKey(selected))) syncReportFromCache();
+    };
+    window.addEventListener('pb-cache', onCache);
+    return () => window.removeEventListener('pb-cache', onCache);
+  }, [bankerId, search, settledSearch, answeredSearch, selected]);
+  useEffect(() => {
+    if (!online) {
+      setRosterError('');
+      return;
+    }
     let active = true;
     const generation = ++rosterGeneration.current;
     const controller = new AbortController();
+    const cacheToken = settledSearch === '' ? beginReadCacheFetch(bankerId, PLAYERS_ROSTER_CACHE_KEY) : null;
     setRosterError('');
     void api<{ players: Roster[] }>(
       `/api/players?q=${encodeURIComponent(settledSearch)}`, 'GET', undefined, controller.signal,
     ).then(result => {
       if (!active || !client!.isCurrent() || generation !== rosterGeneration.current) return;
-      if (banker) {
-        for (const player of result.players) clearDirectOpPrefix(`${banker.id}:player-restore:${player.id}:`);
+      for (const player of result.players) clearDirectOpPrefix(`${bankerId}:player-restore:${player.id}:`);
+      let resolved = result.players;
+      if (cacheToken) {
+        const clean = normalizeRosterPlayers(result.players);
+        const committed = commitReadCacheFetch(cacheToken, clean);
+        resolved = committed ? clean : (peekReadCache<Roster[]>(bankerId, PLAYERS_ROSTER_CACHE_KEY) ?? clean);
       }
-      setPlayers(result.players);
+      setPlayers(resolved);
       setAnsweredSearch(settledSearch);
       setKnownPlayers(current => {
-        if (!settledSearch) return result.players;
-        return [...new Map([...current, ...result.players].map(player => [player.id, player])).values()].sort(byNameKey);
+        if (!settledSearch) return resolved;
+        return [...new Map([...current, ...resolved].map(player => [player.id, player])).values()].sort(byNameKey);
       });
       setLoaded(true);
     }).catch(problem => {
@@ -168,7 +229,7 @@ export function PlayersScreen({ chooseSession, dialogChange }: { chooseSession: 
       setRosterError(problem instanceof Error ? problem.message : 'Could not load players');
     });
     return () => { active = false; controller.abort(); };
-  }, [api, client, settledSearch, refresh, attempt]);
+  }, [api, bankerId, client, online, settledSearch, refresh, attempt]);
   useEffect(() => {
     let active = true;
     if (!online) return;
@@ -182,35 +243,64 @@ export function PlayersScreen({ chooseSession, dialogChange }: { chooseSession: 
   }, [refresh, online]);
   useEffect(() => {
     if (!selected) return;
+    if (!online) {
+      setHistoryError('');
+      return;
+    }
     let active = true;
+    const generation = ++historyGeneration.current;
+    const controller = new AbortController();
+    const key = playerReportCacheKey(selected);
+    const cacheToken = beginReadCacheFetch(bankerId, key);
     setHistoryError('');
-    void api<History>(`/api/players/${selected}`)
-      .then(details => { if (active) setHistory(details); })
-      .catch(problem => { if (active) setHistoryError(problem instanceof Error ? problem.message : 'Could not load player report'); });
-    return () => { active = false; };
-  }, [selected, refresh, historyAttempt]);
+    void api<History>(`/api/players/${selected}`, 'GET', undefined, controller.signal)
+      .then(details => {
+        if (!active || !client!.isCurrent() || generation !== historyGeneration.current) return;
+        const committed = commitReadCacheFetch(cacheToken, details);
+        const resolved = committed ? details : (peekReadCache<History>(bankerId, key) ?? details);
+        setHistory(resolved);
+        setSelectedName(resolved.player.display_name);
+      })
+      .catch(problem => {
+        if (!active || !client!.isCurrent() || generation !== historyGeneration.current || controller.signal.aborted) return;
+        setHistoryError(problem instanceof Error ? problem.message : 'Could not load player report');
+      });
+    return () => { active = false; controller.abort(); };
+  }, [api, bankerId, client, online, selected, refresh, historyAttempt]);
+  function openPlayer(player: Roster) {
+    const cached = peekReadCache<History>(bankerId, playerReportCacheKey(player.id));
+    setSelected(player.id);
+    setSelectedName(cached?.player.display_name ?? player.display_name);
+    setHistory(cached ?? null);
+    setHistoryError('');
+    setGroup('overall');
+    setFilters({});
+  }
   const rosterLabels = useMemo(
     () => playerLabels([...new Map([...knownPlayers, ...visiblePlayers].map(player => [player.id, player])).values()]),
     [knownPlayers, visiblePlayers],
   );
   if (!selected) {
     const hasQuery = search.length > 0;
-    const searchPending = search !== settledSearch || answeredSearch !== search;
+    const searchPending = online && (search !== settledSearch || answeredSearch !== search);
     const showRoster = visiblePlayers.length > 0;
-    const showLoading = !showRoster && !rosterError && (!loaded || (hasQuery && searchPending));
+    const showLoading = online && !showRoster && !rosterError && (!loaded || (hasQuery && searchPending));
     return <div className="players-screen" data-testid="players-screen"><ReadingSurface>
       <header className="page-heading"><h1>Players</h1></header>
       <label className="players-search"><span className="sr-only">Find a player</span><input ref={searchField} type="search" enterKeyHint="search" placeholder="Find a player" value={search} onChange={event => setSearch(event.target.value)} /><SearchIcon /></label>
+      {!online && <StatusText tone="warning" role="status">Offline · saved players on this device</StatusText>}
       <ErrorText text={error} />
       {rosterError && <div className="players-error"><ErrorText text={rosterError} /><button type="button" className="text-button" onClick={() => setAttempt(value => value + 1)}>Retry</button></div>}
       {showLoading ? (hasQuery ? <StatusText role="status">Searching players…</StatusText> : <RowsSkeleton />) : showRoster && <ul className="roster-list" role="list">{visiblePlayers.map(player => {
         const debts = player.outstanding.filter(value => value.owed_to_banker_minor !== '0' || value.owed_by_banker_minor !== '0');
         const displayLabel = rosterLabels(player);
-        return <li key={player.id}><button type="button" className="roster-row" data-testid={`roster-player-${player.id}`} onClick={() => { setSelected(player.id); setSelectedName(player.display_name); setHistory(null); setHistoryError(''); setGroup('overall'); setFilters({}); }}><PlayerAvatar name={player.display_name} /><span className="roster-name"><strong title={displayLabel}>{displayLabel}</strong></span>{debts.length > 0 && <span className="roster-owing">{debts.map(value => <small className="outstanding-balances" key={value.currency}><OutstandingBalances value={value} showCurrency={debts.length > 1} /></small>)}</span>}{player.cumulative.length > 0 && <span className="roster-results">{player.cumulative.map(value => <Amount key={value.currency} text={player.cumulative.length > 1 ? `${resultMoney(value.result_minor, value.currency)} ${value.currency}` : resultMoney(value.result_minor, value.currency)} />)}</span>}<ChevronRightIcon /></button></li>;
+        return <li key={player.id}><button type="button" className="roster-row" data-testid={`roster-player-${player.id}`} onClick={() => openPlayer(player)}><PlayerAvatar name={player.display_name} /><span className="roster-name"><strong title={displayLabel}>{displayLabel}</strong></span>{debts.length > 0 && <span className="roster-owing">{debts.map(value => <small className="outstanding-balances" key={value.currency}><OutstandingBalances value={value} showCurrency={debts.length > 1} /></small>)}</span>}{player.cumulative.length > 0 && <span className="roster-results">{player.cumulative.map(value => <Amount key={value.currency} text={player.cumulative.length > 1 ? `${resultMoney(value.result_minor, value.currency)} ${value.currency}` : resultMoney(value.result_minor, value.currency)} />)}</span>}<ChevronRightIcon /></button></li>;
       })}</ul>}
-      {loaded && !showRoster && !rosterError && !searchPending && (hasQuery
-        ? <div className="players-empty"><StatusText role="status">No matching players.</StatusText><button type="button" className="text-button" onClick={() => { setSearch(''); searchField.current?.focus(); }}>Clear search</button></div>
-        : <EmptyState title="No saved players">Players you add at the table appear here.</EmptyState>)}
+      {!showRoster && !rosterError && !searchPending && (loaded
+        ? (hasQuery
+          ? <div className="players-empty"><StatusText role="status">No matching players.</StatusText><button type="button" className="text-button" onClick={() => { setSearch(''); searchField.current?.focus(); }}>Clear search</button></div>
+          : <EmptyState title="No saved players">Players you add at the table appear here.</EmptyState>)
+        : !online && <EmptyState title="No saved players on this device">Reconnect to load your players.</EmptyState>)}
       <RecoveryDisclosure
         testId="recently-deleted-players"
         summary={deletedNext ? 'Recently deleted' : `Recently deleted (${deleted.length})`}
@@ -234,6 +324,7 @@ export function PlayersScreen({ chooseSession, dialogChange }: { chooseSession: 
     group={group}
     filters={filters}
     error={historyError}
+    online={online}
     renameButtonRef={renameButton}
     onBack={() => { setSelected(null); setHistoryError(''); }}
     onRename={() => showDialog('rename')}
@@ -243,7 +334,7 @@ export function PlayersScreen({ chooseSession, dialogChange }: { chooseSession: 
     onClearFilters={() => setFilters({})}
     onChooseSession={chooseSession}
     onRetry={() => setHistoryAttempt(value => value + 1)}
-  />{dialog === 'rename' && history && <Sheet title="Rename player" close={() => showDialog(null)}><RenameForm player={history.player} saved={player => { const renamed = (item: Roster) => item.id === player.id ? { ...item, display_name: player.display_name } : item; if (banker) patchMinimalRosterPlayer(banker.id, { kind: 'upsert', player }); setHistory(current => current && current.player.id === player.id ? { ...current, player: { ...current.player, ...player } } : current); setSelectedName(player.display_name); setKnownPlayers(current => current.map(renamed).sort(byNameKey)); setPlayers(current => current.map(renamed).filter(item => item.id !== player.id || nameKey(player.display_name).includes(nameKey(settledSearch))).sort(byNameKey)); showDialog(null); notify('Player renamed. History stays with the same player.'); }} /></Sheet>}{dialog === 'delete' && history && <Sheet title="Delete player" close={() => showDialog(null)}><DeletePlayer history={history} cancel={() => showDialog(null)} onStaleSeated={() => setRefresh(value => value + 1)} onAlreadyDeleted={() => { staleDeletedPlayer.current = history.player.id; }} deleted={() => { const player = history.player; staleDeletedPlayer.current = null; if (banker) patchMinimalRosterPlayer(banker.id, { kind: 'delete', id: player.id }); showDialog(null); setReturnToSearch(true); setSelected(null); setHistory(null); setKnownPlayers(current => current.filter(item => item.id !== player.id)); setPlayers(current => current.filter(item => item.id !== player.id)); setRefresh(value => value + 1); offerUndo(`Deleted ${player.display_name}`, { path: `/api/players/${player.id}/restore`, done: `Restored ${player.display_name}`, sessionId: null }); }} /></Sheet>}{dialog === 'filter' && history && <Sheet title="Report filters" close={() => showDialog(null)}><ReportFilterForm value={filters} apply={value => { setFilters(value); showDialog(null); }} /></Sheet>}</>;
+  />{dialog === 'rename' && history && <Sheet title="Rename player" close={() => showDialog(null)}><RenameForm player={history.player} saved={player => { const renamed = (item: Roster) => item.id === player.id ? { ...item, display_name: player.display_name } : item; void patchRenamedPlayer(bankerId, player); setHistory(current => current && current.player.id === player.id ? { ...current, player: { ...current.player, ...player } } : current); setSelectedName(player.display_name); setKnownPlayers(current => current.map(renamed).sort(byNameKey)); setPlayers(current => current.map(renamed).filter(item => item.id !== player.id || nameKey(player.display_name).includes(nameKey(settledSearch))).sort(byNameKey)); showDialog(null); notify('Player renamed. History stays with the same player.'); }} /></Sheet>}{dialog === 'delete' && history && <Sheet title="Delete player" close={() => showDialog(null)}><DeletePlayer history={history} cancel={() => showDialog(null)} onStaleSeated={() => setRefresh(value => value + 1)} onAlreadyDeleted={() => { staleDeletedPlayer.current = history.player.id; }} deleted={() => { const player = history.player; staleDeletedPlayer.current = null; patchPlayersCacheOnDelete(bankerId, player.id); showDialog(null); setReturnToSearch(true); setSelected(null); setHistory(null); setKnownPlayers(current => current.filter(item => item.id !== player.id)); setPlayers(current => current.filter(item => item.id !== player.id)); setRefresh(value => value + 1); offerUndo(`Deleted ${player.display_name}`, { path: `/api/players/${player.id}/restore`, done: `Restored ${player.display_name}`, sessionId: null }); }} /></Sheet>}{dialog === 'filter' && history && <Sheet title="Report filters" close={() => showDialog(null)}><ReportFilterForm value={filters} apply={value => { setFilters(value); showDialog(null); }} /></Sheet>}</>;
 }
 function DeletePlayer({ history, deleted, cancel, onStaleSeated, onAlreadyDeleted }: { history: History; deleted: () => void; cancel: () => void; onStaleSeated: () => void; onAlreadyDeleted: () => void }) {
   const { client, online } = useClient();
