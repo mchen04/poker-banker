@@ -41,7 +41,8 @@ test('switching from Table and Players takes two taps, keeps same-day games, dra
   const nav = page.getByRole('navigation', { name: 'Table navigation', exact: true });
   await page.evaluate(() => scrollTo(0, 180));
   await nav.getByRole('button', { name: 'Players', exact: true }).click();
-  await page.locator('.page-heading').getByRole('button', { name: 'Sessions', exact: true }).click();
+  await expect(page.locator('.page-heading').getByRole('button', { name: 'Sessions', exact: true })).toHaveCount(0);
+  await nav.getByRole('button', { name: 'Sessions', exact: true }).click();
   const sessions = page.getByTestId('sessions-screen');
   await expect(sessions).toBeVisible();
   await nav.getByRole('button', { name: 'Table', exact: true }).click();
@@ -75,14 +76,14 @@ test('switching from Table and Players takes two taps, keeps same-day games, dra
   const findPlayer = page.getByLabel('Find a player', { exact: true });
   await typeInput(findPlayer, 'Maya');
   await expect(page.getByTestId(`roster-player-${maya.id}`)).toBeVisible();
-  await page.locator('.page-heading').getByRole('button', { name: 'Sessions', exact: true }).click();
+  await nav.getByRole('button', { name: 'Sessions', exact: true }).click();
   await expect(sessions).toBeVisible();
   await typeInput(sessions.getByLabel('Search sessions', { exact: true }), 'Friday');
   await sessions.getByRole('button', { name: 'Back to players', exact: true }).click();
   await expect(findPlayer).toHaveValue('Maya');
 
   const fromPlayers = await countTaps(async tap => {
-    await tap(page.locator('.page-heading').getByRole('button', { name: 'Sessions', exact: true }));
+    await tap(nav.getByRole('button', { name: 'Sessions', exact: true }));
     await expect(sessions.getByLabel('Search sessions', { exact: true })).toHaveValue('Friday');
     await tap(sessions.getByTestId(`session-tab-${late.session.id}`));
   });

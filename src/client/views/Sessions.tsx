@@ -165,6 +165,12 @@ export function SessionsScreen({ choose, onBack, backLabel = 'Back to table', sh
   const moreController = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    const refresh = () => setAttempt(value => value + 1);
+    window.addEventListener('pb-sessions', refresh);
+    return () => window.removeEventListener('pb-sessions', refresh);
+  }, []);
+
+  useEffect(() => {
     let active = true;
     setCacheLoaded(false); setCacheError('');
     void listSnapshots(banker!.id).then(saved => {

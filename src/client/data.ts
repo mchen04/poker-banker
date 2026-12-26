@@ -5,7 +5,7 @@ import type { SessionState } from '../domain/session';
 
 export type Banker = { id: string; username: string };
 export class ApiError extends Error {
-  constructor(message: string, public status: number, public code: string) { super(message); }
+  constructor(message: string, public status: number, public code: string, public details?: Record<string, unknown>) { super(message); }
 }
 export class AccountChangedError extends ApiError {
   constructor(public bankerId: string) { super('Account changed. Reload account state to continue.', 409, 'account_changed'); }
@@ -191,11 +191,12 @@ function observedServerTime(path: string, method: string, result: unknown, respo
   }
   return null;
 }
-async function http<T>(path: string, method: string, body: unknown, consume: (response: Response) => Promise<T>, banker?: string, isCurrent = () => true, unchangedPoll = false, signal?: AbortSignal): Promise<T> {
+async function http<T>(path: string, method: string, body: unknown, consume: (response: Response) => Promise<T>, banker?: string, isCurrent = () => true, unchangedPoll = false, signal?: AbortSignal, options?: { timeoutMs?: number | null; headers?: Record<string, string> }): Promise<T> {
   const ensureCurrent = () => { if (!isCurrent()) throw new AccountChangedError(banker!); };
   ensureCurrent();
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 15000);
+  const timeoutMs = options?.timeoutMs === undefined ? 15000 : options.timeoutMs;
+  const timeout = timeoutMs === null ? undefined : window.setTimeout(() => controller.abort(), timeoutMs);
   const relay = signal ? () => controller.abort() : undefined;
   if (signal) {
     if (signal.aborted) controller.abort();
@@ -210,7 +211,7 @@ async function http<T>(path: string, method: string, body: unknown, consume: (re
   try {
     const response = await fetch(path, {
       method, credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
-      headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(banker ? { 'X-PB-Expected-Banker-ID': banker } : {}) },
+      headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(banker ? { 'X-PB-Expected-Banker-ID': banker } : {}), ...(options?.headers ?? {}) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     ensureCurrent();
@@ -246,7 +247,7 @@ async function http<T>(path: string, method: string, body: unknown, consume: (re
     return result;
   } finally {
     inFlightRequests--;
-    window.clearTimeout(timeout);
+    if (timeout !== undefined) window.clearTimeout(timeout);
     if (signal && relay) signal.removeEventListener('abort', relay);
     if (banker) {
       const requests = ownerRequests.get(banker);
@@ -259,8 +260,8 @@ async function http<T>(path: string, method: string, body: unknown, consume: (re
 async function parse<T>(response: Response): Promise<T> {
   const body: unknown = await response.json();
   if (!response.ok) {
-    const error = body as { error?: { message?: string; code?: string } };
-    throw new ApiError(error.error?.message ?? 'Request failed', response.status, error.error?.code ?? 'request_failed');
+    const error = body as { error?: { message?: string; code?: string; details?: Record<string, unknown> } };
+    throw new ApiError(error.error?.message ?? 'Request failed', response.status, error.error?.code ?? 'request_failed', error.error?.details);
   }
   return body as T;
 }
@@ -287,6 +288,7 @@ export type BankerClient = {
   isCurrent: () => boolean;
   api: <T>(path: string, method?: string, body?: unknown, signal?: AbortSignal) => Promise<T>;
   pollSession: (path: string, revision?: string) => Promise<SessionState | undefined>;
+  stream: <T>(path: string, body: unknown, consume: (response: Response) => Promise<T>, options?: { signal?: AbortSignal; idempotencyKey?: string }) => Promise<T>;
 };
 export function bankerClient(banker: string, current = () => true): BankerClient {
   if (typeof banker !== 'string' || !banker || banker.trim() !== banker) throw new Error('An account-bound client requires a banker');
@@ -296,6 +298,11 @@ export function bankerClient(banker: string, current = () => true): BankerClient
     bankerId: banker, isCurrent,
     api: <T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal) => publicRequest(path, method) ? api<T>(path, method, body, signal) : http(path, method, body, parse<T>, banker, isCurrent, false, signal),
     pollSession: (path: string, revision?: string) => publicRequest(path, 'GET') ? pollSession(path, revision) : http(pollPath(path, revision), 'GET', undefined, consumePoll, banker, isCurrent, !!revision && !/[?#]/.test(path)),
+    stream: <T>(path: string, body: unknown, consume: (response: Response) => Promise<T>, options?: { signal?: AbortSignal; idempotencyKey?: string }) =>
+      http(path, 'POST', body, async response => {
+        if (!response.ok) await parse(response);
+        return consume(response);
+      }, banker, isCurrent, false, options?.signal, { timeoutMs: null, headers: options?.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : undefined }),
   });
 }
 function ownerApi<T>(banker: string, request: DraftRequest, isCurrent: () => boolean): Promise<T> {

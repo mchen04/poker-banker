@@ -11,7 +11,7 @@ import { Amount, ChevronRightIcon, EmptyState, FieldGroup, FitText, PlayerAvatar
 type Roster = { id: string; display_name: string; cumulative: CurrencyResult[]; outstanding: Outstanding[] };
 const nameKey = (value: string) => value.normalize('NFKC').toLowerCase();
 const byNameKey = (left: Roster, right: Roster) => nameKey(left.display_name).localeCompare(nameKey(right.display_name)) || left.id.localeCompare(right.id);
-export function PlayersScreen({ chooseSession, dialogChange, openSessions }: { chooseSession: (id: string) => void; dialogChange: (open: boolean) => void; openSessions?: () => void }) {
+export function PlayersScreen({ chooseSession, dialogChange }: { chooseSession: (id: string) => void; dialogChange: (open: boolean) => void }) {
   const { notify, client, banker, offerUndo, online } = useClient();
   const api = client!.api;
   const [refresh, setRefresh] = useState(0);
@@ -198,7 +198,7 @@ export function PlayersScreen({ chooseSession, dialogChange, openSessions }: { c
     const showRoster = visiblePlayers.length > 0;
     const showLoading = !showRoster && !rosterError && (!loaded || (hasQuery && searchPending));
     return <div className="players-screen" data-testid="players-screen"><ReadingSurface>
-      <header className="page-heading"><h1>Players</h1>{openSessions && <button type="button" className="text-button" onClick={openSessions}>Sessions</button>}</header>
+      <header className="page-heading"><h1>Players</h1></header>
       <label className="players-search"><span className="sr-only">Find a player</span><input ref={searchField} type="search" enterKeyHint="search" placeholder="Find a player" value={search} onChange={event => setSearch(event.target.value)} /><SearchIcon /></label>
       <ErrorText text={error} />
       {rosterError && <div className="players-error"><ErrorText text={rosterError} /><button type="button" className="text-button" onClick={() => setAttempt(value => value + 1)}>Retry</button></div>}
