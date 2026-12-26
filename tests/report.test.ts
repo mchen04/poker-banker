@@ -173,3 +173,75 @@ describe('integer rational presentation', () => {
     expect(() => formatRational(rational(1n), -1)).toThrow();
   });
 });
+
+describe('long report parity and calendar weekday calculation', () => {
+  it('matches UTC ISO weekdays across leap, century and year-boundary dates', () => {
+    const dates = [
+      '1900-02-28', '1900-03-01', '2000-02-28', '2000-02-29', '2000-03-01',
+      '2024-01-01', '2024-02-29', '2024-12-31', '2025-01-01', '2025-03-01',
+      '2026-01-01', '2026-11-10', '2027-01-03', '2028-02-29', '2100-02-28', '2100-03-01',
+    ];
+    for (let month = 1; month <= 12; month++) {
+      for (const day of [1, 14, 28]) {
+        dates.push(`2026-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`);
+      }
+    }
+    for (const playedOn of dates) {
+      const jsDay = new Date(`${playedOn}T00:00:00Z`).getUTCDay();
+      const expected = String(jsDay === 0 ? 7 : jsDay);
+      const report = playerReport([row(`d-${playedOn}`, { played_on: playedOn })], { group: 'weekday' });
+      expect(report.groups[0]!.key, playedOn).toBe(expected);
+    }
+  });
+
+  it('produces exact totals and sample variation across a 200-session multi-month report', () => {
+    const rows: PlayerReportSession[] = [];
+    for (let index = 0; index < 200; index++) {
+      const year = 2023 + Math.floor(index / 72);
+      const month = (Math.floor(index / 6) % 12) + 1;
+      const day = (index % 27) + 1;
+      const playedOn = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      const result = index % 5 === 0 ? '0' : index % 2 === 0 ? String((index + 1) * 500) : String(-((index + 1) * 300));
+      const durationMs = index % 11 === 0 ? null : String(((index % 4) + 1) * 3600000);
+      const blind = index % 9 === 0 ? null : String(((index % 3) + 1) * 100);
+      rows.push(row(`s-${index}`, {
+        played_on: playedOn,
+        currency: index % 10 === 0 ? 'EUR' : 'USD',
+        location: index % 3 === 0 ? 'Club' : 'Home',
+        game: index % 4 === 0 ? 'PLO' : 'NLH',
+        result_minor: result,
+        expense_minor: String((index % 5) * 100),
+        duration_ms: durationMs,
+        big_blind_minor: blind,
+      }));
+    }
+
+    const overall = playerReport(rows, { group: 'overall' });
+    const usdOverall = overall.groups.find(group => group.currency === 'USD')!;
+    const usdRows = rows.filter(item => item.currency === 'USD');
+    const expectedProfit = usdRows.reduce((sum, item) => sum + BigInt(item.result_minor), 0n);
+    const expectedExpense = usdRows.reduce((sum, item) => sum + BigInt(item.expense_minor), 0n);
+    expect(usdOverall.sessions_count).toBe(usdRows.length);
+    expect(usdOverall.metrics.profit_loss_minor.value).toEqual(exact(String(expectedProfit)));
+    expect(usdOverall.metrics.expenses_minor.value).toEqual(exact(String(expectedExpense)));
+    expect(usdOverall.metrics.net_after_expenses_minor.value).toEqual(exact(String(expectedProfit - expectedExpense)));
+
+    const timedRates = usdRows
+      .filter(item => item.duration_ms !== null && BigInt(item.duration_ms) > 0n)
+      .map(item => rational(BigInt(item.result_minor) * 3600000n, BigInt(item.duration_ms!)));
+    const mean = divide(timedRates.reduce((acc, rate) => add(acc, rate), rational(0n)), rational(BigInt(timedRates.length)));
+    const sqSum = timedRates.reduce((acc, rate) => {
+      const diff = subtract(rate, mean);
+      return add(acc, multiply(diff, diff));
+    }, rational(0n));
+    const expectedVar = divide(sqSum, rational(BigInt(timedRates.length - 1)));
+    expect(usdOverall.metrics.variation_per_hour_minor.sessions_used).toBe(timedRates.length);
+    expect(usdOverall.metrics.variation_per_hour_minor.value).toEqual({ sqrt_of: expectedVar });
+
+    const monthly = playerReport(rows, { group: 'month' });
+    const monthlyUsdSessions = monthly.groups.filter(group => group.currency === 'USD').reduce((sum, group) => sum + group.sessions_count, 0);
+    const monthlyUsdProfit = monthly.groups.filter(group => group.currency === 'USD').reduce((sum, group) => sum + BigInt(group.metrics.profit_loss_minor.value!.numerator), 0n);
+    expect(monthlyUsdSessions).toBe(usdRows.length);
+    expect(monthlyUsdProfit).toBe(expectedProfit);
+  });
+});

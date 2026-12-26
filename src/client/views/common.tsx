@@ -29,11 +29,47 @@ export type ClientState = {
   choose: (id: string | null, notice?: string) => void;
   recoverFocus?: (request: FocusRequest) => void;
 };
+export type ClientActions = Pick<
+  ClientState,
+  'banker' | 'client' | 'open' | 'openSessions' | 'update' | 'notify' | 'mutate' | 'offerUndo' | 'choose' | 'recoverFocus' | 'setFormBusy' | 'isCurrent'
+>;
 export const ClientContext = createContext<ClientState | null>(null);
+export const ClientActionsContext = createContext<ClientActions | null>(null);
+export const ClientOnlineContext = createContext<boolean | null>(null);
+export const ClientPendingVoidsContext = createContext<ReadonlySet<string> | null>(null);
+export const EMPTY_VOID_SET: ReadonlySet<string> = new Set();
+
 export function useClient() {
   const value = useContext(ClientContext);
   if (!value) throw new Error('Table is unavailable');
   return value;
+}
+export function useClientActions(): ClientActions {
+  const actions = useContext(ClientActionsContext);
+  if (actions) return actions;
+  const value = useContext(ClientContext);
+  if (!value) throw new Error('Table is unavailable');
+  return value;
+}
+export function useClientOnline(): boolean {
+  const online = useContext(ClientOnlineContext);
+  if (online !== null) return online;
+  const value = useContext(ClientContext);
+  if (!value) throw new Error('Table is unavailable');
+  return value.online;
+}
+export function useClientPendingVoids(sessionId: string): ReadonlySet<string> {
+  const voids = useContext(ClientPendingVoidsContext);
+  if (voids !== null) return voids;
+  const value = useContext(ClientContext);
+  if (!value || !value.pending.length) return EMPTY_VOID_SET;
+  const ids = new Set<string>();
+  for (const item of value.pending) {
+    if (item.session_id !== sessionId) continue;
+    const match = /\/entries\/([^/]+)\/void$/.exec(item.path);
+    if (match) ids.add(match[1]!);
+  }
+  return ids.size ? ids : EMPTY_VOID_SET;
 }
 export function money(value: string, currency: string) { return formatMoney(BigInt(value), currency); }
 export function amountPlaceholder(currency: string) { const exponent = currencyExponent(currency); return exponent === 0 ? '0' : `0.${'0'.repeat(exponent)}`; }
@@ -109,8 +145,9 @@ export function duration(value: string | null, showSeconds = false) {
   if (showSeconds) return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(remainder).padStart(2, '0')}`;
   return hours > 0n ? `${hours} h ${String(minutes).padStart(2, '0')} min` : `${minutes} min`;
 }
+const sessionDateFormat = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
 export function sessionLabel(session: { played_on: string; name: string }) {
-  return `${new Date(`${session.played_on}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} · ${session.name}`;
+  return `${sessionDateFormat.format(new Date(`${session.played_on}T12:00:00`))} · ${session.name}`;
 }
 export const entryLabels: Record<LedgerEntry['kind'], string> = { buy_in: 'Buy-in', cash_out: 'Cash-out', payment_in: 'Player paid bank', payment_out: 'Bank paid player', expense: 'Tips and meals' };
 export const entryNouns: Record<LedgerEntry['kind'], string> = { buy_in: 'buy-in', cash_out: 'cash-out', payment_in: 'payment', payment_out: 'payout', expense: 'tips and meals' };
@@ -446,7 +483,7 @@ export function DraftRecovery<T>({ recover, recovered, pending = false, notice =
   </StatusPanel>;
 }
 export function useFormBusy(busy: boolean) {
-  const setBusy = useClient().setFormBusy;
+  const setBusy = useClientActions().setFormBusy;
   useLayoutEffect(() => { setBusy(busy); return () => setBusy(false); }, [busy, setBusy]);
 }
 export type StatusSurface = 'shell' | 'workspace' | 'sheet' | 'auth';
@@ -612,7 +649,9 @@ function RecoveredDraftEditor({ recovery, busy, act }: { recovery: RecoveredDraf
 }
 
 export function DraftSaveStatus({ surface = 'workspace' }: { surface?: StatusSurface }) {
-  const account = useContext(ClientContext);
+  const actions = useContext(ClientActionsContext);
+  const legacy = useContext(ClientContext);
+  const account = actions ?? legacy;
   const bankerId = account?.banker?.id;
   const [failed, setFailed] = useState(draftSaveFailed);
   const [storageError, setStorageError] = useState(() => draftSaveFailed() ? lastStorageError : '');

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { estimatedFitWidthEm, fitSlotCapacityEm } from '../src/client/views/ui';
+import { estimatedFitWidthEm, fitSlotCapacityEm, staticSlotCapacityEm } from '../src/client/views/ui';
 import { duration, money, resultMoney } from '../src/client/views/common';
 import { MAX_MINOR } from '../src/domain/money';
 
@@ -98,5 +98,14 @@ describe('FitText overflow fast-path', () => {
     expect(fitSlotCapacityEm(playerBalance)).toBe(0);
     expect(fitSlotCapacityEm(readingAmount)).toBe(0);
     expect(fitSlotCapacityEm(unknownBox)).toBe(0);
+  });
+
+  // Report metric-value cells resolve slot capacity from className alone so short cells skip MeasuredFitText layout effects.
+  it('resolves metric-value capacity statically from className without parent DOM lookup', () => {
+    const metricStandalone = stubElement(['fit-text', 'money-value', 'metric-value']);
+    expect(staticSlotCapacityEm('fit-text money-value metric-value')).toBe(13.5);
+    expect(fitSlotCapacityEm(metricStandalone)).toBe(13.5);
+    expect(staticSlotCapacityEm('fit-text money-value metric-value-custom')).toBe(0);
+    expect(staticSlotCapacityEm('fit-text money-value')).toBe(0);
   });
 });

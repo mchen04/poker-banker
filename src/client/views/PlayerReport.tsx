@@ -1,4 +1,4 @@
-import { useRef, useState, type RefObject } from 'react';
+import { memo, useRef, useState, type RefObject } from 'react';
 import type { Metric, ReportFilters, ReportGrouping, SquareRoot, playerReport } from '../../domain/report';
 import type { Rational } from '../../domain/rational';
 import { formatRational, formatSquareRoot as formatSquareRootForReport } from '../../domain/rational';
@@ -18,12 +18,13 @@ export type ComputedReport = ReturnType<typeof playerReport>;
 
 const GROUPINGS: readonly ReportGrouping[] = ['overall', 'location', 'game', 'weekday', 'month'];
 const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] as const;
+const monthTitleFormat = new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric' });
 
 export function groupTitle(group: ReportGrouping, key: string | null) {
   if (key === null) return 'Not recorded';
   if (group === 'overall') return 'Overall';
   if (group === 'weekday') return WEEKDAYS[Number(key) - 1] ?? key;
-  if (group === 'month') return new Date(`${key}-01T12:00:00`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  if (group === 'month') return monthTitleFormat.format(new Date(`${key}-01T12:00:00`));
   return key;
 }
 
@@ -51,7 +52,7 @@ function sessionDetail(item: PlayerHistory['sessions'][number]) {
   return `Open · ${outcome}`;
 }
 
-function ReportTotals({ cumulative, owing }: { cumulative: CurrencyResult[]; owing: Outstanding[] }) {
+const ReportTotals = memo(function ReportTotals({ cumulative, owing }: { cumulative: CurrencyResult[]; owing: Outstanding[] }) {
   const multiCumulative = cumulative.length > 1;
   const multiOwing = owing.length > 1;
   return <section className="report-summary" aria-label="Player totals">
@@ -79,44 +80,54 @@ function ReportTotals({ cumulative, owing }: { cumulative: CurrencyResult[]; owi
       </div>
     </div>}
   </section>;
+});
+
+type MetricKey = keyof ComputedReport['groups'][number]['metrics'];
+type MetricFieldType = 'money' | 'duration' | 'count' | 'blinds' | 'sqrtMoney' | 'sqrtBlinds';
+const METRIC_FIELDS: readonly { key: MetricKey; title: string; type: MetricFieldType }[] = [
+  { key: 'profit_loss_minor', title: 'Profit/loss', type: 'money' },
+  { key: 'per_hour_minor', title: 'Money per hour', type: 'money' },
+  { key: 'per_session_minor', title: 'Money per session', type: 'money' },
+  { key: 'duration_ms', title: 'Playing duration', type: 'duration' },
+  { key: 'winning_sessions', title: 'Winning sessions', type: 'count' },
+  { key: 'expenses_minor', title: 'Tips and meals', type: 'money' },
+  { key: 'net_after_expenses_minor', title: 'Net after tips and meals', type: 'money' },
+  { key: 'big_blinds_per_hour', title: 'Big blinds per hour', type: 'blinds' },
+  { key: 'variation_per_hour_minor', title: 'Variation across session rates · money/hour', type: 'sqrtMoney' },
+  { key: 'variation_big_blinds_per_hour', title: 'Variation across session rates · big blinds/hour', type: 'sqrtBlinds' },
+];
+
+function displayMetric(
+  metrics: ComputedReport['groups'][number]['metrics'],
+  metric: Metric<Rational | SquareRoot>,
+  type: MetricFieldType,
+  key: MetricKey,
+  currency: string,
+) {
+  if (metric.value === null) {
+    return metric.unavailable === 'insufficient_sessions'
+      ? 'Unavailable · needs two sessions'
+      : type === 'blinds' || type === 'sqrtBlinds'
+        ? 'Unavailable · needs time and big blind'
+        : 'No time recorded';
+  }
+  if ('sqrt_of' in metric.value) return type === 'sqrtMoney' ? currencyDecimal(metric.value.sqrt_of, currency, true) : `${formatSquareRootForReport(metric.value.sqrt_of)} BB/hour`;
+  if (type === 'money') return key === 'expenses_minor' ? currencyDecimal(metric.value, currency) : resultCurrencyDecimal(metric.value, currency);
+  if (type === 'duration') return duration(String(BigInt(metric.value.numerator) / BigInt(metric.value.denominator)));
+  if (type === 'blinds') {
+    const value = resultNumber(metric.value);
+    return value === 'Even' ? value : `${value} BB/hour`;
+  }
+  if (key === 'winning_sessions' && metrics.winning_percentage.value) {
+    return `${formatRational(metric.value, 0)} of ${metric.sessions_used} (${formatRational(metrics.winning_percentage.value).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')}%)`;
+  }
+  return formatRational(metric.value, 0);
 }
 
-function MetricList({ metrics, currency }: { metrics: ComputedReport['groups'][number]['metrics']; currency: string }) {
-  const fields: { key: keyof typeof metrics; title: string; type: 'money' | 'duration' | 'count' | 'blinds' | 'sqrtMoney' | 'sqrtBlinds' }[] = [
-    { key: 'profit_loss_minor', title: 'Profit/loss', type: 'money' },
-    { key: 'per_hour_minor', title: 'Money per hour', type: 'money' },
-    { key: 'per_session_minor', title: 'Money per session', type: 'money' },
-    { key: 'duration_ms', title: 'Playing duration', type: 'duration' },
-    { key: 'winning_sessions', title: 'Winning sessions', type: 'count' },
-    { key: 'expenses_minor', title: 'Tips and meals', type: 'money' },
-    { key: 'net_after_expenses_minor', title: 'Net after tips and meals', type: 'money' },
-    { key: 'big_blinds_per_hour', title: 'Big blinds per hour', type: 'blinds' },
-    { key: 'variation_per_hour_minor', title: 'Variation across session rates · money/hour', type: 'sqrtMoney' },
-    { key: 'variation_big_blinds_per_hour', title: 'Variation across session rates · big blinds/hour', type: 'sqrtBlinds' },
-  ];
-  function display(metric: Metric<Rational | SquareRoot>, type: typeof fields[number]['type'], key: keyof typeof metrics) {
-    if (metric.value === null) {
-      return metric.unavailable === 'insufficient_sessions'
-        ? 'Unavailable · needs two sessions'
-        : type === 'blinds' || type === 'sqrtBlinds'
-          ? 'Unavailable · needs time and big blind'
-          : 'No time recorded';
-    }
-    if ('sqrt_of' in metric.value) return type === 'sqrtMoney' ? currencyDecimal(metric.value.sqrt_of, currency, true) : `${formatSquareRootForReport(metric.value.sqrt_of)} BB/hour`;
-    if (type === 'money') return key === 'expenses_minor' ? currencyDecimal(metric.value, currency) : resultCurrencyDecimal(metric.value, currency);
-    if (type === 'duration') return duration(String(BigInt(metric.value.numerator) / BigInt(metric.value.denominator)));
-    if (type === 'blinds') {
-      const value = resultNumber(metric.value);
-      return value === 'Even' ? value : `${value} BB/hour`;
-    }
-    if (key === 'winning_sessions' && metrics.winning_percentage.value) {
-      return `${formatRational(metric.value, 0)} of ${metric.sessions_used} (${formatRational(metrics.winning_percentage.value).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')}%)`;
-    }
-    return formatRational(metric.value, 0);
-  }
+const MetricList = memo(function MetricList({ metrics, currency }: { metrics: ComputedReport['groups'][number]['metrics']; currency: string }) {
   const total = metrics.duration_ms.value;
   const underMinute = !!total && 'numerator' in total && BigInt(total.numerator) > 0n && BigInt(total.numerator) < 60000n * BigInt(total.denominator);
-  return <dl className="metric-list">{fields.map(field => {
+  return <dl className="metric-list">{METRIC_FIELDS.map(field => {
     const metric = metrics[field.key];
     const shortDuration = field.type === 'duration' && underMinute;
     const tooShort = underMinute && (field.key === 'per_hour_minor' || field.key === 'big_blinds_per_hour') && metric.value !== null;
@@ -133,12 +144,52 @@ function MetricList({ metrics, currency }: { metrics: ComputedReport['groups'][n
           : shortDuration
             ? <span className="money-value">&lt; 1 min</span>
             : metric.value === null
-              ? display(metric, field.type, field.key)
-              : <FitText className="money-value" text={display(metric, field.type, field.key)} />}
+              ? displayMetric(metrics, metric, field.type, field.key, currency)
+              : <FitText className="money-value metric-value" text={displayMetric(metrics, metric, field.type, field.key, currency)} />}
       </dd>
     </div>;
   })}</dl>;
-}
+});
+
+const ReportBucket = memo(function ReportBucket({
+  group,
+  bucket,
+}: {
+  group: ReportGrouping;
+  bucket: ComputedReport['groups'][number];
+}) {
+  return <section className="report-bucket">
+    <h3>{groupTitle(group, bucket.key)} · {bucket.currency}</h3>
+    <p className="report-bucket-count">{bucket.sessions_count} finalized session{bucket.sessions_count === 1 ? '' : 's'}</p>
+    <MetricList metrics={bucket.metrics} currency={bucket.currency} />
+  </section>;
+});
+
+const ReportSessionsList = memo(function ReportSessionsList({
+  sessions,
+  filtered,
+  onChooseSession,
+}: {
+  sessions: PlayerHistory['sessions'];
+  filtered: boolean;
+  onChooseSession: (id: string) => void;
+}) {
+  if (!sessions.length) return null;
+  return <ReadingSection
+    heading="Sessions"
+    actions={filtered ? <StatusText>All sessions</StatusText> : undefined}
+  >
+    <FlatList>
+      {sessions.map(item => <FlatRow
+        key={item.session.id}
+        label={sessionLabel(item.session)}
+        detail={sessionDetail(item)}
+        value={<ChevronRightIcon />}
+        onOpen={() => onChooseSession(item.session.id)}
+      />)}
+    </FlatList>
+  </ReadingSection>;
+});
 
 export function PlayerReport({
   selectedName,
@@ -221,11 +272,7 @@ export function PlayerReport({
           </div>}
           {finalized ? <>
             <p className="report-note">Rates use results before tips and meals. Variation describes session rates, not a forecast.</p>
-            {report?.groups.map(bucket => <section className="report-bucket" key={`${bucket.key}/${bucket.currency}`}>
-              <h3>{groupTitle(group, bucket.key)} · {bucket.currency}</h3>
-              <p className="report-bucket-count">{bucket.sessions_count} finalized session{bucket.sessions_count === 1 ? '' : 's'}</p>
-              <MetricList metrics={bucket.metrics} currency={bucket.currency} />
-            </section>)}
+            {report?.groups.map(bucket => <ReportBucket key={`${bucket.key}/${bucket.currency}`} group={group} bucket={bucket} />)}
             {report && !report.groups.length && <div className="report-empty-state" role="status">
               <h3>No finalized sessions match these filters.</h3>
               <p className="report-note">Clear filters to see all finalized results. All sessions remain listed below.</p>
@@ -241,20 +288,7 @@ export function PlayerReport({
             </p>
           </div>}
         </ReadingSection>
-        {history.sessions.length > 0 && <ReadingSection
-          heading="Sessions"
-          actions={activeFilters.length > 0 ? <StatusText>All sessions</StatusText> : undefined}
-        >
-          <FlatList>
-            {history.sessions.map(item => <FlatRow
-              key={item.session.id}
-              label={sessionLabel(item.session)}
-              detail={sessionDetail(item)}
-              value={<ChevronRightIcon />}
-              onOpen={() => onChooseSession(item.session.id)}
-            />)}
-          </FlatList>
-        </ReadingSection>}
+        <ReportSessionsList sessions={history.sessions} filtered={activeFilters.length > 0} onChooseSession={onChooseSession} />
       </>}
     </ReadingSurface>
   </div>;

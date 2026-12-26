@@ -11,6 +11,7 @@ type EffectRecord = { deps?: unknown[]; cleanup?: () => void };
 
 function createHarness() {
   const properties = new Map<string, string>();
+  let setCalls = 0;
   const effects: EffectRecord[] = [];
   let effectIndex = 0;
   let statusHeight = 35;
@@ -32,7 +33,7 @@ function createHarness() {
   const document = {
     documentElement: {
       style: {
-        setProperty: (name: string, value: string) => { properties.set(name, value); },
+        setProperty: (name: string, value: string) => { setCalls += 1; properties.set(name, value); },
         getPropertyValue: (name: string) => properties.get(name) ?? '',
         removeProperty: (name: string) => { properties.delete(name); },
       },
@@ -91,7 +92,7 @@ function createHarness() {
     setStatusHeight: (height: number) => { statusHeight = height; },
     setBarHeight: (height: number) => { barHeight = height; },
     triggerMutation: () => { mutationCallback?.(); },
-    counts: () => ({ resizeDisconnected, mutationDisconnected }),
+    counts: () => ({ resizeDisconnected, mutationDisconnected, setCalls }),
     render: (active: boolean, notice: boolean, editing: boolean, location: string, status: string) => {
       effectIndex = 0;
       useShellClearance(ref, active, notice, editing, location, status);
@@ -136,6 +137,23 @@ describe('useShellClearance', () => {
     harness.render(false, false, false, 'workspace/s1', '0/0/');
     expect(harness.properties.has('--status-height')).toBe(false);
     expect(harness.properties.has('--bar-height')).toBe(false);
-    expect(harness.counts()).toEqual({ resizeDisconnected: 1, mutationDisconnected: 1 });
+    expect(harness.counts()).toEqual({ resizeDisconnected: 1, mutationDisconnected: 1, setCalls: 4 });
+  });
+
+  it('skips redundant root CSS variable writes when measured heights are unchanged', () => {
+    const harness = createHarness();
+    harness.setStatusHeight(35);
+    harness.render(true, false, false, 'workspace/s1', '0/0/');
+    const afterFirst = harness.counts().setCalls;
+    expect(afterFirst).toBe(4);
+
+    // Repeating measurement with identical heights writes zero properties, avoiding full-document style invalidation.
+    harness.triggerMutation();
+    harness.render(true, false, false, 'workspace/s1', '0/0/');
+    expect(harness.counts().setCalls).toBe(afterFirst);
+
+    harness.setStatusHeight(0);
+    harness.triggerMutation();
+    expect(harness.counts().setCalls).toBe(afterFirst + 1);
   });
 });

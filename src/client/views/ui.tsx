@@ -54,6 +54,7 @@ type FitSlotElement = {
 export function fitSlotCapacityEm(element: FitSlotElement): number {
   const cls = element.classList;
   if (cls.contains('entry-amount')) return 7.4;
+  if (cls.contains('metric-value')) return 13.5;
   if (cls.contains('player-position')) return element.parentElement?.classList.contains('bought') ? 6.4 : 5.2;
   if (cls.contains('totals-hero-amount')) return 5.0;
   if (cls.contains('totals-amount') || cls.contains('totals-chips-value')) return 4.8;
@@ -87,9 +88,10 @@ function hasClassToken(className: string, token: string): boolean {
 }
 
 // Slots whose minimum capacity is known purely from className, letting short labels skip hooks and layout effects.
-function staticSlotCapacityEm(className: string): number {
+export function staticSlotCapacityEm(className: string): number {
   if (!className) return 0;
   if (hasClassToken(className, 'entry-amount')) return 7.4;
+  if (hasClassToken(className, 'metric-value')) return 13.5;
   if (hasClassToken(className, 'player-position')) return 5.2;
   if (hasClassToken(className, 'totals-hero-amount')) return 5.0;
   if (hasClassToken(className, 'totals-amount') || hasClassToken(className, 'totals-chips-value')) return 4.8;

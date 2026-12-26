@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import type { SessionState } from '../../domain/session';
 import { retainedTimerStart } from '../undo-timing';
-import { duration, money, useClient } from './common';
+import { duration, money, useClientActions } from './common';
 import { Amount, ChevronDownIcon, ClockIcon, MoreIcon, PBChip, PlusIcon, ShareIcon } from './ui';
+
+const overviewDateFormat = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
+const overviewTimeFormat = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
 
 type OverviewProps = { state: SessionState; viewer: boolean };
 
@@ -12,7 +15,7 @@ function clock(value: bigint) {
 }
 
 function Timer({ state, viewer }: OverviewProps) {
-  const { open } = useClient();
+  const { open } = useClientActions();
   const [tick, setTick] = useState(0);
   const loaded = useRef(performance.now());
   const running = state.timing.elapsed_ms !== null && state.session.ended_at === null;
@@ -28,7 +31,7 @@ function Timer({ state, viewer }: OverviewProps) {
       <span data-testid="session-timer">Start time unknown</span>
       {!viewer && <button className="text-button" onClick={() => open({ kind: 'timing' })}>Correct times</button>}
     </>;
-    return !viewer && state.session.status === 'open' ? <StartTimer /> : null;
+    return !viewer && state.session.status === 'open' ? <StartTimer sessionId={state.session.id} /> : null;
   }
   const elapsed = BigInt(state.timing.elapsed_ms) + (running ? BigInt(tick) : 0n);
   const time = <span data-testid="session-timer" className="timer">
@@ -40,13 +43,13 @@ function Timer({ state, viewer }: OverviewProps) {
   </button>;
 }
 
-function StartTimer() {
-  const { state, mutate, notify } = useClient();
-  return <button className="text-button" onClick={() => { void mutate(`/api/sessions/${state!.session.id}/start`, { op_id: crypto.randomUUID() }).catch(error => notify(error.message)); }}><ClockIcon />Start timer</button>;
+function StartTimer({ sessionId }: { sessionId: string }) {
+  const { mutate, notify } = useClientActions();
+  return <button className="text-button" onClick={() => { void mutate(`/api/sessions/${sessionId}/start`, { op_id: crypto.randomUUID() }).catch(error => notify(error.message)); }}><ClockIcon />Start timer</button>;
 }
 
 function SessionTitle({ state: { session }, viewer }: OverviewProps) {
-  const { openSessions } = useClient();
+  const { openSessions } = useClientActions();
   const words = session.name.trim().split(/\s+/);
   const last = words.pop();
   return <h1 aria-label={session.name} title={session.name}>
@@ -88,11 +91,11 @@ function SessionTotals({ state }: { state: SessionState }) {
   </>;
 }
 
-export function SessionOverview({ state, viewer }: OverviewProps) {
-  const { open } = useClient();
+export const SessionOverview = memo(function SessionOverview({ state, viewer }: OverviewProps) {
+  const { open } = useClientActions();
   const { session } = state;
   const status = session.status === 'open' ? 'In progress' : session.closed_balanced ? 'Closed · chips balanced' : 'Closed · chip discrepancy';
-  const date = new Date(`${session.played_on}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const date = overviewDateFormat.format(new Date(`${session.played_on}T12:00:00`));
   const blind = session.big_blind_minor && `${money(session.big_blind_minor, session.currency)} BB`;
   const info = [date, session.location, session.game, session.currency, blind].filter(Boolean).join(' · ');
   const retained = !viewer && retainedTimerStart(state);
@@ -108,11 +111,11 @@ export function SessionOverview({ state, viewer }: OverviewProps) {
       <p className="session-info">{info}</p>
       <p className="session-meta"><span>{status}</span><Timer state={state} viewer={viewer} /></p>
       {retained && <p className="retained-timer-notice" data-testid="retained-timer-notice">
-        Timer started {new Date(retained).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · <button className="text-button" onClick={() => open({ kind: 'timing' })}>Correct times</button>
+        Timer started {overviewTimeFormat.format(new Date(retained))} · <button className="text-button" onClick={() => open({ kind: 'timing' })}>Correct times</button>
       </p>}
     </header>
     <section className="totals" aria-label="Session totals" data-testid="totals" hidden={!hasEntries}>
       {hasEntries && <SessionTotals state={state} />}
     </section>
   </div>;
-}
+});

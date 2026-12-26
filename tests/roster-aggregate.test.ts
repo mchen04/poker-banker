@@ -150,3 +150,48 @@ it('truncates occurrence times to milliseconds before revision and UUID tie brea
   ]);
   expect((await summary(tied)).cumulative).toEqual([]);
 });
+
+it('resolves same-millisecond and unknown-time revision ties in both directions including restore ancestry', async () => {
+  const cashOutWinsRev = await player();
+  await session(cashOutWinsRev, [
+    chip('buy_in', '100', { revision: '1', occurred_at: '2026-11-10T01:00:00.000900Z' }),
+    chip('cash_out', '175', { revision: '2', occurred_at: '2026-11-10T01:00:00.000100Z' }),
+  ]);
+  expect((await summary(cashOutWinsRev)).cumulative).toEqual([{ currency: 'USD', result_minor: '75' }]);
+
+  const cashOutWinsUuid = await player();
+  await session(cashOutWinsUuid, [
+    chip('buy_in', '100', { id: '00000000-0000-4000-8000-000000000002', revision: '1' }),
+    chip('cash_out', '160', { id: 'ffffffff-ffff-4fff-bfff-fffffffffffe', revision: '1' }),
+  ]);
+  expect((await summary(cashOutWinsUuid)).cumulative).toEqual([{ currency: 'USD', result_minor: '60' }]);
+
+  const unknownCashWins = await player();
+  await session(unknownCashWins, [
+    chip('buy_in', '100', { id: '00000000-0000-4000-8000-000000000003', revision: '2', occurred_at: null }),
+    chip('cash_out', '140', { id: 'ffffffff-ffff-4fff-bfff-fffffffffffd', revision: '2', occurred_at: null }),
+  ]);
+  expect((await summary(unknownCashWins)).cumulative).toEqual([{ currency: 'USD', result_minor: '40' }]);
+
+  const unknownBuyWins = await player();
+  await session(unknownBuyWins, [
+    chip('buy_in', '100', { id: 'ffffffff-ffff-4fff-bfff-fffffffffffc', revision: '2', occurred_at: null }),
+    chip('cash_out', '140', { id: '00000000-0000-4000-8000-000000000004', revision: '2', occurred_at: null }),
+  ]);
+  expect((await summary(unknownBuyWins)).cumulative).toEqual([]);
+
+  // Restored buy-in inherits its original revision (1) rather than its restore revision (4), so cash_out at revision 2 stays latest.
+  const restoredAncestry = await player();
+  const origBuy = randomUUID();
+  const sId = await session(restoredAncestry, [
+    chip('buy_in', '100', { id: origBuy, revision: '1', occurred_at: null }),
+    chip('cash_out', '180', { revision: '2', occurred_at: null }),
+    chip('buy_in', '100', { voids_entry_id: origBuy, revision: '3', occurred_at: null }),
+  ]);
+  await database.pool.query(
+    `INSERT INTO ledger_entries(id,banker_id,session_id,player_id,kind,amount_minor,occurred_at,restores_entry_id,revision)
+     VALUES ($1,$2,$3,$4,'buy_in',100,NULL,$5,4)`,
+    [randomUUID(), banker, sId, restoredAncestry, origBuy],
+  );
+  expect((await summary(restoredAncestry)).cumulative).toEqual([{ currency: 'USD', result_minor: '80' }]);
+});
